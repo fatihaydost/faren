@@ -1,0 +1,295 @@
+"""Atomic SourceSpecPatch protocol and copy-on-write AST-validated applier."""
+
+from __future__ import annotations
+
+import ast
+from typing import Annotated, Literal, assert_never
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from faren.errors import ModelCorrectableError
+from faren.sources.models import (
+    MAX_ACTIVE_LEARNINGS,
+    MAX_LEARNING_NOTE_LENGTH,
+    MAX_RETIRED_REASON_LENGTH,
+    MAX_SUMMARY_LENGTH,
+    Learning,
+    LearningCategory,
+    SourceSpec,
+    SpecAuthor,
+)
+
+
+def _require_non_blank(value: str, field_name: str) -> str:
+    if not value.strip():
+        raise ValueError(f"{field_name} must not be empty or whitespace-only")
+    return value
+
+
+class PatchError(ModelCorrectableError):
+    """Base error for atomic SourceSpecPatch validation and application failures."""
+
+
+class PatchOperationError(PatchError):
+    """Raised when a patch operation cannot be applied cleanly to a SourceSpec."""
+
+
+class PatchSyntaxError(PatchError):
+    """Raised when candidate extractor code fails AST or entrypoint validation."""
+
+
+class PatchDryRunError(PatchError):
+    """Raised when sandboxed dry-run execution or schema verification fails."""
+
+
+class SearchReplaceBlock(BaseModel):
+    """Exact verbatim search/replace pair applied uniquely to extractor code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    search: str = Field(..., min_length=1)
+    replace: str
+
+    @model_validator(mode="after")
+    def _validate_replace_differs_from_search(self) -> SearchReplaceBlock:
+        if self.search == self.replace:
+            raise ValueError("SearchReplaceBlock.replace must differ from search")
+        return self
+
+
+class ReplaceExtractorCodeOp(BaseModel):
+    """Full extractor source replacement (Explore initial authoring or Repairer escalation)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["replace_extractor_code"] = "replace_extractor_code"
+    code: str = Field(..., min_length=1)
+
+    @field_validator("code")
+    @classmethod
+    def _validate_code_non_blank(cls, value: str) -> str:
+        return _require_non_blank(value, "code")
+
+
+class PatchExtractorBlocksOp(BaseModel):
+    """Ordered exact search/replace edits applied sequentially to extractor code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["patch_extractor_blocks"] = "patch_extractor_blocks"
+    blocks: list[SearchReplaceBlock] = Field(..., min_length=1)
+
+
+class AddLearningOp(BaseModel):
+    """Append a new active technical learning note to the SourceSpec."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["add_learning"] = "add_learning"
+    id: str = Field(..., min_length=1)
+    note: str = Field(..., min_length=1, max_length=MAX_LEARNING_NOTE_LENGTH)
+    category: LearningCategory = "dom"
+
+    @field_validator("id")
+    @classmethod
+    def _validate_id_non_blank(cls, value: str) -> str:
+        return _require_non_blank(value, "id")
+
+    @field_validator("note")
+    @classmethod
+    def _validate_note_non_blank(cls, value: str) -> str:
+        return _require_non_blank(value, "note")
+
+
+class RetireLearningOp(BaseModel):
+    """Mark an existing active learning as retired with an explicit reason."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["retire_learning"] = "retire_learning"
+    learning_id: str = Field(..., min_length=1)
+    reason: str = Field(..., min_length=1, max_length=MAX_RETIRED_REASON_LENGTH)
+
+    @field_validator("learning_id")
+    @classmethod
+    def _validate_learning_id_non_blank(cls, value: str) -> str:
+        return _require_non_blank(value, "learning_id")
+
+    @field_validator("reason")
+    @classmethod
+    def _validate_reason_non_blank(cls, value: str) -> str:
+        return _require_non_blank(value, "reason")
+
+
+PatchOperation = Annotated[
+    ReplaceExtractorCodeOp | PatchExtractorBlocksOp | AddLearningOp | RetireLearningOp,
+    Field(discriminator="op"),
+]
+
+
+class SourceSpecPatch(BaseModel):
+    """Atomic patch envelope evolving a SourceSpec from ``vN`` to ``vN+1`` (ADR-002)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    summary: str = Field(..., min_length=1, max_length=MAX_SUMMARY_LENGTH)
+    operations: list[PatchOperation] = Field(..., min_length=1)
+
+    @field_validator("summary")
+    @classmethod
+    def _validate_summary_non_blank(cls, value: str) -> str:
+        return _require_non_blank(value, "summary")
+
+    @model_validator(mode="after")
+    def _validate_at_most_one_code_op(self) -> SourceSpecPatch:
+        code_ops = sum(
+            1
+            for operation in self.operations
+            if isinstance(operation, (ReplaceExtractorCodeOp, PatchExtractorBlocksOp))
+        )
+        if code_ops > 1:
+            raise ValueError(
+                "SourceSpecPatch allows at most one code-modifying operation "
+                "('replace_extractor_code' or 'patch_extractor_blocks')"
+            )
+        return self
+
+
+def validate_extractor_ast(code: str) -> ast.Module:
+    """Parse extractor code and verify a top-level synchronous ``def extract(bundle):``."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError) as exc:
+        if isinstance(exc, SyntaxError):
+            location = ""
+            if exc.lineno is not None:
+                location = f" at line {exc.lineno}"
+                if exc.offset is not None:
+                    location += f", column {exc.offset}"
+            raise PatchSyntaxError(f"Extractor syntax error{location}: {exc.msg}") from exc
+        raise PatchSyntaxError(f"Extractor source could not be parsed: {exc}") from exc
+
+    extract_defs = [
+        node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "extract"
+    ]
+    if not extract_defs:
+        raise PatchSyntaxError(
+            "Extractor must define a top-level synchronous `def extract(bundle):` function"
+        )
+
+    extract_fn = extract_defs[-1]
+    if isinstance(extract_fn, ast.AsyncFunctionDef):
+        raise PatchSyntaxError(
+            "Top-level `extract` must be synchronous (`def extract(bundle):`), not `async def`"
+        )
+
+    positional_count = len(extract_fn.args.posonlyargs) + len(extract_fn.args.args)
+    if positional_count < 1 and extract_fn.args.vararg is None:
+        raise PatchSyntaxError(
+            "Top-level `def extract(...)` must accept at least one positional argument"
+        )
+
+    return tree
+
+
+def apply_patch_operations(
+    spec: SourceSpec,
+    patch: SourceSpecPatch,
+    *,
+    author: SpecAuthor = "repair",
+) -> SourceSpec:
+    """Apply a ``SourceSpecPatch`` copy-on-write and return immutable ``vN+1``.
+
+    Per ADR-002 R6, this function performs strictly static AST validation and never
+    executes extractor code on the host. Any failure leaves ``spec`` untouched.
+    """
+    candidate_code = spec.extractor_code
+    candidate_learnings = [item.model_copy(deep=True) for item in spec.learnings]
+
+    for op in patch.operations:
+        if isinstance(op, ReplaceExtractorCodeOp):
+            candidate_code = op.code
+        elif isinstance(op, PatchExtractorBlocksOp):
+            for block_idx, block in enumerate(op.blocks):
+                occurrences = candidate_code.count(block.search)
+                if occurrences == 0:
+                    raise PatchOperationError(
+                        f"Patch block {block_idx} search snippet was not found in extractor_code"
+                    )
+                if occurrences > 1:
+                    raise PatchOperationError(
+                        f"Patch block {block_idx} search snippet matched {occurrences} times; "
+                        "expected a unique match (1)"
+                    )
+                candidate_code = candidate_code.replace(block.search, block.replace, 1)
+        elif isinstance(op, AddLearningOp):
+            if any(item.id == op.id for item in candidate_learnings):
+                raise PatchOperationError(f"Learning ID {op.id!r} already exists in SourceSpec")
+            candidate_learnings.append(
+                Learning(
+                    id=op.id,
+                    note=op.note,
+                    category=op.category,
+                    active=True,
+                )
+            )
+        elif isinstance(op, RetireLearningOp):
+            match_idx: int | None = None
+            for idx, item in enumerate(candidate_learnings):
+                if item.id == op.learning_id:
+                    match_idx = idx
+                    break
+            if match_idx is None:
+                raise PatchOperationError(f"Cannot retire unknown learning ID {op.learning_id!r}")
+            target = candidate_learnings[match_idx]
+            if not target.active:
+                raise PatchOperationError(f"Learning ID {op.learning_id!r} is already retired")
+            candidate_learnings[match_idx] = Learning(
+                id=target.id,
+                note=target.note,
+                category=target.category,
+                active=False,
+                retired_reason=op.reason,
+            )
+        else:
+            assert_never(op)
+
+    active_count = sum(1 for item in candidate_learnings if item.active)
+    if active_count > MAX_ACTIVE_LEARNINGS:
+        raise PatchOperationError(
+            f"Patch would produce {active_count} active learnings, "
+            f"exceeding the maximum of {MAX_ACTIVE_LEARNINGS}"
+        )
+
+    validate_extractor_ast(candidate_code)
+
+    return SourceSpec(
+        version=spec.version + 1,
+        fetch_plan=spec.fetch_plan.model_copy(deep=True),
+        record_schema=spec.record_schema.model_copy(deep=True),
+        record_key=list(spec.record_key),
+        expectations=spec.expectations.model_copy(deep=True),
+        extractor_code=candidate_code,
+        learnings=candidate_learnings,
+        author=author,
+        summary=patch.summary,
+    )
+
+
+__all__ = [
+    "AddLearningOp",
+    "PatchDryRunError",
+    "PatchError",
+    "PatchExtractorBlocksOp",
+    "PatchOperation",
+    "PatchOperationError",
+    "PatchSyntaxError",
+    "ReplaceExtractorCodeOp",
+    "RetireLearningOp",
+    "SearchReplaceBlock",
+    "SourceSpecPatch",
+    "apply_patch_operations",
+    "validate_extractor_ast",
+]

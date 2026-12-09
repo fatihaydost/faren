@@ -1,4 +1,4 @@
-"""Source fetch plan, snapshot bundle, and immutable SourceSpec contracts."""
+"""Source fetch plan, snapshot bundle, SourceSpec, and atomic patch contracts."""
 
 from faren.sources.models import (
     MAX_ACTIVE_LEARNINGS,
@@ -21,6 +21,21 @@ from faren.sources.models import (
     SpecAuthor,
     UrlTemplatePagination,
 )
+from faren.sources.patch import (
+    AddLearningOp,
+    PatchDryRunError,
+    PatchError,
+    PatchExtractorBlocksOp,
+    PatchOperation,
+    PatchOperationError,
+    PatchSyntaxError,
+    ReplaceExtractorCodeOp,
+    RetireLearningOp,
+    SearchReplaceBlock,
+    SourceSpecPatch,
+    apply_patch_operations,
+    validate_extractor_ast,
+)
 
 __all__ = [
     "MAX_ACTIVE_LEARNINGS",
@@ -28,6 +43,7 @@ __all__ = [
     "MAX_PAGES_LIMIT",
     "MAX_RETIRED_REASON_LENGTH",
     "MAX_SUMMARY_LENGTH",
+    "AddLearningOp",
     "BrowserAction",
     "BrowserActionKind",
     "CapturedXHR",
@@ -37,9 +53,21 @@ __all__ = [
     "LearningCategory",
     "NextLinkPagination",
     "PaginationRule",
+    "PatchDryRunError",
+    "PatchError",
+    "PatchExtractorBlocksOp",
+    "PatchOperation",
+    "PatchOperationError",
+    "PatchSyntaxError",
+    "ReplaceExtractorCodeOp",
+    "RetireLearningOp",
+    "SearchReplaceBlock",
     "SnapshotBundle",
     "SnapshotDoc",
     "SourceSpec",
+    "SourceSpecPatch",
     "SpecAuthor",
     "UrlTemplatePagination",
+    "apply_patch_operations",
+    "validate_extractor_ast",
 ]
