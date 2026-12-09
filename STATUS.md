@@ -31,5 +31,8 @@
   3. Keep `GET` endpoints strictly read-only (`Sec-Fetch-Site: same-site` without `Origin` is accepted on `GET`).
   4. `db.py` contains an untested `autocommit=True` helper branch (`_apply_single_migration`); keep or trim when M1 adds `0002_core_tables.sql`.
   5. `LocalTestRunner` runs sync callables directly (cannot interrupt blocking sync loops with `wait_for`) and uses `(bundle, log)` rather than the container `read_snapshot()`/`emit()` SDK surface — verify parity with `DockerSandboxRunner` via a shared contract test suite in M2 (and scope Task 9's static AST `subprocess`/`docker` audit away from `docker_runner.py`).
+- **M3/M4 Queued Resilience Notes (from Fable 5.2 M1a plan review):**
+  - Track consecutive `fetch_error` runs / backoff badge in M3 (`last_run_status` + `last_error_message` already surface fetch errors in M1).
+  - Add manual `rebaseline` action in M4 so permanently re-keyed sources can recover cleanly after `key_drift` without returning to old keys.
 - **M2/M4 LLM Hardening (`ADR-002` R5–R6):** Enforce per-key RPM token bucket, reserve-then-settle SQLite-persisted budgets, `Retry-After` pass-2 skip on `429`, zero host `exec()` of LLM code, and hardcoded-literal patch detection in M4 probation.
 - **M4 Browser Seccomp & Isolation (provisional in `ADR-001` §6):** Run 30-min Playwright custom-seccomp probe + gateway-IP TCP negative test + tokenized browser control channel before finalizing `faren-browser`.
