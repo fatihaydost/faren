@@ -1,27 +1,29 @@
 # Faren — Project Status
 
-- **Current Phase:** Phase 0 — Architecture Spec (`docs/spec/architecture.md`) & Parallel Brand Identity
-- **Active Milestone:** Pre-M0 (Architecture review + Spike 1 & Spike 2)
+- **Current Phase:** Phase 0b — Pre-M0 Spikes (`Spike 1` & `Spike 2` in parallel worktrees) + Parallel Brand Identity
+- **Active Milestone:** Pre-M0 Spikes → `ADR-001` & `ADR-002`
+- **Architecture Spec:** `docs/spec/architecture.md` (`Approved v1` by Fable 5.2 + Opus 5.5)
 - **Repository:** `fatihaydost/faren` (private) · local checkout `<repo-root>`
-- **Secrets path:** `~/.config/faren/.env` (chmod 600, never committed)
+- **Secrets path:** `~/.config/faren/.env` (chmod 600, OpenRouter key populated)
 
 ## Milestone Roadmap
 
 | Milestone | Scope | Status |
 |---|---|---|
-| Phase 0 | `docs/spec/architecture.md` (Fable + Opus review) & Brand Identity (`brand-identity`) | `in_progress` |
-| Spike 1 | Hardened `--network=none` Docker + Unix socket broker + `browser` container (`ADR-001`) | `pending` |
-| Spike 2 | Patch-based structured output & multi-provider `LLMRouter` fallback (`ADR-002`) | `pending` |
-| M0 | Walking skeleton, SQLite WAL, Pydantic contracts, `FakeLLM`, SSE, OpenAPI→TS React shell | `pending` |
-| M1 | Single-source LLM-free pipeline, SSRF guard, fixture site, diff engine, live table | `pending` |
-| M2 | Hardened `SandboxRunner`, `LLMRouter`, Explorer, replay-based graduation | `pending` |
+| Phase 0 | `docs/spec/architecture.md` (`Approved v1`) | `done` |
+| Brand | Brand Identity (`brand-identity`, Opus 5.5 High, `docs/brand/`) | `in_progress` |
+| Spike 1 | Hardened `--network=none` Docker sandbox + transport + RAM load (`ADR-001`) | `in_progress` |
+| Spike 2 | Patch-based `SourceSpec` structured output & `LLMRouter` fallback (`ADR-002`) | `in_progress` |
+| M0 | Walking skeleton, SQLite WAL, core contracts, `FakeLLM`, SSE, Host/Origin guard, CI, neutral React shell | `pending` |
+| M1 | Single-source LLM-free pipeline, SSRF guard, fixture site, diff + quarantine, live table (`design-taste-frontend`) | `pending` |
+| M2 | Hardened `SandboxRunner`, `LLMRouter`, Explorer, replay + minimal canary graduation | `pending` |
 | M3 | Analyst Agent (change-triggered), multi-source Radar, feedback capture, web alerts | `pending` |
-| M4 | Playwright `browser` container, PDF tier, Health/Canary/Repair, isolated shadow test | `pending` |
-| M5 | Agent X-Ray, Playbook diff/edit/rollback, encrypted Secrets, model settings | `pending` |
+| M4 | Playwright `browser` container + SSRF proxy, sandboxed PDF tier, Health/Canary/Repair | `pending` |
+| M5 | Agent X-Ray, `SourceSpec` diff/edit/rollback, encrypted Secrets, full UI polish | `pending` |
 | M6 | MCP server integration, non-blocking HITL approval queue, user-defined Skills | `pending` |
-| M7 | Preference learning loop, Telegram notifications, template gallery, polish | `pending` |
+| M7 | Preference learning loop, Telegram notifications, template gallery, L5 evals | `pending` |
 
 ## Open Risks & Blockers
 
-- Live OpenRouter/LLM API key needed in `~/.config/faren/.env` for Spike 2 live run and L2/L5 tests.
-- Host laptop has ~4 GiB free RAM: enforce global semaphore (max 1 browser render + max 2 sandboxes).
+- Host laptop has ~4 GiB free RAM: Spike 1 verifies `2 sandboxes + 1 bare Playwright container` keeps `MemAvailable >= 1 GiB`.
+- Spike 2 verifies live OpenRouter `:free` models meet patch reliability thresholds (`>= 90%` first-try, `>= 95%` with 1 fix retry, `0` truncation at 4096 tokens).

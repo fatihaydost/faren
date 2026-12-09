@@ -1,0 +1,286 @@
+# Faren — Architecture Specification (Approved v1)
+
+- **Status:** Approved v1 (Fable 5.2 `APPROVE` + Opus 5.5 process gate; N1–N6 folded in)
+- **Date:** 2026-12-09
+- **Repository:** `github.com/fatihaydost/faren` (private, MIT — independent implementation, zero code reuse from `stonith404/umpteenth`)
+- **Local Workspace:** `<repo-root>`
+- **Local Secrets:** `~/.config/faren/.env` (mode `0600`, never committed)
+- **Git Authority:** Owner explicitly approved autonomous local commits, merges, PRs, and pushes to the private `fatihaydost/faren` repository for this project.
+
+---
+
+## 1. Intent, Course Context, Non-Goals & Anti-Goals
+
+### 1.1 Product Identity
+**Faren** (*"Quiet watch over the web. Signal only when it moves."*) is a horizontal, result-first **live web radar and self-healing autonomous agent platform** for everyday users, students/researchers, and SMBs (explicitly outside devtools and financial trading).
+
+A user describes what they want to track across static websites, RSS/JSON feeds, dynamic JS pages, and PDFs (e.g., scholarships, price/stock drops, competitor catalogs, municipal announcements). Faren:
+1. Explores each source autonomously and produces an immutable **`SourceSpec`** containing a declarative **`FetchPlan`** and a typed, stateless **`Extractor` (`SnapshotBundle -> Record[]`)** that runs inside a hardened `--network=none` Docker sandbox at `$0.00` LLM cost.
+2. Tracks source health on an axis orthogonal to graduation—separating fetch errors from extraction drift, detecting silent failures and key drift with deterministic checks + a cheap LLM canary, and self-healing extractors automatically under a strict schema/key lock.
+3. Wakes a prompt-injection-safe **Analyst Agent** *only* on confirmed non-empty diffs—synthesizing across multiple sources, scoring relevance from one-click (`👍/👎`) feedback, delivering Web/Telegram alerts with host-rendered links, and proposing non-blocking **human-in-the-loop (HITL) MCP actions**.
+
+### 1.2 Course Context & Constraints (YAZ717)
+- **Requirement:** Working autonomous AI Agent product (tool-calling, autonomous decision-making; chatbots, thin RAG wrappers, and static pipelines are rejected). No IEEE paper/statistical experiment required.
+- **Schedule Strategy:** Flexible deadline if product quality is strong; therefore built as a strict **Core Spine (`M0`–`M3`)** that is independently demo-ready for full course credit, followed by **Expansion Layers (`M4`–`M7`)** built cleanly atop the same contracts.
+- **Demo Format:**
+  - *Core Demo (complete at M3):* Setup/Explore → preview approval & schema/key lock → deterministic `$0` scripted run → live change on our local breakable fixture site → change-triggered multi-source Analyst + `👍/👎` feedback.
+  - *Full Demo (complete at M4–M7):* Adds live layout break (`v3`) → canary + self-healing repair → X-Ray rollback + non-blocking MCP HITL approval + Telegram alert.
+- **Host Hardware:** x86_64 host CPU, 15 GiB RAM (~4 GiB free RAM), Docker 29. All concurrency budgets honor this ceiling.
+
+### 1.3 Deployment Model, Scope Boundaries & Non-Goals
+- **v1 Runtime Mode:** Single-user, `127.0.0.1` localhost web app, no login/auth gate in v1. API enforces strict `Host` (`127.0.0.1` / `localhost`) and `Origin` validation with CORS disabled by default to block cross-site/DNS-rebinding triggers from arbitrary browser tabs.
+- **Authenticated Sources (v1):** Supported *only* via secret HTTP headers or cookies injected by the host fetcher; interactive multi-step login flows are out of scope for v1.
+- **Non-Goals:**
+  - Kubernetes / Helm / multi-node actor clustering.
+  - Mandatory Passkey / enterprise OIDC / multi-tenant RBAC.
+  - Arbitrary user-authored Dockerfiles or mounting `docker.sock` into any container.
+  - CAPTCHA / anti-bot bypassing (protected sites surface a clear warning to the user).
+  - AGPL dependencies (strictly MIT / Apache-2.0 / BSD stack — e.g., `pdfplumber` [MIT] / `pypdfium2` [Apache-2.0], **never** `PyMuPDF`).
+- **Anti-Goals:**
+  - Behaving like a chatbot, thin RAG, or Python clone of Umpteenth (`Job/Bash/Log`).
+  - Flooding users with false "all items are new" notifications on initial run or selector/key drift.
+  - Exhausting free-tier API quotas through unguarded retry/repair loops.
+
+---
+
+## 2. System Architecture & Tech Stack
+
+### 2.1 High-Level Data & Control Flow
+
+```text
+SourceSpec (active immutable version vN)
+  ├── FetchPlan (seed URLs, pagination, max_pages, tier, actions[])
+  │        │
+  │        ▼  [Host Fetch Tier + Full SSRF Guard]
+  │   SnapshotBundle (immutable multi-doc bundle stored in SQLite/disk)
+  │        │
+  │        ├──(Tier 2 PDF: raw PDF parsed inside --network=none sandbox via pdfplumber/pypdfium2)
+  │        ▼
+  └── Extractor Code (stateless Python: SnapshotBundle -> Record[])
+           │  [Hardened Docker Sandbox: --network=none, RO rootfs, UID 1000]
+           │  [Thin in-sandbox SDK: read_snapshot(), emit(records), log()]
+           ▼
+    Records & Diff Engine (Host, deterministic)
+      - First run = baseline (no alerts)
+      - Per-field track_changes + first_seen/last_seen/gone semantics
+      - Mass-churn / key-drift guard (deterministic first, then canary LLM)
+           │
+           ├──(Confirmed Drift)──► Repairer Agent (Host, max 2 attempts, Schema/Key Lock)
+           │                         └─► Isolated Replay Shadow Test -> probation / needs_attention
+           │
+           ├──(No Confirmed Diff)─► Done ($0.00, 0 LLM calls)
+           │
+           └──(Confirmed Diff)───► Analyst Agent wakes (Host, ZERO write tools)
+                                     - Multi-source synthesis + preference scoring (👍/👎)
+                                     - Host-templated Web / Telegram alerts (record URLs only)
+                                     - Structured ActionProposal[] -> Non-Blocking HITL Queue (M6)
+```
+
+### 2.2 Selected Tech Stack & Rationale
+- **Backend:** Python 3.12+, `uv`, FastAPI, Pydantic v2, SQLite (WAL mode + numbered SQL migrations), SSE real-time event stream, `httpx`, `beautifulsoup4` + `lxml`, `pdfplumber` (MIT) / `pypdfium2` (Apache-2.0), official `openai` & `anthropic` async SDKs (zero LangChain), official `mcp` Python SDK (wired in M6).
+- **Sandbox & Browser:**
+  - `SandboxRunner` ABC: `DockerSandboxRunner` (default) + `LocalTestRunner` (L1 unit tests only).
+  - Dedicated `faren-browser` Chromium container (`Playwright`, wired in M4) behind a host SSRF egress proxy.
+  - **Host-side agent loops:** Explorer, Repairer, and Analyst all execute in the host Python process—not inside the sandbox—using one thin tool-calling loop with role-specific prompts and tools.
+- **Frontend:** React + TypeScript + Vite + Tailwind CSS + OpenAPI-generated TS types (`src/api/generated.ts`). Neutral `tokens.css` in M0; `docs/brand/` tokens + `design-taste-frontend` applied in M1 (live table/cards) and M5 (full X-Ray polish).
+
+---
+
+## 3. Core Architectural Contracts
+
+### 3.1 Single Immutable `SourceSpec` Versioning (Resolves B3)
+Instead of separate uncoordinated `playbooks` and `extractor_versions` tables, every source has an immutable, append-only version chain of **`SourceSpec` (`v1, v2, ...`)**. The `sources.active_spec_version` pointer selects the live version; **Rollback** simply updates this pointer atomically.
+
+Each `SourceSpec` contains:
+- `fetch_plan: FetchPlan` — declarative host-executed plan (`seed_urls`, `tier: static_http | feed | pdf | browser`, `pagination` rule, `max_pages` cap, optional `detail_link_selector`, optional bounded browser `actions[]`, optional `secret_header_refs`).
+- `record_schema: RecordSchema` — typed field definitions (`name`, `type`, `required: bool`, `track_changes: bool`).
+- `record_key: str` — canonical primary-key field/expression (e.g., normalized URL path or stable item ID; never list index or ephemeral query params).
+- `expectations: Expectations` — `min_records: int`, `can_be_empty: bool`, `max_drop_ratio: float` (default `0.7`), `max_churn_ratio: float` (default `0.7`), `min_key_overlap: float` (default `0.6`), `min_fill_rate: float` (default `0.8`), plus approved sample records.
+- `extractor_code: str` — stateless Python source implementing `extract(bundle) -> list[dict]`.
+- `learnings: list[Learning]` — concise technical notes captured by Explorer/Repairer.
+- `author: Literal["explore", "repair", "manual", "rollback"]` & `summary: str`.
+
+**Patch-Based Updates:** Repairer never rewrites a monolithic JSON blob. It emits compact atomic patch operations against the current `SourceSpec` (`replace_extractor_code` or search/replace blocks, `add_learning`, `retire_learning`, `update_fetch_plan` [requires user approval if domain changes]). Every patch is validated with `ast.parse` + dry-run in sandbox before creating `vN+1`; partial patches are never applied.
+
+### 3.2 `SnapshotBundle` & Pure Stateless Extractor Contract (Resolves B1, B2, B7)
+- **Host produces `SnapshotBundle`:** Executing `FetchPlan` yields an immutable multi-document bundle (`bundle_id`, `source_id`, `fetched_at`, `documents: list[SnapshotDoc]` where each doc has `url`, `content_type`, `status_code`, `sha256`, `raw_bytes_path`, optional `captured_xhr: list[CapturedXHR]`).
+- **Retention policy:** Keep snapshots for **30 days or the latest 50 snapshots per source (whichever retains more)**; snapshots referenced by any active/probation `SourceSpec` or Explore approval are pinned against pruning.
+- **Strict sandbox boundary:** Because agent loops, fetching, state, diff, LLM calls, and MCP live on the host, the sandbox SDK is minimal and pure:
+  - `read_snapshot() -> SnapshotBundle` (read-only access to the current run's bundle)
+  - `emit(records: list[dict])` (validated by Pydantic against `RecordSchema`)
+  - `log(level, message)`
+  - No `fetch`, no `state.get/set`, no `llm`, and no `mcp.call` inside the sandbox. Scripted mode has **strictly `0` LLM calls** (semantic classification belongs exclusively to the change-triggered Analyst on the host).
+- **Untrusted PDF safety:** Raw PDF bytes fetched by the host are converted to text/tables inside the `--network=none` sandbox using `pdfplumber` (MIT) / `pypdfium2` (Apache-2.0) so untrusted PDFs never parse inside the host process.
+
+### 3.3 Hardened Docker Sandbox & Host Transport (Spike 1 Decision)
+- Engine runs on the host; **`docker.sock` is never mounted into any container**.
+- Every sandbox container launches with:
+  - `--network=none`
+  - `--cap-drop=ALL`
+  - `--security-opt=no-new-privileges`
+  - `--read-only` rootfs + size-bounded `tmpfs /tmp` (e.g., `64m`)
+  - Non-root `--user 1000:1000`
+  - `--memory=512m`, `--cpus=1`, `--pids-limit=64`
+  - Host wall-clock timeout (kills container unconditionally within timeout + 2s).
+- **Transport (decided in Spike 1 / `ADR-001`):** Either a per-run mounted Unix-domain socket broker *or* read-only snapshot bind-mount + bounded output JSON file validated by the host (since the pure extractor model needs only input bundle → `emit(records)` + logs). `ADR-001` will lock the simpler, safer option after benchmarking both.
+- **Global Host Concurrency Semaphore:** Max **1 active browser fetch** and max **2 active sandboxes** simultaneously.
+
+### 3.4 Fetch Tiers, Dedicated `browser` Container & SSRF Guard
+- **Tier 1 (`static_http` / `feed`):** Host `httpx` with full SSRF transport (resolved IP pinning with SNI/Host preservation—validated early in M1).
+- **Tier 2 (`pdf`):** Host fetches raw PDF bytes with SSRF guard + size cap → parsed inside `--network=none` sandbox.
+- **Tier 3 (`browser` — wired in M4):** Separate `faren-browser` container (~1 GB RAM limit, single Chromium, concurrency = 1, fresh `BrowserContext`, images/fonts/media aborted, auto-restart every N pages). Declarative `fetch_rendered(url, actions[])` (`wait_for`, `click`, `scroll`, `fill`) returns rendered HTML + captured XHR/JSON so Explorer can promote JSON-backed sites down to Tier 1 HTTP.
+- **Full SSRF Guard (both HTTP and `browser`):**
+  - Only `http://` and `https://`.
+  - Resolve DNS first; block loopback, RFC1918 private, link-local, cloud metadata (`169.254.169.254`), CGNAT (`100.64.0.0/10`), host gateway, and IPv6 ULA/link-local.
+  - Pin resolved IP (defeats DNS rebinding); follow redirects manually and re-validate every hop.
+  - For `browser`, route *all* Chromium egress (including `fetch`, `img`, `iframe`, WebSockets, service workers) through a host-side SSRF-validating egress proxy—not just Playwright route interception.
+- **Secrets never enter sandboxes:** Bound secrets (headers/cookies) are injected only by the host fetcher on exact allowed domains.
+
+### 3.5 Deterministic Diff Contract (Resolves B4)
+The `records/` engine owns all diff semantics:
+1. **Baseline Run:** The first successful run of a source establishes the baseline state (`first_seen = now`, `last_seen = now`, `status = active`) and emits **zero user notifications**.
+2. **Per-Field `track_changes`:** Only fields with `track_changes = true` trigger `Changed` events; volatile fields (e.g., `"3 hours ago"`, view counts) have `track_changes = false` and update silently.
+3. **Sliding-Window `gone` Semantics:** Missing records are marked `status = gone` (preserving `first_seen` / `last_seen`) rather than hard-deleted, and **`gone` events do not alert by default** unless the user opts in (prevents daily noise on "latest 20 posts" pages).
+4. **Canonical Key Normalization:** `record_key` is trimmed/lowercased/normalized before matching.
+5. **Deterministic Mass-Churn Guard (built in M1, before any LLM):** If `> max_churn_ratio` (default `70%`) of active records simultaneously appear as new+gone on a source with `>= 5` prior records, the diff is **quarantined** (alerts held) immediately.
+
+### 3.6 Two Orthogonal State Machines: Graduation & Health (Resolves B5, B6)
+
+**Axis 1 — Graduation (`source.graduation_state`):**
+```text
+exploring ──(user approves preview + schema/key lock)──► probation ──(N verified runs)──► scripted
+    ▲                                                                                         │
+    └───────────────────────────(manual pin_to_agent / re-explore)────────────────────────────┘
+```
+- **Unified `probation` replaces overlapping `assisted`/`probation`:**
+  - During **Explore**, the Explorer Agent fetches a snapshot, proposes `SourceSpec v1` (`FetchPlan`, `RecordSchema`, `record_key`, `Expectations`, `extractor_code`), and runs it inside the sandbox. The user approves the preview table, locking `RecordSchema` and `record_key`.
+  - **Replay Verification (fast graduation):** Against the approved preview + an independent code-free LLM extraction sample on stored snapshots, Faren replays `extractor_code` deterministically. Passing schema validity, key overlap (`>= 0.6`), and tolerant field match enters **`probation`** (default `N = 2` live/replay runs with canary sample checks), then promotes to **`scripted`** (`$0.00`, 0 agent turns). UI shows exact progress (e.g., `Probation 1/2`).
+
+**Axis 2 — Health (`source.health_state`):**
+```text
+healthy ──(anomaly/quarantine)──► suspect ──(confirmed)──► confirmed_drift ──► repairing (max 2) ──► probation ──► healthy
+  ▲                                  │                                               │
+  └──(bulk change / empty_ok)────────┘                                               └──(budget exhausted)──► needs_attention
+(hard extraction error while fetch succeeded goes directly: healthy ──► confirmed_drift)
+```
+- **Fetch vs. Extraction Error Separation:** HTTP `403`, `429`, CAPTCHA/bot challenge, DNS/timeout errors **never trigger Repair**; they record `fetch_error`, back off exponentially, or surface a user warning.
+- **Health Metrics per Run:** record count vs rolling median (cold start uses `min_records`), key overlap with previous run (adjusted for sliding-window sources), required-field fill rate, DOM skeleton fingerprint.
+- **Decision Order & Quarantine Exit Paths:**
+  1. Hard extraction error (`exit != 0`, schema invalid, timeout) while fetch succeeded → `confirmed_drift` → `repairing`.
+  2. **Mass-churn quarantine (`> 70%` simultaneous new+gone):** Run **deterministic check first (no LLM)**: compare non-key fields (`title`, `price`, etc.) of new records against prior active records.
+     - If non-key fields match prior records while keys changed → **key drift confirmed (`confirmed_drift`)** → `repairing` (under Schema/Key Lock).
+     - If non-key fields genuinely do not match (e.g., whole seasonal catalog rotated) → release as a **single summarized bulk-change event** → `suspect -> healthy`.
+  3. **Low/zero-record anomaly:** Hold alerts → run **1 cheap LLM canary** (*"Roughly how many items matching `<schema summary>` appear in this snapshot?"*).
+     - Canary sees items, extractor saw none → `confirmed_drift` → `repairing`.
+     - Canary also sees none → `empty_ok` → `suspect -> healthy`.
+- **Repair Acceptance & Budget:** Candidate patch must pass `ast.parse` + isolated **Replay Shadow Run** against the broken snapshot (and last healthy snapshot when compatible), producing valid schema, healthy fill rate (`>= 0.8`), **`min_key_overlap` (`>= 0.6`) against the last healthy record set for key-drift/layout repairs**, and intact `RecordSchema`/`record_key`. Max **2 repair attempts per incident**; if exhausted → `needs_attention`, while last healthy records stay visible with a stale timestamp badge.
+- *(Note on content hash:* Raw HTML often changes on CSRF tokens/timestamps; content-hash skip is an optional micro-optimization only—the `$0.00` guarantee comes from `scripted` deterministic extraction.)
+
+### 3.7 Analyst Agent, Notification Safety, Preferences & MCP HITL
+- **Change-Triggered Only:** Zero confirmed `ChangeEvent`s → Analyst does not run (`$0.00`).
+- **Prompt Injection Defense:** Analyst receives untrusted page content, therefore holds **zero write tools**. It outputs only validated Pydantic objects: `RadarBrief`, `ItemScore[]`, and (M6) `ActionProposal[]`.
+- **Safe Notification Rendering:** Telegram and Web alert links are rendered strictly by host templates from validated `record.url` values (never free-form URLs authored by the Analyst).
+- **Dual-Loop Preference Learning:** Every record/change card exposes `👍 Relevant / 👎 Irrelevant` (+ optional one-line note). M3 records feedback; M7 feeds recent feedback into Analyst scoring and distills recurring patterns into explicit user-editable `PreferenceRule`s (pushing deterministic filters to `$0`).
+- **Non-Blocking MCP HITL & Skills (M6):** `ToolRegistry` unifies built-in read tools and connected MCP servers (`stdio` / HTTP+SSE). Any `side_effect: write` proposal becomes a `PendingAction` row; the run finishes cleanly, and execution happens only after explicit user **Approve / Edit / Reject** with audit logging. Portable Markdown+YAML `Skills` back both the template gallery and user-defined skills.
+
+### 3.8 Resilient `LLMRouter` (Zero LangChain)
+- Thin async router on `Pydantic v2` + `openai` / `anthropic` SDKs with **`max_retries=0`** inside SDKs so all retry/failover timing is owned strictly by `LLMRouter`.
+- Role-based model chains (`explorer`, `repairer`, `analyst`, `canary`) with ordered failover on `429`, `5xx`, timeout, or truncation (`finish_reason=length` / `stop_reason=max_tokens`), bounded total attempts (`<= chain_len * 2`), circuit breaker with cooldown, per-source daily token budget, and capability flag for fenced-JSON + Pydantic fallback when a model lacks native tool-calling.
+- Failed attempts are accounted in token/cost telemetry.
+
+### 3.9 Backend → Frontend SSE Event Contract
+Endpoint: `GET /api/events` (optional `?radar_id=...` filter). Every SSE message carries a typed JSON envelope:
+```json
+{
+  "event_id": "01J...",
+  "ts": "2026-12-09T17:00:00Z",
+  "radar_id": "rad_...",
+  "source_id": "src_...",
+  "run_id": "run_...",
+  "type": "run.started | fetch.completed | extract.completed | diff.computed | health.changed | repair.started | repair.completed | analyst.completed | action.pending | run.finished",
+  "payload": {}
+}
+```
+
+---
+
+## 4. Modular Monolith Layout & SQLite Schema
+
+### 4.1 Backend Modules (`backend/faren/`)
+| Module | Responsibility |
+|---|---|
+| `records/` | `RecordSchema`, canonical key normalization, deterministic diff engine, mass-churn guard, `ChangeEvent` |
+| `fetch/` | `FetchPlan` executor, Tier 1 HTTP/Feed + SSRF transport, Tier 3 `browser` client, `SnapshotBundle` store & retention |
+| `sandbox/` | `SandboxRunner` ABC, `DockerSandboxRunner`, `LocalTestRunner`, host transport (socket/file per `ADR-001`) |
+| `sources/` | Immutable `SourceSpec` versions, Graduation (`probation`) & Health (`canary`/`repair`) state machines, replay shadow runner |
+| `agent/` | Single thin host tool-calling loop; Explorer, Repairer, and Analyst role profiles |
+| `llm/` | `LLMRouter`, `FakeLLM`, provider adapters, fallback/circuit-breaker, patch structured output |
+| `radar/` | Multi-source aggregation, `asyncio` scheduler, change-triggered Analyst orchestration, SSE bus |
+| `notify/` | Host-templated Web alerts and Telegram delivery |
+| `actions/` | `ToolRegistry`, MCP client manager, `PendingAction` HITL queue, audit log (M6) |
+| `skills/` | Built-in & user-defined Skills loader and template gallery backing (M6) |
+| `storage/` | SQLite WAL, numbered SQL migrations, Fernet-encrypted `secrets` store |
+| `api/` | FastAPI routers, Pydantic DTOs, SSE stream, OpenAPI schema export |
+
+### 4.2 Core SQLite Tables (WAL Mode)
+`radars`, `sources`, `source_specs`, `snapshots`, `records`, `change_events`, `runs`, `run_events`, `feedback`, `preference_rules`, `skills`, `mcp_servers`, `pending_actions`, `secrets`, `model_configs`, `audit_log`.
+
+---
+
+## 5. Honest 5-Layer Testing & Superpowers Process
+
+### 5.1 Five Test Layers (Zero Fake Greens)
+- **L1 (Deterministik Çekirdek — Strict TDD):** Pure `pytest` + `FakeLLM` covering `records/`, diff, mass-churn guard, state machines, SSRF validator, crypto, `LLMRouter` fallback/circuit-breaker, patch application.
+- **L2 (Kayıtlı LLM Sözleşmeleri — Contract TDD):** Recorded real LLM responses replayed in CI (`@pytest.mark.llm_live` refreshes recordings).
+- **L3 (Gerçek Docker Güvenliği — Mocking Forbidden):** Real Docker `@pytest.mark.docker` negative tests (outbound TCP/DNS, RO rootfs, host env/secrets, >64 PIDs, 1 GB OOM, infinite loop timeout). Skips are printed visibly; `0 skipped` required to close Docker milestones.
+- **L4 (Yerel Kırılabilir Fixture Sitesi — Zero Internet):** Local FastAPI/HTML/JS fixture app with toggleable modes (`v1` baseline → `v2` content change → `v3` layout break / silent empty drift / key drift) testing HTTP, Playwright, PDF, and drift end-to-end.
+- **L5 (Canlı Ajan Eval'i — Measurement):** Live LLM runs against fixture sites measuring graduation rate, repair rate, tokens, and latency (feeds final presentation metrics).
+
+### 5.2 Superpowers Cadence & Design Timing
+- **Phase 0:** `brainstorming` → `docs/spec/architecture.md` approved & committed → **Spike 1** & **Spike 2** (parallel worktrees, throwaway branches → `docs/adr/001-*.md` & `docs/adr/002-*.md` committed to `main`; no `writing-plans` for spikes).
+- **Per-Milestone Loop (`M0`–`M7`):** `writing-plans` (only next milestone, 10–25 tasks) → **Fable 5.2 plan review** → `using-git-worktrees` (max 2 active worktrees; migrations & lockfiles single-owner) → `subagent-driven-development` + `test-driven-development` (`systematic-debugging` on unexpected reds) → `requesting-code-review` (distinct model) + `receiving-code-review` → `verification-before-completion` (full test output + live demo record) → `impl-validator` (given spec acceptance criteria only; `PASS` required) → `finishing-a-development-branch` → merge & push to `fatihaydost/faren` → update `STATUS.md`.
+- **Small-Change Fast Path:** Non-contract fixes `< ~50` lines skip full plan/worktree ceremony (TDD + verification + commit).
+- **Brand & Frontend Timing:**
+  - **M0:** No visual polish; neutral `tokens.css` CSS variables only.
+  - **M1:** First narrow `design-taste-frontend` pass (Live Table + Change Cards layout, desktop + mobile) + wire approved `docs/brand/` color & typography tokens into `tokens.css`.
+  - **M5:** Full `design-taste-frontend` polish across Radar + Agent X-Ray + Studio Drawer.
+
+---
+
+## 6. Pre-M0 Spikes & Vertical Milestone Roadmap (`M0`–`M7`)
+
+### Pre-M0 Time-Boxed Spikes (Throwaway Branches → ADRs on `main`)
+- **Spike 1 (`docs/adr/001-docker-sandbox-transport.md`, time-box: 1 session):**
+  - *Scope:* Prove hardened `--network=none` Docker sandbox (`--cap-drop=ALL`, `--read-only`, UID 1000, `512m`, `64` PIDs, host timeout) + compare Unix-socket broker vs read-only mount + output file transport + run all negative security tests + verify 20-run latency (`p50 <= 2s`, `p95 <= 4s`), zero orphan cleanup, 2-sandbox concurrency semaphore, and peak RAM load with **2 sandboxes + 1 bare Playwright container (`MemAvailable >= 1 GiB`)** (full browser SSRF proxy is built in M4).
+  - *Fail/Fallback:* If any negative security test passes or requires `--privileged`/`docker.sock`/host network → stop and document mitigation before M0. If `--no-sandbox` is required inside Chromium, record compensations explicitly in `ADR-001`.
+- **Spike 2 (`docs/adr/002-llm-router-patch-protocol.md`, time-box: 1 session):**
+  - *Scope:* Define exact `SourceSpec` patch schema; test `LLMRouter` with SDK `max_retries=0` against local 429/5xx/timeout/truncation stub (`<= 2s` failover, circuit breaker, budget guard, atomic `ast.parse` apply, token accounting); run live comparison (full-file extractor replacement vs search/replace blocks — never unified diff) on 2 OpenRouter models × 20 realistic repair trials (`>= 90%` first-try valid apply, `>= 95%` with 1 fix retry, zero truncation at 4096 output tokens).
+  - *Fail/Fallback:* If search/replace blocks miss threshold, lock full-extractor replacement in `ADR-002` before M2.
+
+### Core Spine (`M0`–`M3` — Independently Course-Passing)
+- **M0 — Walking Skeleton, Core Contracts & CI:**
+  - *Scope:* `uv` + `ruff` + `mypy/pyright` + `pytest` markers + GitHub Actions/local CI; SQLite WAL + migration runner; core Pydantic contracts (**`SnapshotBundle`, `FetchPlan`, `SourceSpec`, `RecordSchema`, `Expectations`, `Record`, `ChangeEvent`, `HealthMetrics`, `RunResult`, `SSEEvent`, `SandboxRunner`, `LLMRouter` + `FakeLLM`** — deferring `ToolRegistry`/`Skill` to M6); FastAPI + strict localhost `Host`/`Origin` middleware (CORS disabled) + `/api/events` SSE; OpenAPI→TS codegen; minimal React shell with neutral `tokens.css` receiving live SSE heartbeat.
+  - *Exit Criteria:* CI green (`ruff`, `mypy`, `pytest L1`), localhost `Host`/`Origin` rejection verified, OpenAPI TS types clean, React shell displays live SSE ping.
+- **M1 — Single-Source LLM-Free Pipeline, Breakable Fixture Site & Live Table:**
+  - *Scope:* Tier 1 HTTP/Feed fetcher + full SSRF transport (validating `httpx` IP pinning with SNI/Host); snapshot store & retention; local breakable fixture announcement site (`v1` baseline / `v2` content changes / `v3` layout break + silent empty + key drift); hand-written typed extractor; deterministic `records/` diff engine (baseline silent, `track_changes`, `gone` semantics, **deterministic mass-churn quarantine with both LLM-free exit paths**: non-key field match → confirmed key drift → `needs_attention` pre-M4, else genuine bulk change → single summary event); React Live Table + Change Cards crafted with narrow `design-taste-frontend` + `docs/brand/` tokens.
+  - *Exit Criteria:* `L1 + L4` green; toggling fixture `v1 -> v2` updates Live Table with `0` LLM calls; toggling key-drift fixture triggers quarantine -> `needs_attention` without alert storm, and genuine bulk rotation emits one summary event.
+- **M2 — Hardened Sandbox, `LLMRouter`, Explorer & Replay Graduation:**
+  - *Scope:* `DockerSandboxRunner` per `ADR-001`; real `LLMRouter` per `ADR-002`; Explorer Agent proposing `SourceSpec v1` + user preview approval (locking `RecordSchema` & `record_key`); deterministic replay verification + **minimal canary sample verification** → `probation` → `scripted` (`$0`, `0` turns) with transparent progress UI.
+  - *Exit Criteria:* `L1 + L2 + L3 (0 skipped) + L4` green; live demo graduates fixture source `exploring -> probation -> scripted` showing token/time collapse to `0`.
+- **M3 — Change-Triggered Analyst & Multi-Source Radar:**
+  - *Scope:* Multi-source Radar orchestration; Analyst Agent waking *only* on confirmed non-empty diff (zero write tools); cross-source brief + priority scores; `👍/👎` feedback storage; host-templated Web notifications.
+  - *Exit Criteria:* Unchanged run costs `0` LLM calls; changed run wakes Analyst and renders synthesized change cards with verified record URLs. *(Course-passing live demo is complete here.)*
+
+### Expansion Layers (`M4`–`M7`)
+- **M4 — Resilience: Dedicated `faren-browser`, PDF Tier, Health/Canary & Self-Healing Repair:**
+  - *Scope:* Separate `faren-browser` Playwright container (~1 GB cap, host SSRF egress proxy, HTML + captured XHR/JSON, 30-run leak check + crash recovery); sandboxed PDF tier (`pdfplumber`/`pypdfium2`); orthogonal Health state machine + diff quarantine exit paths + LLM canary; Repairer Agent (max 2 attempts, Schema/Key Lock, isolated replay shadow test, `probation -> healthy` and `needs_attention` stale-data path).
+  - *Exit Criteria:* `L1–L4` green; toggling fixture to `v3` executes `healthy -> suspect -> confirmed_drift -> repairing -> shadow pass -> probation -> healthy` (and exhausts safely to `needs_attention` on unfixable break).
+- **M5 — Agent X-Ray & Manual Hood (Full `design-taste-frontend` Polish):**
+  - *Scope:* Full desktop + mobile UI polish; expandable Agent X-Ray drawer (live SSE timeline, graduation meter, token/cost chart); `SourceSpec` version history, diff viewer, manual editor, one-click approve & rollback; Fernet-encrypted Secrets UI; Model/Fallback config; State/Snapshot inspector.
+  - *Exit Criteria:* Visual review (desktop + mobile) passed; manual edit + one-click rollback verified end-to-end.
+- **M6 — MCP Server Integration, Non-Blocking HITL Queue & User-Defined Skills:**
+  - *Scope:* `ToolRegistry` + Python `mcp` SDK client (`stdio`/HTTP+SSE); Analyst emits structured `ActionProposal[]` into `PendingAction` queue; Approve/Edit/Reject execution with audit log; Skills CRUD + import/export backing built-in templates.
+  - *Exit Criteria:* End-to-end demo where a detected change creates a pending MCP action card that executes only after user approval.
+- **M7 — Preference Learning Loop, Telegram Delivery, Template Gallery & L5 Evals:**
+  - *Scope:* Few-shot feedback injection + distillation into user-editable `PreferenceRule`s (deterministic rules pushed to `$0`); Telegram Bot push alerts (host-templated links) + inline `👍/👎`; polished horizontal template gallery (Scholarships/Announcements, Price/Stock, Competitor Catalog, News/Listings); `L5` live eval report.
+  - *Exit Criteria:* `L1`–`L5` green; 10-minute end-to-end demo script rehearsed cleanly.
