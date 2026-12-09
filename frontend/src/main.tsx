@@ -1,12 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import { App } from "./App";
 import "./styles/tokens.css";
+import { App } from "./App";
 
 const rootElement = document.getElementById("root");
 if (rootElement === null) {
-  throw new Error("Root element #root not found");
+  throw new Error("Root mount container 'root' not found");
 }
 
 createRoot(rootElement).render(
