@@ -1,5 +1,12 @@
-"""Source fetch plan, snapshot bundle, SourceSpec, and atomic patch contracts."""
+"""Source fetch plan, snapshot bundle, SourceSpec, patch, and built-in extractor contracts."""
 
+from faren.sources.builtin_extractors import (
+    FIXTURE_ANNOUNCEMENTS_EXTRACTOR_ID,
+    build_fixture_announcements_schema,
+    build_fixture_announcements_spec,
+    create_default_builtin_registry,
+    extract_fixture_announcements,
+)
 from faren.sources.models import (
     MAX_ACTIVE_LEARNINGS,
     MAX_LEARNING_NOTE_LENGTH,
@@ -42,6 +49,7 @@ from faren.sources.patch import (
 )
 
 __all__ = [
+    "FIXTURE_ANNOUNCEMENTS_EXTRACTOR_ID",
     "MAX_ACTIVE_LEARNINGS",
     "MAX_LEARNING_NOTE_LENGTH",
     "MAX_PAGES_LIMIT",
@@ -76,6 +84,10 @@ __all__ = [
     "SpecAuthor",
     "UrlTemplatePagination",
     "apply_patch_operations",
+    "build_fixture_announcements_schema",
+    "build_fixture_announcements_spec",
+    "create_default_builtin_registry",
+    "extract_fixture_announcements",
     "validate_extractor_ast",
     "validate_relative_snapshot_path",
 ]
