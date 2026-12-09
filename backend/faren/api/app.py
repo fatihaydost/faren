@@ -6,17 +6,20 @@ import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
+from pydantic.json_schema import models_json_schema
 
 from faren import __version__
+from faren.api.events_models import HeartbeatPayload, SSEEvent
 from faren.api.security import (
     DEFAULT_ALLOWED_ORIGIN_PORTS,
     LocalhostGuardMiddleware,
     validate_port_allowlist,
 )
+from faren.api.sse import EventBus, create_sse_router
 from faren.storage.db import Database, resolve_default_db_path
 
 
@@ -31,11 +34,33 @@ class HealthResponse(BaseModel):
     schema_version: str | None
 
 
+class _FarenFastAPI(FastAPI):
+    """FastAPI subclass that registers SSE contract models in OpenAPI components.schemas."""
+
+    def openapi(self) -> dict[str, Any]:
+        schema = super().openapi()
+        components = schema.setdefault("components", {})
+        schemas = components.setdefault("schemas", {})
+        if "SSEEvent" not in schemas or "HeartbeatPayload" not in schemas:
+            _, defs_container = models_json_schema(
+                [
+                    (SSEEvent, "serialization"),
+                    (HeartbeatPayload, "serialization"),
+                ],
+                ref_template="#/components/schemas/{model}",
+            )
+            extra_schemas: dict[str, Any] = defs_container.get("$defs", {})
+            for name, model_schema in extra_schemas.items():
+                schemas.setdefault(name, model_schema)
+        return schema
+
+
 def create_app(
     *,
     db_path: Path | None = None,
     heartbeat_interval_s: float = 5.0,
     allowed_origin_ports: frozenset[int] = DEFAULT_ALLOWED_ORIGIN_PORTS,
+    event_bus: EventBus | None = None,
 ) -> FastAPI:
     """Create the Faren FastAPI app without opening SQLite or touching disk until lifespan start."""
     if (
@@ -48,6 +73,7 @@ def create_app(
         )
 
     validated_ports = validate_port_allowlist(allowed_origin_ports)
+    bus = event_bus if event_bus is not None else EventBus()
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
@@ -58,10 +84,13 @@ def create_app(
             fastapi_app.state.db = db
             yield
         finally:
+            active_bus: EventBus | None = getattr(fastapi_app.state, "event_bus", None)
+            if active_bus is not None:
+                active_bus.close_all()
             fastapi_app.state.db = None
             await db.close()
 
-    app = FastAPI(
+    app = _FarenFastAPI(
         title="Faren API",
         version=__version__,
         lifespan=lifespan,
@@ -70,6 +99,7 @@ def create_app(
     app.state.db_path = db_path
     app.state.heartbeat_interval_s = heartbeat_interval_s
     app.state.allowed_origin_ports = validated_ports
+    app.state.event_bus = bus
 
     app.add_middleware(LocalhostGuardMiddleware, allowed_origin_ports=validated_ports)
 
@@ -86,6 +116,8 @@ def create_app(
             db_journal_mode=journal_mode,
             schema_version=schema_version,
         )
+
+    app.include_router(create_sse_router())
 
     return app
 
