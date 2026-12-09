@@ -8,6 +8,14 @@ from faren.fetch.http_fetcher import (
     FetchErrorCode,
     Tier1HttpFetcher,
 )
+from faren.fetch.snapshot_store import (
+    DEFAULT_MIN_KEEP_SNAPSHOTS,
+    DEFAULT_RETENTION_DAYS,
+    SAFE_SEGMENT_PATTERN,
+    SnapshotMeta,
+    SnapshotStore,
+    select_snapshots_to_prune,
+)
 from faren.fetch.ssrf import (
     FAREN_DEV_LOOPBACK_ORIGINS_ENV,
     DNSResolver,
@@ -22,6 +30,8 @@ from faren.fetch.ssrf import (
 )
 
 __all__ = [
+    "DEFAULT_MIN_KEEP_SNAPSHOTS",
+    "DEFAULT_RETENTION_DAYS",
     "DNSResolver",
     "FAREN_DEV_LOOPBACK_ORIGINS_ENV",
     "FetchError",
@@ -29,11 +39,15 @@ __all__ = [
     "FetchPolicy",
     "FetchedDocument",
     "ResolvedTarget",
+    "SAFE_SEGMENT_PATTERN",
     "SSRFBlockedError",
+    "SnapshotMeta",
+    "SnapshotStore",
     "SystemDNSResolver",
     "Tier1HttpFetcher",
     "classify_ip_blocked",
     "format_dev_loopback_allow",
     "parse_dev_loopback_origins",
+    "select_snapshots_to_prune",
     "validate_and_resolve_url",
 ]
