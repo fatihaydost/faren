@@ -1,6 +1,6 @@
-# Faren — Architecture Specification (Approved v1.1)
+# Faren — Architecture Specification (Approved v1.2)
 
-- **Status:** Approved v1.1 (Fable 5.2 `APPROVE` + ADR-001/ADR-002 R1–R6 + Opus 5.5 M0 v1.1 SSE/typecheck alignment)
+- **Status:** Approved v1.2 (Fable 5.2 `APPROVE` + ADR-001/ADR-002 R1–R6 + Opus 5.5 M0 checklist + Fable M0 C1–C8 refinements)
 - **Date:** 2026-12-09
 - **Repository:** `github.com/fatihaydost/faren` (private, MIT — independent implementation, zero code reuse from `stonith404/umpteenth`)
 - **Local Workspace:** `<repo-root>`
@@ -28,7 +28,7 @@ A user describes what they want to track across static websites, RSS/JSON feeds,
 - **Host Hardware:** x86_64 host CPU, 15 GiB RAM (~4 GiB free RAM), Docker 29. All concurrency budgets honor this ceiling.
 
 ### 1.3 Deployment Model, Scope Boundaries & Non-Goals
-- **v1 Runtime Mode:** Single-user, `127.0.0.1` localhost web app, no login/auth gate in v1. API enforces strict `Host` (`127.0.0.1` / `localhost`) and `Origin` validation with CORS disabled by default to block cross-site/DNS-rebinding triggers from arbitrary browser tabs.
+- **v1 Runtime Mode:** Single-user, `127.0.0.1` localhost web app, no login/auth gate in v1. API enforces strict `Host` (`127.0.0.1` / `localhost` / `[::1]`), `Origin` (localhost with explicit port allowlist `{8000, 5173}`), and `Sec-Fetch-Site` (reject `cross-site`) validation with CORS disabled by default, and enforces the invariant that `GET` endpoints never mutate state.
 - **Authenticated Sources (v1):** Supported *only* on **Tier 1 HTTP** via secret HTTP headers or cookies injected by the host fetcher (secrets never enter sandboxes or `faren-browser`, as HTTPS `CONNECT` prevents host proxy header injection in Tier 3); interactive multi-step login flows are out of scope for v1.
 - **Non-Goals:**
   - Kubernetes / Helm / multi-node actor clustering.
@@ -142,7 +142,7 @@ The `records/` engine owns all diff semantics:
 1. **Baseline Run:** The first successful run of a source establishes the baseline state (`first_seen = now`, `last_seen = now`, `status = active`) and emits **zero user notifications**.
 2. **Per-Field `track_changes`:** Only fields with `track_changes = true` trigger `Changed` events; volatile fields (e.g., `"3 hours ago"`, view counts) have `track_changes = false` and update silently.
 3. **Sliding-Window `gone` Semantics:** Missing records are marked `status = gone` (preserving `first_seen` / `last_seen`) rather than hard-deleted, and **`gone` events do not alert by default** unless the user opts in (prevents daily noise on "latest 20 posts" pages).
-4. **Canonical Key Normalization:** `record_key` is trimmed/lowercased/normalized before matching.
+4. **Canonical Key Normalization:** `record_key` field values are normalized with **Unicode NFC + trim + internal whitespace collapse (case-preserving — never `lower()`)** before matching so case-sensitive IDs and URL slugs do not collide.
 5. **Deterministic Mass-Churn Guard (built in M1, before any LLM):** If `> max_churn_ratio` (default `70%`) of active records simultaneously appear as new+gone on a source with `>= 5` prior records, the diff is **quarantined** (alerts held) immediately.
 
 ### 3.6 Two Orthogonal State Machines: Graduation & Health (Resolves B5, B6)
@@ -203,8 +203,8 @@ Endpoint: `GET /api/events` (optional `?radar_id=...` filter). Every SSE message
   "payload": {}
 }
 ```
-- **Nullable IDs on system events:** For `system.heartbeat`, `radar_id`, `source_id`, and `run_id` are `null`, and `payload` carries `{"seq": int, "server_time": ISO-8601}`.
-- **`Last-Event-ID` policy (M0–M4):** M0 does **not** replay missed historical events on reconnect; clients reconnecting via `EventSource` receive live events from the moment of reconnection onward. Event replay from SQLite `run_events` is deferred to M5 (Agent X-Ray).
+- **Nullable IDs & sortable `event_id`:** `event_id` is a lexicographically time-sortable ULID (enabling M5 replay ordering). For `system.heartbeat`, `radar_id`, `source_id`, and `run_id` are `null`, and `payload` carries `{"seq": int, "server_time": ISO-8601}`. Per-event discriminated payload models expand in M1 as concrete domain events ship.
+- **`Last-Event-ID` & slow-consumer policy (M0–M4):** M0 does **not** replay missed historical events on reconnect; clients reconnecting via `EventSource` receive live events from reconnection onward and refresh state via REST. If a subscriber's bounded queue overflows, the server **closes that slow subscriber's stream** (never silently dropping events such as `run.finished`) so the client reconnects and reconciles state from REST. Event replay from SQLite `run_events` is deferred to M5 (Agent X-Ray).
 
 ---
 
