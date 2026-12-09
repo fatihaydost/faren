@@ -1,4 +1,4 @@
-"""Source fetch plan, snapshot bundle, SourceSpec, patch, and built-in extractor contracts."""
+"""Source fetch plan, snapshot bundle, SourceSpec, patch, extractor, and health contracts."""
 
 from faren.sources.builtin_extractors import (
     FIXTURE_ANNOUNCEMENTS_EXTRACTOR_ID,
@@ -6,6 +6,12 @@ from faren.sources.builtin_extractors import (
     build_fixture_announcements_spec,
     create_default_builtin_registry,
     extract_fixture_announcements,
+)
+from faren.sources.health import (
+    DEFAULT_SUSPECT_ESCALATION_THRESHOLD,
+    HealthTransition,
+    M1RunOutcome,
+    compute_next_health,
 )
 from faren.sources.models import (
     MAX_ACTIVE_LEARNINGS,
@@ -49,6 +55,7 @@ from faren.sources.patch import (
 )
 
 __all__ = [
+    "DEFAULT_SUSPECT_ESCALATION_THRESHOLD",
     "FIXTURE_ANNOUNCEMENTS_EXTRACTOR_ID",
     "MAX_ACTIVE_LEARNINGS",
     "MAX_LEARNING_NOTE_LENGTH",
@@ -64,8 +71,10 @@ __all__ = [
     "ExtractorSpec",
     "FetchPlan",
     "FetchTier",
+    "HealthTransition",
     "Learning",
     "LearningCategory",
+    "M1RunOutcome",
     "NextLinkPagination",
     "PaginationRule",
     "PatchDryRunError",
@@ -86,6 +95,7 @@ __all__ = [
     "apply_patch_operations",
     "build_fixture_announcements_schema",
     "build_fixture_announcements_spec",
+    "compute_next_health",
     "create_default_builtin_registry",
     "extract_fixture_announcements",
     "validate_extractor_ast",
