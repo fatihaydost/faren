@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "preview": "vite preview --host 127.0.0.1 --port 5173",
+    "codegen": "openapi-typescript openapi.json -o src/api/generated.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "vite build"

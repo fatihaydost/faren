@@ -64,3 +64,42 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+  openapi-drift:
+    name: OpenAPI TypeScript Drift Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync Python dependencies
+        run: uv sync --frozen --dev
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Export OpenAPI schema
+        run: uv run python -m faren.api.export_openapi frontend/openapi.json
+
+      - name: Generate TypeScript types
+        working-directory: frontend
+        run: npm run codegen
+
+      - name: Verify zero OpenAPI/TypeScript drift
+        run: |
+          git diff --exit-code frontend/openapi.json frontend/src/api/generated.ts
+          test -z "$(git status --porcelain -- frontend/openapi.json frontend/src/api/generated.ts)"
