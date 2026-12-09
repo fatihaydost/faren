@@ -1,0 +1,433 @@
+"""Core source fetch plan, snapshot bundle, and immutable SourceSpec contracts."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from faren.records.models import Expectations, RecordSchema, is_valid_http_url
+
+FetchTier = Literal["static_http", "feed", "pdf", "browser"]
+BrowserActionKind = Literal["wait_for", "click", "scroll", "fill"]
+LearningCategory = Literal["dom", "fetch", "parsing", "quirk"]
+SpecAuthor = Literal["explore", "repair", "manual", "rollback"]
+
+MAX_PAGES_LIMIT: int = 50
+MAX_ACTIVE_LEARNINGS: int = 20
+MAX_SUMMARY_LENGTH: int = 500
+MAX_LEARNING_NOTE_LENGTH: int = 400
+MAX_RETIRED_REASON_LENGTH: int = 300
+
+_SHA256_HEX_RE: re.Pattern[str] = re.compile(r"[0-9a-fA-F]{64}")
+_HEADER_NAME_RE: re.Pattern[str] = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+_HTTP_METHOD_RE: re.Pattern[str] = re.compile(r"[A-Z][A-Z0-9_-]*")
+
+
+def _reject_bool(value: Any) -> Any:
+    if isinstance(value, bool):
+        raise ValueError("Boolean value is not allowed for integer field")
+    return value
+
+
+def _require_non_blank(value: str, field_name: str) -> str:
+    if not value.strip():
+        raise ValueError(f"{field_name} must not be empty or whitespace-only")
+    return value
+
+
+def _validate_http_url(value: str, field_name: str) -> str:
+    if not is_valid_http_url(value):
+        raise ValueError(f"{field_name} {value!r} must be an absolute http:// or https:// URL")
+    return value
+
+
+def _validate_sha256_hex(value: str, field_name: str) -> str:
+    if _SHA256_HEX_RE.fullmatch(value) is None:
+        raise ValueError(f"{field_name} must be a 64-character hexadecimal SHA-256 digest")
+    return value
+
+
+def _validate_raw_bytes_path(value: str) -> str:
+    if not value.strip():
+        raise ValueError("raw_bytes_path must not be empty or whitespace-only")
+    if "\x00" in value:
+        raise ValueError("raw_bytes_path must not contain NUL bytes")
+    return value
+
+
+class BrowserAction(BaseModel):
+    """Declarative bounded interaction executed by the isolated browser tier."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: BrowserActionKind
+    selector: str | None = None
+    value: str | None = None
+    timeout_ms: int = Field(default=5_000, ge=1, le=60_000)
+
+    @field_validator("timeout_ms", mode="before")
+    @classmethod
+    def _validate_timeout_not_bool(cls, value: Any) -> Any:
+        return _reject_bool(value)
+
+    @field_validator("selector")
+    @classmethod
+    def _validate_selector_non_blank(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "selector")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_action_requirements(self) -> BrowserAction:
+        if self.action in {"click", "fill"} and self.selector is None:
+            raise ValueError(f"BrowserAction {self.action!r} requires a non-empty selector")
+        if self.action == "fill" and self.value is None:
+            raise ValueError("BrowserAction 'fill' requires a value")
+        return self
+
+
+class NextLinkPagination(BaseModel):
+    """Pagination strategy that follows a CSS selector to the next page link."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["next_link"] = "next_link"
+    selector: str = Field(..., min_length=1)
+
+    @field_validator("selector")
+    @classmethod
+    def _validate_selector_non_blank(cls, value: str) -> str:
+        return _require_non_blank(value, "selector")
+
+
+class UrlTemplatePagination(BaseModel):
+    """Pagination strategy expanding an absolute URL template with ``{page}``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["url_template"] = "url_template"
+    template: str = Field(..., min_length=1)
+    start_page: int = Field(default=1, ge=0)
+    end_page: int = Field(default=5, ge=0)
+
+    @field_validator("start_page", "end_page", mode="before")
+    @classmethod
+    def _validate_page_bounds_not_bool(cls, value: Any) -> Any:
+        return _reject_bool(value)
+
+    @field_validator("template")
+    @classmethod
+    def _validate_template_placeholder_and_url(cls, value: str) -> str:
+        if "{page}" not in value:
+            raise ValueError("UrlTemplatePagination.template must contain '{page}' placeholder")
+        sample_url = value.replace("{page}", "1")
+        if not is_valid_http_url(sample_url):
+            raise ValueError(
+                f"UrlTemplatePagination.template {value!r} must resolve to an absolute "
+                "http:// or https:// URL"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _validate_page_order(self) -> UrlTemplatePagination:
+        if self.end_page < self.start_page:
+            raise ValueError("end_page must be greater than or equal to start_page")
+        return self
+
+
+PaginationRule = Annotated[
+    NextLinkPagination | UrlTemplatePagination,
+    Field(discriminator="kind"),
+]
+
+
+class FetchPlan(BaseModel):
+    """Declarative host-executed fetch specification for a monitored source (spec §3.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    seed_urls: list[str] = Field(..., min_length=1)
+    tier: FetchTier = "static_http"
+    pagination: PaginationRule | None = None
+    max_pages: int = Field(default=1, ge=1, le=MAX_PAGES_LIMIT)
+    detail_link_selector: str | None = None
+    actions: list[BrowserAction] = Field(default_factory=list)
+    secret_header_refs: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("max_pages", mode="before")
+    @classmethod
+    def _validate_max_pages_not_bool(cls, value: Any) -> Any:
+        return _reject_bool(value)
+
+    @field_validator("seed_urls")
+    @classmethod
+    def _validate_seed_urls(cls, urls: list[str]) -> list[str]:
+        return [_validate_http_url(url, "seed_urls item") for url in urls]
+
+    @field_validator("detail_link_selector")
+    @classmethod
+    def _validate_detail_link_selector(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "detail_link_selector")
+        return value
+
+    @field_validator("secret_header_refs")
+    @classmethod
+    def _validate_secret_header_refs(cls, refs: dict[str, str]) -> dict[str, str]:
+        seen_lower: set[str] = set()
+        for header_name, secret_ref in refs.items():
+            if _HEADER_NAME_RE.fullmatch(header_name) is None:
+                raise ValueError(f"Invalid HTTP header name {header_name!r} in secret_header_refs")
+            lower_name = header_name.lower()
+            if lower_name in seen_lower:
+                raise ValueError(
+                    f"Duplicate HTTP header name (case-insensitive) {header_name!r} "
+                    "in secret_header_refs"
+                )
+            seen_lower.add(lower_name)
+
+            if not secret_ref or any(
+                ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in secret_ref
+            ):
+                raise ValueError(
+                    f"Secret reference for header {header_name!r} must be a non-empty "
+                    "token without whitespace or control characters"
+                )
+        return refs
+
+    @model_validator(mode="after")
+    def _validate_tier_constraints(self) -> FetchPlan:
+        if self.tier == "browser" and self.secret_header_refs:
+            raise ValueError(
+                "secret_header_refs is forbidden when tier is 'browser' "
+                "(v1 supports Tier 1 HTTP authentication only per spec §1.3 & ADR-001)"
+            )
+        return self
+
+
+class CapturedXHR(BaseModel):
+    """Network XHR/JSON payload captured alongside a browser-rendered snapshot document."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    method: str = Field(default="GET", min_length=1, pattern=r"^[A-Z][A-Z0-9_-]*$")
+    status_code: int = Field(..., ge=100, le=599)
+    content_type: str = Field(..., min_length=1)
+    body_sha256: str = Field(..., pattern=r"^[0-9a-fA-F]{64}$")
+    raw_bytes_path: str = Field(..., min_length=1)
+
+    @field_validator("status_code", mode="before")
+    @classmethod
+    def _validate_status_code_not_bool(cls, value: Any) -> Any:
+        return _reject_bool(value)
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        return _validate_http_url(value, "CapturedXHR.url")
+
+    @field_validator("method")
+    @classmethod
+    def _validate_method(cls, value: str) -> str:
+        if _HTTP_METHOD_RE.fullmatch(value) is None:
+            raise ValueError(f"CapturedXHR.method {value!r} must be an uppercase HTTP method token")
+        return value
+
+    @field_validator("content_type")
+    @classmethod
+    def _validate_content_type(cls, value: str) -> str:
+        return _require_non_blank(value, "content_type")
+
+    @field_validator("body_sha256")
+    @classmethod
+    def _validate_body_sha256(cls, value: str) -> str:
+        return _validate_sha256_hex(value, "body_sha256")
+
+    @field_validator("raw_bytes_path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        return _validate_raw_bytes_path(value)
+
+
+class SnapshotDoc(BaseModel):
+    """Single immutable fetched document within a ``SnapshotBundle`` (spec §3.2)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    content_type: str = Field(..., min_length=1)
+    status_code: int = Field(..., ge=100, le=599)
+    sha256: str = Field(..., pattern=r"^[0-9a-fA-F]{64}$")
+    raw_bytes_path: str = Field(..., min_length=1)
+    captured_xhr: list[CapturedXHR] = Field(default_factory=list)
+
+    @field_validator("status_code", mode="before")
+    @classmethod
+    def _validate_status_code_not_bool(cls, value: Any) -> Any:
+        return _reject_bool(value)
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        return _validate_http_url(value, "SnapshotDoc.url")
+
+    @field_validator("content_type")
+    @classmethod
+    def _validate_content_type(cls, value: str) -> str:
+        return _require_non_blank(value, "content_type")
+
+    @field_validator("sha256")
+    @classmethod
+    def _validate_sha256(cls, value: str) -> str:
+        return _validate_sha256_hex(value, "sha256")
+
+    @field_validator("raw_bytes_path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        return _validate_raw_bytes_path(value)
+
+
+class SnapshotBundle(BaseModel):
+    """Immutable multi-document bundle produced by executing a ``FetchPlan`` (spec §3.2)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bundle_id: str = Field(..., min_length=1)
+    source_id: str = Field(..., min_length=1)
+    fetched_at: datetime
+    documents: list[SnapshotDoc] = Field(..., min_length=1)
+
+    @field_validator("bundle_id")
+    @classmethod
+    def _validate_bundle_id(cls, value: str) -> str:
+        return _require_non_blank(value, "bundle_id")
+
+    @field_validator("source_id")
+    @classmethod
+    def _validate_source_id(cls, value: str) -> str:
+        return _require_non_blank(value, "source_id")
+
+
+class Learning(BaseModel):
+    """Concise technical note attached to a ``SourceSpec`` by Explorer or Repairer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(..., min_length=1)
+    note: str = Field(..., min_length=1, max_length=MAX_LEARNING_NOTE_LENGTH)
+    category: LearningCategory = "dom"
+    active: bool = True
+    retired_reason: str | None = Field(default=None, max_length=MAX_RETIRED_REASON_LENGTH)
+
+    @field_validator("id")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        return _require_non_blank(value, "id")
+
+    @field_validator("note")
+    @classmethod
+    def _validate_note(cls, value: str) -> str:
+        return _require_non_blank(value, "note")
+
+    @field_validator("retired_reason")
+    @classmethod
+    def _validate_retired_reason(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "retired_reason")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_retirement_consistency(self) -> Learning:
+        if self.active and self.retired_reason is not None:
+            raise ValueError("Active learning must not specify retired_reason")
+        return self
+
+
+class SourceSpec(BaseModel):
+    """Immutable versioned specification defining how a source is fetched and extracted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(default=1, ge=1)
+    fetch_plan: FetchPlan
+    record_schema: RecordSchema
+    record_key: list[str] = Field(..., min_length=1)
+    expectations: Expectations = Field(default_factory=Expectations)
+    extractor_code: str = Field(..., min_length=1)
+    learnings: list[Learning] = Field(default_factory=list)
+    author: SpecAuthor = "explore"
+    summary: str = Field(default="", max_length=MAX_SUMMARY_LENGTH)
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _validate_version_not_bool(cls, value: Any) -> Any:
+        return _reject_bool(value)
+
+    @field_validator("extractor_code")
+    @classmethod
+    def _validate_extractor_code(cls, value: str) -> str:
+        return _require_non_blank(value, "extractor_code")
+
+    @model_validator(mode="after")
+    def _validate_record_key_and_learnings(self) -> SourceSpec:
+        fields_by_name = self.record_schema.field_map()
+        seen_keys: set[str] = set()
+        for key_field in self.record_key:
+            if key_field in seen_keys:
+                raise ValueError(f"record_key contains duplicate field {key_field!r}")
+            seen_keys.add(key_field)
+
+            field_def = fields_by_name.get(key_field)
+            if field_def is None:
+                raise ValueError(f"record_key field {key_field!r} is not defined in record_schema")
+            if not field_def.required:
+                raise ValueError(f"record_key field {key_field!r} must be a required schema field")
+
+        seen_learning_ids: set[str] = set()
+        duplicate_learning_ids: set[str] = set()
+        active_count = 0
+        for learning in self.learnings:
+            if learning.id in seen_learning_ids:
+                duplicate_learning_ids.add(learning.id)
+            seen_learning_ids.add(learning.id)
+            if learning.active:
+                active_count += 1
+
+        if duplicate_learning_ids:
+            dup_list = ", ".join(sorted(duplicate_learning_ids))
+            raise ValueError(f"Duplicate learning IDs in SourceSpec: {dup_list}")
+
+        if active_count > MAX_ACTIVE_LEARNINGS:
+            raise ValueError(
+                f"SourceSpec allows at most {MAX_ACTIVE_LEARNINGS} active learnings, "
+                f"got {active_count}"
+            )
+
+        return self
+
+
+__all__ = [
+    "MAX_ACTIVE_LEARNINGS",
+    "MAX_LEARNING_NOTE_LENGTH",
+    "MAX_PAGES_LIMIT",
+    "MAX_RETIRED_REASON_LENGTH",
+    "MAX_SUMMARY_LENGTH",
+    "BrowserAction",
+    "BrowserActionKind",
+    "CapturedXHR",
+    "FetchPlan",
+    "FetchTier",
+    "Learning",
+    "LearningCategory",
+    "NextLinkPagination",
+    "PaginationRule",
+    "SnapshotBundle",
+    "SnapshotDoc",
+    "SourceSpec",
+    "SpecAuthor",
+    "UrlTemplatePagination",
+]

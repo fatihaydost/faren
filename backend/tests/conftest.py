@@ -1,0 +1,82 @@
+"""Shared pytest configuration and zero-skip enforcement gate."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+if TYPE_CHECKING:
+    from _pytest.terminal import TerminalReporter
+
+
+class _SkipTracker:
+    """Tracks skipped test and collection reports across a pytest session."""
+
+    def __init__(self) -> None:
+        self.skipped_nodeids: list[str] = []
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if report.skipped and not hasattr(report, "wasxfail"):
+            self.skipped_nodeids.append(report.nodeid)
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if report.skipped:
+            self.skipped_nodeids.append(report.nodeid)
+
+
+_SKIP_TRACKER_KEY: pytest.StashKey[_SkipTracker] = pytest.StashKey()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register CLI flags for test suite gates."""
+    parser.addoption(
+        "--allow-skips",
+        action="store_true",
+        default=False,
+        help="Allow skipped tests without failing the pytest session.",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Register the per-session skip tracker plugin."""
+    tracker = _SkipTracker()
+    config.stash[_SKIP_TRACKER_KEY] = tracker
+    config.pluginmanager.register(tracker, name="faren_zero_skip_tracker")
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Unregister the per-session skip tracker plugin."""
+    tracker = config.stash.get(_SKIP_TRACKER_KEY, None)
+    if tracker is not None:
+        config.pluginmanager.unregister(tracker)
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitCode) -> None:
+    """Fail the session when any test is skipped unless --allow-skips is set."""
+    allow_skips = bool(session.config.getoption("--allow-skips"))
+    tracker = session.config.stash.get(_SKIP_TRACKER_KEY, None)
+    skipped_count = len(tracker.skipped_nodeids) if tracker is not None else 0
+
+    if skipped_count > 0 and not allow_skips:
+        if session.exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_terminal_summary(
+    terminalreporter: TerminalReporter,
+    exitstatus: int | pytest.ExitCode,
+    config: pytest.Config,
+) -> None:
+    """Print an explicit explanation when the zero-skip gate fails the run."""
+    allow_skips = bool(config.getoption("--allow-skips"))
+    tracker = config.stash.get(_SKIP_TRACKER_KEY, None)
+    skipped_count = len(tracker.skipped_nodeids) if tracker is not None else 0
+
+    if skipped_count > 0 and not allow_skips:
+        terminalreporter.write_sep(
+            "=",
+            f"ZERO-SKIP GATE FAILED: {skipped_count} skipped test(s) detected "
+            "(pass --allow-skips to permit)",
+            red=True,
+        )
