@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, get_args
 
 import pytest
@@ -19,6 +19,7 @@ from faren.radar import (
     RunStatus,
 )
 from faren.radar import models as radar_models
+from faren.records import Record
 
 
 def _sample_health_metrics(**overrides: Any) -> HealthMetrics:
@@ -58,7 +59,7 @@ def _sample_run_result(**overrides: Any) -> RunResult:
 
 
 def test_change_event_changed_kind_requires_changed_fields_and_round_trips() -> None:
-    assert get_args(ChangeKind) == ("new", "changed", "gone", "bulk_summary")
+    assert get_args(ChangeKind) == ("new", "changed", "gone", "bulk_summary", "incident")
 
     now = datetime(2026, 12, 9, 18, 5, 0, tzinfo=UTC)
 
@@ -290,31 +291,37 @@ def test_run_result_rejects_finished_before_started_and_negative_tokens() -> Non
         "extract_error",
         "quarantined",
         "needs_attention",
+        "interrupted",
     )
 
     t0 = datetime(2026, 12, 9, 18, 0, 0, tzinfo=UTC)
     t1 = t0 + timedelta(seconds=1)
     naive_t0 = datetime(2026, 12, 9, 18, 0, 0)
     naive_t1 = datetime(2026, 12, 9, 18, 0, 5)
+    plus_three_t0 = datetime(2026, 12, 9, 21, 0, 0, tzinfo=timezone(timedelta(hours=3)))
+    plus_three_t1 = datetime(2026, 12, 9, 21, 0, 5, tzinfo=timezone(timedelta(hours=3)))
 
-    # Equal timestamps (0 ms run) and consistent naive timestamps are valid.
+    # Equal timestamps (0 ms run) and offset-aware timestamps (normalized to UTC) are valid.
     instant_run = _sample_run_result(started_at=t0, finished_at=t0, duration_ms=0.0)
     assert instant_run.finished_at == instant_run.started_at
-    naive_run = _sample_run_result(started_at=naive_t0, finished_at=naive_t1)
-    assert naive_run.finished_at > naive_run.started_at
+    offset_run = _sample_run_result(started_at=plus_three_t0, finished_at=plus_three_t1)
+    assert offset_run.started_at == t0
+    assert offset_run.started_at.tzinfo is UTC
+    assert offset_run.finished_at == t0 + timedelta(seconds=5)
+    assert offset_run.finished_at.tzinfo is UTC
 
     # All RunStatus literals are accepted.
     for status in get_args(RunStatus):
         result = _sample_run_result(status=status)
         assert result.status == status
 
-    # finished_at < started_at is rejected (aware and naive).
+    # finished_at < started_at is rejected.
     with pytest.raises(ValidationError, match="finished_at"):
         _sample_run_result(started_at=t1, finished_at=t0)
-    with pytest.raises(ValidationError, match="finished_at"):
-        _sample_run_result(started_at=naive_t1, finished_at=naive_t0)
 
-    # Mismatched naive/aware timestamps raise ValidationError (not TypeError).
+    # Naive timestamps (paired or mixed) raise ValidationError.
+    with pytest.raises(ValidationError, match="timezone-aware"):
+        _sample_run_result(started_at=naive_t0, finished_at=naive_t1)
     with pytest.raises(ValidationError, match="timezone-aware"):
         _sample_run_result(started_at=t0, finished_at=naive_t1)
     with pytest.raises(ValidationError, match="timezone-aware"):
@@ -407,3 +414,72 @@ def test_run_result_json_round_trip() -> None:
         error_message="HTTP 429 Too Many Requests from upstream",
     )
     assert RunResult.model_validate_json(fetch_err.model_dump_json()) == fetch_err
+
+
+def test_change_event_incident_and_run_result_interrupted_and_utc() -> None:
+    plus_three = datetime(2026, 12, 9, 21, 0, 0, tzinfo=timezone(timedelta(hours=3)))
+    expected_utc = datetime(2026, 12, 9, 18, 0, 0, tzinfo=UTC)
+
+    incident_event = ChangeEvent(
+        event_id="evt_01JEXAMPLE00000000000099",
+        source_id="src_scholarships",
+        run_id="run_01JEXAMPLE00000000000099",
+        record_key=None,
+        kind="incident",
+        after={"reason": "key_drift_confirmed"},
+        quarantined=True,
+        created_at=plus_three,
+    )
+    assert incident_event.kind == "incident"
+    assert incident_event.record_key is None
+    assert incident_event.quarantined is True
+    assert incident_event.created_at == expected_utc
+    assert incident_event.created_at.tzinfo is UTC
+    assert ChangeEvent.model_validate_json(incident_event.model_dump_json()) == incident_event
+
+    interrupted_run = _sample_run_result(
+        status="interrupted",
+        started_at=plus_three,
+        finished_at=plus_three + timedelta(seconds=2),
+        error_message="Process terminated mid-run",
+    )
+    assert interrupted_run.status == "interrupted"
+    assert interrupted_run.started_at == expected_utc
+    assert interrupted_run.started_at.tzinfo is UTC
+    assert interrupted_run.finished_at == expected_utc + timedelta(seconds=2)
+    assert interrupted_run.finished_at.tzinfo is UTC
+    assert RunResult.model_validate_json(interrupted_run.model_dump_json()) == interrupted_run
+
+    # Record, ChangeEvent, and RunResult all reject naive datetimes.
+    naive_dt = datetime(2026, 12, 9, 18, 0, 0)
+    with pytest.raises(ValidationError, match="timezone-aware"):
+        Record(
+            record_key="rec_1",
+            data={"id": "rec_1"},
+            first_seen=naive_dt,
+            last_seen=expected_utc,
+        )
+    with pytest.raises(ValidationError, match="timezone-aware"):
+        ChangeEvent(
+            event_id="evt_naive",
+            source_id="src_1",
+            run_id="run_1",
+            record_key=None,
+            kind="incident",
+            quarantined=True,
+            created_at=naive_dt,
+        )
+    with pytest.raises(ValidationError, match="timezone-aware"):
+        ChangeEvent.model_validate(
+            {
+                "event_id": "evt_naive_str",
+                "source_id": "src_1",
+                "run_id": "run_1",
+                "record_key": None,
+                "kind": "incident",
+                "quarantined": True,
+                "created_at": "2026-12-09T18:00:00",
+            }
+        )
+    with pytest.raises(ValidationError, match="timezone-aware"):
+        _sample_run_result(started_at=naive_dt, finished_at=expected_utc)

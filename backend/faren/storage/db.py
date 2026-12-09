@@ -10,6 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
+from faren.time import format_sqlite_utc
+
 DEFAULT_MIGRATIONS_DIR: Path = Path(__file__).resolve().parent / "migrations"
 
 
@@ -87,46 +89,18 @@ def _apply_single_migration(
     applied_at: str,
 ) -> None:
     """Apply one SQL migration script and record its version in a single atomic transaction."""
-    if conn.autocommit is False:
-        # PEP 249 mode: a transaction is already active and executescript() does NOT pre-commit.
-        try:
-            conn.executescript(sql)
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                (version, applied_at),
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        return
-
-    if conn.autocommit is True:
-        try:
-            conn.executescript(f"BEGIN IMMEDIATE;\n{sql}\n")
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                (version, applied_at),
-            )
-            conn.execute("COMMIT")
-        except Exception:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
-        return
-
-    # Legacy sqlite3 transaction control (sqlite3.LEGACY_TRANSACTION_CONTROL):
-    # executescript() commits any prior transaction and runs in autocommit unless BEGIN is inside.
+    if conn.autocommit is not False:
+        raise RuntimeError("Migrations require a PEP 249 SQLite connection with autocommit=False.")
+    # PEP 249 mode: a transaction is already active and executescript() does NOT pre-commit.
     try:
-        conn.executescript(f"BEGIN IMMEDIATE;\n{sql}\n")
+        conn.executescript(sql)
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
             (version, applied_at),
         )
         conn.commit()
     except Exception:
-        if conn.in_transaction:
-            conn.rollback()
+        conn.rollback()
         raise
 
 
@@ -136,13 +110,16 @@ def run_migrations(
 ) -> list[str]:
     """Apply unapplied numbered ``*.sql`` migrations atomically in lexicographic order.
 
-    Returns the filenames of migrations applied during this call.
+    Requires a PEP 249 SQLite connection with ``autocommit=False`` (as returned by
+    ``open_connection()``). Returns the filenames of migrations applied during this call.
     """
+    if conn.autocommit is not False:
+        raise RuntimeError(
+            "run_migrations requires a PEP 249 SQLite connection with autocommit=False."
+        )
     target_dir = DEFAULT_MIGRATIONS_DIR if migrations_dir is None else migrations_dir
     if not target_dir.is_dir():
         raise FileNotFoundError(f"Migrations directory does not exist: {target_dir}")
-    if conn.autocommit is not False and conn.in_transaction:
-        raise RuntimeError("run_migrations cannot be called inside an active transaction.")
 
     conn.execute(
         """
@@ -152,15 +129,13 @@ def run_migrations(
         )
         """
     )
-    if conn.autocommit is not True:
-        conn.commit()
+    conn.commit()
 
     applied_versions: set[str] = {
         str(row[0]) for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
     }
-    if conn.autocommit is False:
-        # Release the read snapshot before executing pending migrations.
-        conn.commit()
+    # Release the read snapshot before executing pending migrations.
+    conn.commit()
 
     migration_files = sorted(
         (path for path in target_dir.iterdir() if path.is_file() and path.suffix == ".sql"),
@@ -174,7 +149,7 @@ def run_migrations(
             continue
 
         sql = migration_file.read_text(encoding="utf-8")
-        applied_at = datetime.now(UTC).isoformat()
+        applied_at = format_sqlite_utc(datetime.now(UTC))
         _apply_single_migration(conn, version=version, sql=sql, applied_at=applied_at)
 
         applied_versions.add(version)

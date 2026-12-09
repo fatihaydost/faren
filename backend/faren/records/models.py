@@ -5,13 +5,16 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from datetime import date, datetime
+from datetime import date
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from faren.time import UtcDatetime
+
 FieldType = Literal["str", "int", "float", "bool", "date", "url"]
+DISALLOWED_KEY_FIELD_TYPES: frozenset[FieldType] = frozenset({"float", "bool"})
 RecordStatus = Literal["active", "gone"]
 
 KEY_SEPARATOR: str = "\x1f"
@@ -126,8 +129,8 @@ class Record(BaseModel):
     record_key: str = Field(..., min_length=1)
     data: dict[str, Any]
     status: RecordStatus = "active"
-    first_seen: datetime
-    last_seen: datetime
+    first_seen: UtcDatetime
+    last_seen: UtcDatetime
 
     @field_validator("record_key")
     @classmethod
@@ -138,12 +141,6 @@ class Record(BaseModel):
 
     @model_validator(mode="after")
     def _validate_timestamps(self) -> Record:
-        first_aware = self.first_seen.tzinfo is not None and self.first_seen.utcoffset() is not None
-        last_aware = self.last_seen.tzinfo is not None and self.last_seen.utcoffset() is not None
-        if first_aware != last_aware:
-            raise ValueError(
-                "first_seen and last_seen must both be timezone-aware or both be naive"
-            )
         if self.last_seen < self.first_seen:
             raise ValueError("last_seen must be greater than or equal to first_seen")
         return self
@@ -153,12 +150,14 @@ def normalize_key_value(value: Any) -> str:
     """Normalize a record key component with NFC + trim + whitespace collapse only (C1).
 
     Strictly case-preserving (never calls ``.lower()``) so case-sensitive IDs and URL slugs
-    do not collide.
+    do not collide. Rejects ``float`` and ``bool`` values per spec §3.1.
     """
     if value is None:
         raise ValueError("Key value must not be None")
-    if isinstance(value, float) and not math.isfinite(value):
-        raise ValueError("Key float value must be finite")
+    if isinstance(value, bool):
+        raise ValueError("Key value must not be bool")
+    if isinstance(value, float):
+        raise ValueError("Key value must not be float")
     if isinstance(value, (dict, list, set, tuple)):
         raise ValueError(f"Key value must be a scalar, got {type(value).__name__}")
     return " ".join(unicodedata.normalize("NFC", str(value)).strip().split())
@@ -255,8 +254,14 @@ def _validate_key_definition(
         field_def = fields_by_name.get(key_field)
         if field_def is None:
             errors.append(f"record_key field {key_field!r} is not defined in RecordSchema")
-        elif not field_def.required:
+            continue
+        if not field_def.required:
             errors.append(f"record_key field {key_field!r} must be a required field")
+        if field_def.type in DISALLOWED_KEY_FIELD_TYPES:
+            errors.append(
+                f"record_key field {key_field!r} has disallowed type {field_def.type!r} "
+                "(float and bool fields are forbidden in record_key)"
+            )
 
     return errors
 
@@ -349,6 +354,7 @@ def validate_record_batch(
 
 
 __all__ = [
+    "DISALLOWED_KEY_FIELD_TYPES",
     "KEY_SEPARATOR",
     "Expectations",
     "FieldDef",

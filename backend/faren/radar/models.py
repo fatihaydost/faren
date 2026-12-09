@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+
+from faren.time import UtcDatetime
 
 GraduationState = Literal["exploring", "probation", "scripted"]
 HealthState = Literal[
@@ -17,8 +18,15 @@ HealthState = Literal[
     "probation",
     "needs_attention",
 ]
-ChangeKind = Literal["new", "changed", "gone", "bulk_summary"]
-RunStatus = Literal["ok", "fetch_error", "extract_error", "quarantined", "needs_attention"]
+ChangeKind = Literal["new", "changed", "gone", "bulk_summary", "incident"]
+RunStatus = Literal[
+    "ok",
+    "fetch_error",
+    "extract_error",
+    "quarantined",
+    "needs_attention",
+    "interrupted",
+]
 
 
 def _require_non_blank(value: str, field_name: str) -> str:
@@ -36,7 +44,7 @@ def _reject_bool_and_non_finite(value: Any) -> Any:
 
 
 class ChangeEvent(BaseModel):
-    """Structured record-level or bulk-summary change emitted by a source run."""
+    """Structured record-level, bulk-summary, or incident change emitted by a source run."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -49,7 +57,7 @@ class ChangeEvent(BaseModel):
     before: dict[str, Any] | None = None
     after: dict[str, Any] | None = None
     quarantined: bool = False
-    created_at: datetime
+    created_at: UtcDatetime
 
     @field_validator("event_id", "source_id", "run_id")
     @classmethod
@@ -78,7 +86,7 @@ class ChangeEvent(BaseModel):
     def _validate_kind_requirements(self) -> ChangeEvent:
         if self.kind == "changed" and not self.changed_fields:
             raise ValueError("ChangeEvent with kind='changed' requires non-empty changed_fields")
-        if self.kind != "bulk_summary" and self.record_key is None:
+        if self.kind not in {"bulk_summary", "incident"} and self.record_key is None:
             raise ValueError(f"ChangeEvent with kind={self.kind!r} requires a non-empty record_key")
         return self
 
@@ -124,8 +132,8 @@ class RunResult(BaseModel):
     source_id: str = Field(..., min_length=1)
     spec_version: int = Field(..., ge=1)
     status: RunStatus
-    started_at: datetime
-    finished_at: datetime
+    started_at: UtcDatetime
+    finished_at: UtcDatetime
     duration_ms: float = Field(..., ge=0.0, allow_inf_nan=False)
     records_extracted: int = Field(default=0, ge=0)
     changes_detected: int = Field(default=0, ge=0)
@@ -161,16 +169,6 @@ class RunResult(BaseModel):
 
     @model_validator(mode="after")
     def _validate_timestamps(self) -> RunResult:
-        started_aware = (
-            self.started_at.tzinfo is not None and self.started_at.utcoffset() is not None
-        )
-        finished_aware = (
-            self.finished_at.tzinfo is not None and self.finished_at.utcoffset() is not None
-        )
-        if started_aware != finished_aware:
-            raise ValueError(
-                "started_at and finished_at must both be timezone-aware or both be naive"
-            )
         if self.finished_at < self.started_at:
             raise ValueError("finished_at must be greater than or equal to started_at")
         return self
