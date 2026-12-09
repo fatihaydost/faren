@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 import socket
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
+from faren.__main__ import _FarenUvicornServer
 from faren.api.app import create_app
 from faren.api.events_models import HeartbeatPayload, SSEEvent, is_valid_ulid, new_ulid
 from faren.api.sse import EventBus, format_sse_frame
@@ -447,3 +450,84 @@ def test_event_bus_validation_and_frame_formatting() -> None:
     data_line = frame.splitlines()[2]
     assert data_line.startswith("data: ")
     assert SSEEvent.model_validate_json(data_line.removeprefix("data: ")) == event
+
+
+async def test_faren_uvicorn_server_handle_exit_closes_open_sse_stream_promptly(
+    tmp_path: Path,
+) -> None:
+    """I1: handle_exit(SIGINT) closes active SSE streams and exits serve() in < 2.0s."""
+
+    class _NoSignalFarenServer(_FarenUvicornServer):
+        @contextmanager
+        def capture_signals(self) -> Iterator[None]:
+            yield
+
+    app = create_app(db_path=tmp_path / "faren.db", heartbeat_interval_s=0.1)
+    bus: EventBus = app.state.event_bus
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(128)
+    port = int(sock.getsockname()[1])
+
+    config = uvicorn.Config(
+        app=app,
+        host="127.0.0.1",
+        port=port,
+        log_level="error",
+        access_log=False,
+        lifespan="on",
+        timeout_graceful_shutdown=10,
+    )
+    server = _NoSignalFarenServer(config)
+    serve_task = asyncio.create_task(server.serve(sockets=[sock]))
+    try:
+        start_deadline = asyncio.get_running_loop().time() + 5.0
+        while not server.started:
+            if serve_task.done():
+                serve_task.result()
+                raise RuntimeError("uvicorn server exited before starting")
+            if asyncio.get_running_loop().time() > start_deadline:
+                raise TimeoutError("Timed out waiting for uvicorn server to start")
+            await asyncio.sleep(0.01)
+
+        async with (
+            httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client,
+            client.stream("GET", "/api/events") as response,
+        ):
+            assert response.status_code == 200
+            lines_iter = response.aiter_lines()
+            first = await _read_sse_frames(lines_iter, count=1, timeout_s=3.0)
+            assert SSEEvent.model_validate_json(first[0]["data"]).type == "system.heartbeat"
+            assert bus.subscriber_count == 1
+
+            async def _drain_until_eof() -> None:
+                async for _line in lines_iter:
+                    pass
+
+            drain_task = asyncio.create_task(_drain_until_eof())
+            await asyncio.sleep(0.02)
+
+            shutdown_start = time.monotonic()
+            server.handle_exit(signal.SIGINT, None)
+
+            await asyncio.wait_for(drain_task, timeout=2.0)
+            await asyncio.wait_for(serve_task, timeout=2.0)
+            elapsed_s = time.monotonic() - shutdown_start
+
+        assert elapsed_s < 2.0
+        assert bus.subscriber_count == 0
+        assert app.state.shutting_down is True
+        # EventBus.close_all() remains safely idempotent after shutdown.
+        assert bus.close_all() == 0
+    finally:
+        if not serve_task.done():
+            server.force_exit = True
+            server.should_exit = True
+            bus.close_all()
+            try:
+                await asyncio.wait_for(serve_task, timeout=3.0)
+            except TimeoutError:
+                serve_task.cancel()
+        sock.close()

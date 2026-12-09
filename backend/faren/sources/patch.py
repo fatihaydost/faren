@@ -19,6 +19,8 @@ from faren.sources.models import (
     SpecAuthor,
 )
 
+MAX_EXTRACTOR_CODE_CHARS: int = 100_000
+
 
 def _require_non_blank(value: str, field_name: str) -> str:
     if not value.strip():
@@ -157,9 +159,14 @@ class SourceSpecPatch(BaseModel):
 
 def validate_extractor_ast(code: str) -> ast.Module:
     """Parse extractor code and verify a top-level synchronous ``def extract(bundle):``."""
+    if len(code) > MAX_EXTRACTOR_CODE_CHARS:
+        raise PatchSyntaxError(
+            f"Extractor code length ({len(code)} chars) exceeds maximum allowed "
+            f"({MAX_EXTRACTOR_CODE_CHARS} chars)"
+        )
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError) as exc:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         if isinstance(exc, SyntaxError):
             location = ""
             if exc.lineno is not None:
@@ -279,6 +286,7 @@ def apply_patch_operations(
 
 
 __all__ = [
+    "MAX_EXTRACTOR_CODE_CHARS",
     "AddLearningOp",
     "PatchDryRunError",
     "PatchError",

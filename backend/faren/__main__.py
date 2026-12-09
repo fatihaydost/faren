@@ -3,18 +3,75 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import math
+import socket
 from collections.abc import Sequence
 from pathlib import Path
+from types import FrameType
+from typing import Any
 
 import uvicorn
 
 from faren.api.app import create_app
 from faren.api.security import ALLOWED_LOOPBACK_HOSTS
+from faren.api.sse import EventBus
 
 DEFAULT_HOST: str = "127.0.0.1"
 DEFAULT_PORT: int = 8000
 DEFAULT_HEARTBEAT_INTERVAL_S: float = 5.0
+DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_S: int = 2
+
+
+class _FarenUvicornServer(uvicorn.Server):
+    """Uvicorn server subclass that closes active SSE streams promptly on exit signals."""
+
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_app_state(self) -> Any | None:
+        return getattr(self.config.app, "state", None)
+
+    def _close_event_streams(self) -> None:
+        state = self._get_app_state()
+        if state is None:
+            return
+        state.shutting_down = True
+        event_bus: EventBus | None = getattr(state, "event_bus", None)
+        if event_bus is not None:
+            event_bus.close_all()
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        self._loop = asyncio.get_running_loop()
+        state = self._get_app_state()
+        if state is not None:
+            state.shutting_down = False
+            state.server = self
+        await super().startup(sockets=sockets)
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        super().handle_exit(sig, frame)
+        state = self._get_app_state()
+        if state is not None:
+            state.shutting_down = True
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(self._close_event_streams)
+            except RuntimeError:
+                pass
+        else:
+            self._close_event_streams()
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self._close_event_streams()
+        try:
+            await super().shutdown(sockets=sockets)
+        finally:
+            state = self._get_app_state()
+            if state is not None and getattr(state, "server", None) is self:
+                state.server = None
 
 
 def validate_bind_host(host: str) -> str:
@@ -107,13 +164,22 @@ def main(argv: Sequence[str] | None = None) -> None:
         db_path=args.db_path,
         heartbeat_interval_s=args.heartbeat_interval,
     )
-    uvicorn.run(app, host=args.host, port=args.port)
+    config = uvicorn.Config(
+        app,
+        host=args.host,
+        port=args.port,
+        timeout_graceful_shutdown=DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_S,
+    )
+    server = _FarenUvicornServer(config)
+    server.run()
 
 
 __all__ = [
+    "DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_S",
     "DEFAULT_HEARTBEAT_INTERVAL_S",
     "DEFAULT_HOST",
     "DEFAULT_PORT",
+    "_FarenUvicornServer",
     "build_parser",
     "main",
     "parse_args",

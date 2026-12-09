@@ -14,6 +14,7 @@ from faren.records.models import Expectations, FieldDef, RecordSchema
 from faren.sources import patch as sources_patch
 from faren.sources.models import FetchPlan, Learning, SourceSpec
 from faren.sources.patch import (
+    MAX_EXTRACTOR_CODE_CHARS,
     AddLearningOp,
     PatchDryRunError,
     PatchError,
@@ -596,3 +597,48 @@ def test_patch_module_forbids_host_exec_eval_compile() -> None:
             found_refs.append(node.attr)
 
     assert found_refs == [], f"Forbidden host execution symbols found in patch.py: {found_refs}"
+
+
+def test_validate_extractor_ast_caps_code_length_and_catches_recursion_and_memory_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MINOR (6): extractor_code length cap and RecursionError/MemoryError -> PatchSyntaxError."""
+    assert MAX_EXTRACTOR_CODE_CHARS == 100_000
+    assert "MAX_EXTRACTOR_CODE_CHARS" in sources_patch.__all__
+
+    header = "def extract(bundle):\n    return []\n#"
+    exact_limit_code = header + ("x" * (MAX_EXTRACTOR_CODE_CHARS - len(header)))
+    assert len(exact_limit_code) == MAX_EXTRACTOR_CODE_CHARS
+    assert isinstance(validate_extractor_ast(exact_limit_code), ast.Module)
+
+    oversized_code = exact_limit_code + "x"
+    assert len(oversized_code) == MAX_EXTRACTOR_CODE_CHARS + 1
+    with pytest.raises(PatchSyntaxError, match="100000|100_000|length|maximum"):
+        validate_extractor_ast(oversized_code)
+
+    spec_v1 = _sample_spec()
+    v1_snapshot = spec_v1.model_dump_json()
+    oversized_patch = SourceSpecPatch(
+        summary="Oversized extractor payload",
+        operations=[ReplaceExtractorCodeOp(code=oversized_code)],
+    )
+    with pytest.raises(PatchSyntaxError):
+        apply_patch_operations(spec_v1, oversized_patch)
+    assert spec_v1.model_dump_json() == v1_snapshot
+
+    for parse_exc in (
+        RecursionError("maximum recursion depth exceeded during ast.parse"),
+        MemoryError("out of memory while parsing AST"),
+    ):
+
+        def _raise_parse_error(
+            *_args: Any,
+            _exc: BaseException = parse_exc,
+            **_kwargs: Any,
+        ) -> ast.Module:
+            raise _exc
+
+        monkeypatch.setattr(ast, "parse", _raise_parse_error)
+        with pytest.raises(PatchSyntaxError) as exc_info:
+            validate_extractor_ast("def extract(bundle):\n    return []\n")
+        assert isinstance(exc_info.value, ModelCorrectableError)

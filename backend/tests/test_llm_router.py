@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 import pytest
@@ -1045,3 +1046,236 @@ async def test_concurrent_calls_respect_reserve_then_settle_daily_budget() -> No
         )
     assert budget_all_fail.reserved_today("radar:rad_3") == 0
     assert budget_all_fail.used_today("radar:rad_3") == 0
+
+
+async def test_hanging_transport_enforces_asyncio_timeout_with_failover_and_deadline_exhaustion() -> (  # noqa: E501
+    None
+):
+    """I2(a): hanging FakeLLM triggers real asyncio.timeout -> failover / exhaustion in < 0.5s."""
+
+    async def hanging_step(_invocation: FakeInvocation) -> RawLLMOutcome:
+        await asyncio.sleep(5.0)
+        return _ok_outcome(summary="too-late", count=99)
+
+    # Part 1: Primary target times out under asyncio.timeout, settles budget to 0, records CB
+    # failure, and fails over cleanly to healthy secondary.
+    primary = _make_target("hang-primary", timeout_s=0.08)
+    secondary = _make_target("fast-secondary", timeout_s=1.0)
+    config_failover = RouterConfig(
+        chains={"repairer": [primary, secondary]},
+        circuit_breaker=CircuitBreakerConfig(failure_threshold=2, cooldown_seconds=60.0),
+        call_deadline_s=1.0,
+        pass_backoff_s=0.0,
+    )
+    fake_failover = FakeLLM(
+        responses={
+            "hang-primary": [hanging_step],
+            "fast-secondary": [
+                _ok_outcome(
+                    summary="recovered-after-hang",
+                    count=5,
+                    prompt_tokens=60,
+                    completion_tokens=40,
+                    total_tokens=100,
+                )
+            ],
+        }
+    )
+    budget_failover = TokenBudgetTracker()
+    router_failover = LLMRouter(config_failover, fake_failover, budget_tracker=budget_failover)
+
+    t0 = time.monotonic()
+    result = await router_failover.complete_structured(
+        role="repairer",
+        messages=[{"role": "user", "content": "Repair"}],
+        response_model=_SampleOutput,
+        budget_key="source:src_hang_failover",
+        daily_token_budget=5_000,
+    )
+    elapsed_failover = time.monotonic() - t0
+
+    assert elapsed_failover < 0.5
+    assert result.target_name == "fast-secondary"
+    assert result.parsed == _SampleOutput(summary="recovered-after-hang", count=5)
+    assert [a.status for a in result.attempts] == ["timeout", "ok"]
+    assert budget_failover.reserved_today("source:src_hang_failover") == 0
+    assert budget_failover.used_today("source:src_hang_failover") == 100
+    # One more failure opens circuit breaker (threshold=2), proving timeout recorded a CB failure.
+    assert router_failover.circuit_breaker.is_open("hang-primary") is False
+    assert router_failover.circuit_breaker.record_failure("hang-primary") is True
+    assert router_failover.circuit_breaker.is_open("hang-primary") is True
+
+    # Part 2: Hanging transport exceeds call_deadline_s=0.1 -> exhausts in < 0.5s with 0 leaked
+    # tokens and never calls secondary once deadline has elapsed.
+    slow_a = _make_target("hang-deadline-a", timeout_s=30.0)
+    slow_b = _make_target("hang-deadline-b", timeout_s=30.0)
+    config_deadline = RouterConfig(
+        chains={"repairer": [slow_a, slow_b]},
+        circuit_breaker=CircuitBreakerConfig(failure_threshold=2, cooldown_seconds=60.0),
+        call_deadline_s=0.1,
+        pass_backoff_s=0.0,
+    )
+    fake_deadline = FakeLLM(
+        responses={
+            "hang-deadline-a": [hanging_step],
+            "hang-deadline-b": [_ok_outcome(summary="unreachable", count=1)],
+        }
+    )
+    budget_deadline = TokenBudgetTracker()
+    router_deadline = LLMRouter(config_deadline, fake_deadline, budget_tracker=budget_deadline)
+
+    t1 = time.monotonic()
+    with pytest.raises(LLMChainExhaustedError) as exc_info:
+        await router_deadline.complete_structured(
+            role="repairer",
+            messages=[{"role": "user", "content": "Repair under tight deadline"}],
+            response_model=_SampleOutput,
+            budget_key="source:src_hang_deadline",
+            daily_token_budget=5_000,
+            call_deadline_s=0.1,
+        )
+    elapsed_deadline = time.monotonic() - t1
+
+    assert elapsed_deadline < 0.5
+    assert fake_deadline.call_count == 1
+    assert fake_deadline.invocations_for("hang-deadline-b") == []
+    assert len(exc_info.value.attempts) == 1
+    assert exc_info.value.attempts[0].status == "timeout"
+    assert budget_deadline.reserved_today("source:src_hang_deadline") == 0
+    assert budget_deadline.used_today("source:src_hang_deadline") == 0
+    assert router_deadline.circuit_breaker.record_failure("hang-deadline-a") is True
+    assert router_deadline.circuit_breaker.is_open("hang-deadline-a") is True
+
+
+async def test_hanging_async_validator_propagates_timeout_error_directly_without_retry() -> None:
+    """I2(b): slow async validator exceeds call_deadline_s -> TimeoutError propagates (1 call)."""
+    primary = _make_target("primary", timeout_s=30.0)
+    secondary = _make_target("secondary", timeout_s=30.0)
+    config = RouterConfig(
+        chains={"repairer": [primary, secondary]},
+        max_self_corrections_per_call=1,
+        call_deadline_s=0.1,
+        pass_backoff_s=0.0,
+    )
+    fake = FakeLLM(
+        responses={
+            "primary": [
+                _ok_outcome(
+                    summary="valid-json",
+                    count=1,
+                    prompt_tokens=100,
+                    completion_tokens=50,
+                    total_tokens=150,
+                ),
+                _ok_outcome(summary="should-never-retry", count=2),
+            ],
+            "secondary": [_ok_outcome(summary="should-never-failover", count=3)],
+        }
+    )
+    budget = TokenBudgetTracker()
+    router = LLMRouter(config, fake, budget_tracker=budget)
+
+    async def hanging_validator(_parsed: _SampleOutput) -> None:
+        await asyncio.sleep(5.0)
+
+    t0 = time.monotonic()
+    with pytest.raises(TimeoutError):
+        await router.complete_structured(
+            role="repairer",
+            messages=[{"role": "user", "content": "Generate patch"}],
+            response_model=_SampleOutput,
+            budget_key="source:src_val_timeout",
+            daily_token_budget=10_000,
+            allow_self_correction=True,
+            call_deadline_s=0.1,
+            validator=hanging_validator,
+        )
+    elapsed_s = time.monotonic() - t0
+
+    assert elapsed_s < 0.5
+    assert fake.call_count == 1
+    assert fake.invocations_for("secondary") == []
+    assert budget.reserved_today("source:src_val_timeout") == 0
+    assert budget.used_today("source:src_val_timeout") == 150
+
+    # Also verify remaining_after_invoke <= 0 raises TimeoutError before entering validator.
+    now = 100.0
+
+    def fake_clock() -> float:
+        return now
+
+    def advance_past_deadline(_inv: FakeInvocation) -> None:
+        nonlocal now
+        now += 10.0
+
+    fake_expired = FakeLLM(
+        responses={
+            "primary": [
+                FakeScriptedStep(
+                    result=_ok_outcome(
+                        summary="done-at-deadline",
+                        count=1,
+                        prompt_tokens=70,
+                        completion_tokens=30,
+                        total_tokens=100,
+                    ),
+                    on_invoke=advance_past_deadline,
+                )
+            ]
+        }
+    )
+    budget_expired = TokenBudgetTracker()
+    router_expired = LLMRouter(
+        config,
+        fake_expired,
+        budget_tracker=budget_expired,
+        clock=fake_clock,
+    )
+    validator_entered = False
+
+    async def should_not_run(_parsed: _SampleOutput) -> None:
+        nonlocal validator_entered
+        validator_entered = True
+
+    with pytest.raises(TimeoutError):
+        await router_expired.complete_structured(
+            role="repairer",
+            messages=[{"role": "user", "content": "Generate patch"}],
+            response_model=_SampleOutput,
+            budget_key="source:src_val_expired",
+            daily_token_budget=10_000,
+            call_deadline_s=5.0,
+            validator=should_not_run,
+        )
+
+    assert validator_entered is False
+    assert fake_expired.call_count == 1
+    assert budget_expired.reserved_today("source:src_val_expired") == 0
+    assert budget_expired.used_today("source:src_val_expired") == 100
+
+
+async def test_router_telemetry_is_bounded_to_1000_records() -> None:
+    """MINOR (1): LLMRouter retains at most 1000 telemetry records while keeping list API."""
+    target = _make_target("primary")
+    config = RouterConfig(chains={"canary": [target]})
+    total_calls = 1005
+    fake = FakeLLM(
+        responses={
+            "primary": [_ok_outcome(summary=f"call-{idx}", count=idx) for idx in range(total_calls)]
+        }
+    )
+    router = LLMRouter(config, fake)
+
+    for idx in range(total_calls):
+        await router.complete_structured(
+            role="canary",
+            messages=[{"role": "user", "content": f"ping {idx}"}],
+            response_model=_SampleOutput,
+            budget_key=f"canary:{idx}",
+        )
+
+    snapshot = router.telemetry
+    assert isinstance(snapshot, list)
+    assert len(snapshot) == 1000
+    assert snapshot[0].budget_key == "canary:5"
+    assert snapshot[-1].budget_key == "canary:1004"

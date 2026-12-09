@@ -77,6 +77,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+        fastapi_app.state.shutting_down = False
         resolved_path = db_path if db_path is not None else resolve_default_db_path()
         db = Database(resolved_path)
         try:
@@ -84,6 +85,7 @@ def create_app(
             fastapi_app.state.db = db
             yield
         finally:
+            fastapi_app.state.shutting_down = True
             active_bus: EventBus | None = getattr(fastapi_app.state, "event_bus", None)
             if active_bus is not None:
                 active_bus.close_all()
@@ -94,12 +96,17 @@ def create_app(
         title="Faren API",
         version=__version__,
         lifespan=lifespan,
+        openapi_url="/openapi.json",
+        docs_url=None,
+        redoc_url=None,
     )
     app.state.db = None
     app.state.db_path = db_path
     app.state.heartbeat_interval_s = heartbeat_interval_s
     app.state.allowed_origin_ports = validated_ports
     app.state.event_bus = bus
+    app.state.shutting_down = False
+    app.state.server = None
 
     app.add_middleware(LocalhostGuardMiddleware, allowed_origin_ports=validated_ports)
 

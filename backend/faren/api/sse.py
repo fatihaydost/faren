@@ -134,6 +134,9 @@ class EventBus:
         Returns the number of subscribers whose queues accepted the event. Any matching
         subscriber whose queue is full is evicted immediately (C7) without affecting
         healthy subscribers.
+
+        Thread-safety: must be invoked from the event-loop thread. Callers running on
+        other threads must schedule delivery via ``loop.call_soon_threadsafe``.
         """
         delivered = 0
         for subscriber in list(self._subscribers):
@@ -152,7 +155,7 @@ class EventBus:
         return delivered
 
     def close_all(self) -> int:
-        """Close all currently active subscribers cleanly (used on app shutdown)."""
+        """Close all active subscribers cleanly and idempotently (used on app shutdown)."""
         subscribers = list(self._subscribers)
         for subscriber in subscribers:
             self._close_subscriber(subscriber)
@@ -170,6 +173,9 @@ class EventBus:
         self._subscribers.discard(subscriber)
 
     def _close_subscriber(self, subscriber: _Subscriber) -> None:
+        if subscriber.closed:
+            self._subscribers.discard(subscriber)
+            return
         subscriber.closed = True
         self._subscribers.discard(subscriber)
         while True:
@@ -271,6 +277,25 @@ def create_sse_router() -> APIRouter:
                 detail="radar_id must not be empty or whitespace-only",
             )
 
+        def is_shutting_down() -> bool:
+            if getattr(request.app.state, "shutting_down", False):
+                return True
+            server = getattr(request.app.state, "server", None)
+            return bool(getattr(server, "should_exit", False))
+
+        if is_shutting_down():
+
+            async def empty_stream() -> AsyncIterator[str]:
+                if False:
+                    yield ""
+
+            return _SSEStreamingResponse(
+                empty_stream(),
+                on_close=lambda: None,
+                media_type="text/event-stream",
+                headers=_SSE_RESPONSE_HEADERS,
+            )
+
         event_bus: EventBus = request.app.state.event_bus
         heartbeat_interval_s: float = request.app.state.heartbeat_interval_s
         subscription = event_bus.subscribe(radar_id=radar_id)
@@ -292,13 +317,13 @@ def create_sse_router() -> APIRouter:
             nonlocal next_event_task
             seq = 0
             try:
-                if await request.is_disconnected() or subscription.closed:
+                if await request.is_disconnected() or subscription.closed or is_shutting_down():
                     return
                 seq += 1
                 yield format_sse_frame(make_heartbeat_event(seq))
 
                 while True:
-                    if await request.is_disconnected() or subscription.closed:
+                    if await request.is_disconnected() or subscription.closed or is_shutting_down():
                         break
                     if next_event_task is None:
                         next_event_task = asyncio.create_task(anext(subscription))
@@ -316,7 +341,11 @@ def create_sse_router() -> APIRouter:
                             break
                         yield format_sse_frame(event)
                     else:
-                        if await request.is_disconnected() or subscription.closed:
+                        if (
+                            await request.is_disconnected()
+                            or subscription.closed
+                            or is_shutting_down()
+                        ):
                             break
                         seq += 1
                         yield format_sse_frame(make_heartbeat_event(seq))

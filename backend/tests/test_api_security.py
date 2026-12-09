@@ -9,11 +9,18 @@ from typing import Any
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI
 
 from faren import __version__
-from faren.__main__ import DEFAULT_HOST, DEFAULT_PORT, main, parse_args, validate_bind_host
+from faren.__main__ import (
+    DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_S,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    _FarenUvicornServer,
+    main,
+    parse_args,
+    validate_bind_host,
+)
 from faren.api.app import HealthResponse, create_app
 from faren.api.security import DEFAULT_ALLOWED_ORIGIN_PORTS, LocalhostGuardMiddleware
 
@@ -333,16 +340,20 @@ def test_server_entrypoint_defaults_strictly_to_loopback_127_0_0_1(
 
     recorded: dict[str, Any] = {}
 
-    def fake_uvicorn_run(app: FastAPI, *, host: str, port: int) -> None:
-        recorded["app"] = app
-        recorded["host"] = host
-        recorded["port"] = port
+    def fake_server_run(server: _FarenUvicornServer) -> None:
+        recorded["server"] = server
+        recorded["app"] = server.config.app
+        recorded["host"] = server.config.host
+        recorded["port"] = server.config.port
+        recorded["timeout_graceful_shutdown"] = server.config.timeout_graceful_shutdown
 
-    monkeypatch.setattr(uvicorn, "run", fake_uvicorn_run)
+    monkeypatch.setattr(_FarenUvicornServer, "run", fake_server_run)
     custom_db = tmp_path / "cli.db"
     main(["--db-path", str(custom_db), "--heartbeat-interval", "1.5"])
+    assert isinstance(recorded["server"], _FarenUvicornServer)
     assert recorded["host"] == "127.0.0.1"
     assert recorded["port"] == 8000
+    assert recorded["timeout_graceful_shutdown"] == DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_S == 2
     assert recorded["app"].state.db_path == custom_db
     assert recorded["app"].state.heartbeat_interval_s == 1.5
     assert not custom_db.exists()
@@ -379,3 +390,21 @@ async def test_create_app_does_not_touch_filesystem_until_lifespan_startup(
         create_app(heartbeat_interval_s=0.0)
     with pytest.raises(ValueError, match="allowed origin port"):
         create_app(allowed_origin_ports=frozenset({0}))
+
+
+async def test_openapi_json_is_served_while_cdn_docs_and_redoc_are_disabled(
+    tmp_path: Path,
+) -> None:
+    """MINOR (3): /docs and /redoc return 404 (no CDN assets) while /openapi.json returns 200."""
+    app = create_app(db_path=tmp_path / "faren.db")
+
+    async with _lifespan_client(app) as client:
+        openapi_resp = await client.get("/openapi.json")
+        assert openapi_resp.status_code == 200
+        assert "/api/health" in openapi_resp.json()["paths"]
+
+        docs_resp = await client.get("/docs")
+        assert docs_resp.status_code == 404
+
+        redoc_resp = await client.get("/redoc")
+        assert redoc_resp.status_code == 404

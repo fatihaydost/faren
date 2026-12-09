@@ -11,6 +11,7 @@ export const EVENT_SOURCE_CONNECTING = 0;
 export const EVENT_SOURCE_OPEN = 1;
 export const EVENT_SOURCE_CLOSED = 2;
 export const DEFAULT_RECONNECT_DELAY_MS = 1500;
+export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 15_000;
 
 export interface EventSourceLike {
   readonly readyState: number;
@@ -30,6 +31,7 @@ export interface SSEHandlers {
 
 export interface SSEConnectionOptions {
   reconnectDelayMs?: number;
+  heartbeatTimeoutMs?: number;
 }
 
 export interface SSEConnectionHandle {
@@ -186,12 +188,20 @@ export function createSSEConnection(
   const rawDelay = options?.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
   const reconnectDelayMs =
     Number.isFinite(rawDelay) && rawDelay >= 0 ? rawDelay : DEFAULT_RECONNECT_DELAY_MS;
+  const rawHeartbeatTimeout = options?.heartbeatTimeoutMs;
+  const heartbeatTimeoutMs =
+    rawHeartbeatTimeout !== undefined &&
+    Number.isFinite(rawHeartbeatTimeout) &&
+    rawHeartbeatTimeout > 0
+      ? rawHeartbeatTimeout
+      : DEFAULT_HEARTBEAT_TIMEOUT_MS;
 
   let closed = false;
   let currentStatus: ConnectionStatus | null = null;
   let activeSource: EventSourceLike | null = null;
   let activeCleanup: (() => void) | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 
   const setStatus = (next: ConnectionStatus): void => {
     if (closed || next === currentStatus) {
@@ -208,7 +218,15 @@ export function createSSEConnection(
     }
   };
 
+  const clearHeartbeatTimer = (): void => {
+    if (heartbeatTimer !== null) {
+      clearTimeout(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  };
+
   const detachActiveSource = (): void => {
+    clearHeartbeatTimer();
     const cleanup = activeCleanup;
     activeCleanup = null;
     activeSource = null;
@@ -219,6 +237,7 @@ export function createSSEConnection(
     if (closed) {
       return;
     }
+    clearHeartbeatTimer();
     clearReconnectTimer();
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
@@ -226,6 +245,22 @@ export function createSSEConnection(
         openConnection();
       }
     }, reconnectDelayMs);
+  };
+
+  const resetHeartbeatTimer = (expectedSource: EventSourceLike): void => {
+    clearHeartbeatTimer();
+    if (closed || expectedSource !== activeSource) {
+      return;
+    }
+    heartbeatTimer = setTimeout(() => {
+      heartbeatTimer = null;
+      if (closed || expectedSource !== activeSource) {
+        return;
+      }
+      detachActiveSource();
+      setStatus("disconnected");
+      scheduleReconnect();
+    }, heartbeatTimeoutMs);
   };
 
   const openConnection = (): void => {
@@ -241,6 +276,7 @@ export function createSSEConnection(
       if (closed || source !== activeSource) {
         return;
       }
+      resetHeartbeatTimer(source);
       setStatus("connected");
     };
 
@@ -266,12 +302,14 @@ export function createSSEConnection(
           handlers.onParseError?.(data);
           return;
         }
+        resetHeartbeatTimer(source);
         setStatus("connected");
         handlers.onEvent?.(parsed);
         handlers.onHeartbeat?.(heartbeat, parsed);
         return;
       }
 
+      resetHeartbeatTimer(source);
       setStatus("connected");
       handlers.onEvent?.(parsed);
     };
@@ -280,6 +318,7 @@ export function createSSEConnection(
       if (closed || source !== activeSource) {
         return;
       }
+      clearHeartbeatTimer();
       setStatus("disconnected");
 
       if (source.readyState === EVENT_SOURCE_CLOSED) {
@@ -315,6 +354,7 @@ export function createSSEConnection(
         return;
       }
       closed = true;
+      clearHeartbeatTimer();
       clearReconnectTimer();
       detachActiveSource();
     },

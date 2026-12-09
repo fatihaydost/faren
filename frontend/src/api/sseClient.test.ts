@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { components } from "./generated";
 import {
+  DEFAULT_HEARTBEAT_TIMEOUT_MS,
   EVENT_SOURCE_CLOSED,
   EVENT_SOURCE_CONNECTING,
   EVENT_SOURCE_OPEN,
@@ -508,6 +509,133 @@ describe("createSSEConnection", () => {
     first?.emitEvent("system.heartbeat", makeHeartbeatJson(5));
     expect(statuses).toEqual(["connecting", "disconnected"]);
     expect(heartbeats).toHaveLength(0);
+  });
+
+  it("disconnects and schedules a fresh reconnect when a half-open stream goes silent past heartbeatTimeoutMs", () => {
+    vi.useFakeTimers();
+    const sources: MockEventSource[] = [];
+    const statuses: ConnectionStatus[] = [];
+    const heartbeats: HeartbeatPayload[] = [];
+
+    const handle = createSSEConnection(
+      "/api/events",
+      {
+        onStatusChange: (status) => statuses.push(status),
+        onHeartbeat: (payload) => heartbeats.push(payload),
+      },
+      (url) => {
+        const src = new MockEventSource(url);
+        sources.push(src);
+        return src;
+      },
+      { reconnectDelayMs: 1500, heartbeatTimeoutMs: 5000 },
+    );
+
+    const first = sources[0];
+    first?.emitOpen();
+    expect(statuses).toEqual(["connecting", "connected"]);
+
+    // Just before watchdog fires, stream remains connected on the original EventSource
+    vi.advanceTimersByTime(4999);
+    expect(statuses).toEqual(["connecting", "connected"]);
+    expect(first?.closed).toBe(false);
+    expect(sources).toHaveLength(1);
+
+    // At heartbeatTimeoutMs with zero events, stale half-open EventSource is closed & detached
+    vi.advanceTimersByTime(1);
+    expect(statuses).toEqual(["connecting", "connected", "disconnected"]);
+    expect(first?.closed).toBe(true);
+    expect(first?.listenerCount()).toBe(0);
+    expect(sources).toHaveLength(1);
+
+    // Reconnect is scheduled after reconnectDelayMs
+    vi.advanceTimersByTime(1499);
+    expect(sources).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sources).toHaveLength(2);
+
+    // Fresh connection receives a heartbeat and restores connected status
+    const second = sources[1];
+    second?.emitEvent(
+      "system.heartbeat",
+      makeHeartbeatJson(1, "01JFA000000000000000000301"),
+    );
+    expect(statuses).toEqual(["connecting", "connected", "disconnected", "connected"]);
+    expect(heartbeats).toHaveLength(1);
+
+    handle.close();
+    vi.advanceTimersByTime(60_000);
+    expect(sources).toHaveLength(2);
+  });
+
+  it("resets the heartbeat watchdog on arriving events and uses 15000ms default when omitted or 0", () => {
+    vi.useFakeTimers();
+    expect(DEFAULT_HEARTBEAT_TIMEOUT_MS).toBe(15_000);
+
+    const sources: MockEventSource[] = [];
+    const statuses: ConnectionStatus[] = [];
+    const heartbeats: HeartbeatPayload[] = [];
+    const parseErrors: string[] = [];
+
+    const handle = createSSEConnection(
+      "/api/events",
+      {
+        onStatusChange: (status) => statuses.push(status),
+        onHeartbeat: (payload) => heartbeats.push(payload),
+        onParseError: (raw) => parseErrors.push(raw),
+      },
+      (url) => {
+        const src = new MockEventSource(url);
+        sources.push(src);
+        return src;
+      },
+      { reconnectDelayMs: 1500, heartbeatTimeoutMs: 0 },
+    );
+
+    const first = sources[0];
+    first?.emitOpen();
+    expect(statuses).toEqual(["connecting", "connected"]);
+
+    // Steady heartbeats every 5000ms keep resetting the 15000ms watchdog indefinitely
+    for (let seq = 1; seq <= 5; seq += 1) {
+      vi.advanceTimersByTime(5000);
+      first?.emitEvent(
+        "system.heartbeat",
+        makeHeartbeatJson(seq, `01JFA00000000000000000040${seq}`),
+      );
+    }
+    expect(statuses).toEqual(["connecting", "connected"]);
+    expect(heartbeats).toHaveLength(5);
+    expect(sources).toHaveLength(1);
+
+    // Valid non-heartbeat domain event also resets the watchdog
+    vi.advanceTimersByTime(10_000);
+    first?.emitEvent(
+      "run.started",
+      JSON.stringify({
+        v: 1,
+        event_id: "01JFA000000000000000000499",
+        ts: "2026-12-09T20:30:00Z",
+        radar_id: "radar-01",
+        source_id: null,
+        run_id: "run-01",
+        type: "run.started",
+        payload: {},
+      }),
+    );
+    vi.advanceTimersByTime(10_000);
+    expect(statuses).toEqual(["connecting", "connected"]);
+
+    // Malformed payloads do NOT reset the watchdog; silence reaches 15000ms and triggers disconnect
+    first?.emitEvent("system.heartbeat", "{malformed");
+    expect(parseErrors).toEqual(["{malformed"]);
+    vi.advanceTimersByTime(4999);
+    expect(statuses).toEqual(["connecting", "connected"]);
+    vi.advanceTimersByTime(1);
+    expect(statuses).toEqual(["connecting", "connected", "disconnected"]);
+    expect(first?.closed).toBe(true);
+
+    handle.close();
   });
 });
 

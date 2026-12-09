@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol, runtime_checkable
 
@@ -32,6 +33,7 @@ from faren.llm.models import (
 )
 
 _PERMANENT_CLIENT_ERROR_CODES: frozenset[int] = frozenset({401, 402, 404})
+DEFAULT_TELEMETRY_MAXLEN: int = 1000
 
 
 def _reject_bool(value: Any) -> Any:
@@ -310,7 +312,7 @@ class LLMRouter:
             clock=self._clock,
         )
         self._sleep: Callable[[float], Awaitable[None]] = sleep_fn or asyncio.sleep
-        self._telemetry: list[AttemptRecord] = []
+        self._telemetry: deque[AttemptRecord] = deque(maxlen=DEFAULT_TELEMETRY_MAXLEN)
 
     @property
     def config(self) -> RouterConfig:
@@ -509,15 +511,20 @@ class LLMRouter:
                     transport_exc: TransportError | None = None
 
                     try:
-                        outcome = await self._transport.invoke(
-                            target,
-                            request_messages,
-                            max_tokens=effective_max_tokens,
-                            temperature=temperature,
-                            timeout_s=attempt_timeout_s,
-                            response_format=response_format,
-                        )
+                        async with asyncio.timeout(attempt_timeout_s):
+                            outcome = await self._transport.invoke(
+                                target,
+                                request_messages,
+                                max_tokens=effective_max_tokens,
+                                temperature=temperature,
+                                timeout_s=attempt_timeout_s,
+                                response_format=response_format,
+                            )
                         actual_tokens = _resolve_total_tokens(outcome)
+                    except TimeoutError:
+                        transport_exc = TransportTimeoutError(
+                            f"LLM target {target.name!r} timed out after {attempt_timeout_s:.3f}s"
+                        )
                     except TransportError as exc:
                         transport_exc = exc
                     finally:
@@ -632,7 +639,14 @@ class LLMRouter:
                         parsed: T = response_model.model_validate_json(json_payload)
                         validator_result: Any = None
                         if validator is not None:
-                            validator_result = await validator(parsed)
+                            remaining_after_invoke = deadline - self._clock()
+                            if remaining_after_invoke <= 0.0:
+                                raise TimeoutError(
+                                    f"Call deadline of {effective_deadline_s:.3f}s exceeded "
+                                    "before async validator execution"
+                                )
+                            async with asyncio.timeout(remaining_after_invoke):
+                                validator_result = await validator(parsed)
                     except (ModelCorrectableError, ValidationError) as exc:
                         val_record = AttemptRecord(
                             role=role,
