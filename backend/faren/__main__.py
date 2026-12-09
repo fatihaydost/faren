@@ -19,6 +19,7 @@ from faren.api.sse import EventBus
 
 DEFAULT_HOST: str = "127.0.0.1"
 DEFAULT_PORT: int = 8000
+DEFAULT_FIXTURE_PORT: int = 8765
 DEFAULT_HEARTBEAT_INTERVAL_S: float = 5.0
 DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_S: int = 2
 
@@ -120,7 +121,7 @@ def _parse_heartbeat_arg(value: str) -> float:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the argument parser for ``python -m faren``."""
+    """Build the argument parser for ``python -m faren`` and the ``faren`` CLI."""
     parser = argparse.ArgumentParser(
         prog="faren",
         description="Run Faren's localhost-only FastAPI server.",
@@ -149,17 +150,78 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_HEARTBEAT_INTERVAL_S,
         help=f"SSE heartbeat interval in seconds (default: {DEFAULT_HEARTBEAT_INTERVAL_S}).",
     )
+
+    subparsers = parser.add_subparsers(dest="command")
+    demo_parser = subparsers.add_parser(
+        "demo",
+        help="Run Faren API alongside the local breakable scholarship fixture server.",
+        description=(
+            "Seed the local M1 scholarship demo source idempotently and run Faren's API "
+            "alongside the standalone breakable scholarship fixture server on loopback."
+        ),
+    )
+    demo_parser.add_argument(
+        "--host",
+        type=_parse_host_arg,
+        default=argparse.SUPPRESS,
+        help=f"Loopback bind host (default: {DEFAULT_HOST}; non-loopback binds are refused).",
+    )
+    demo_parser.add_argument(
+        "--port",
+        type=_parse_port_arg,
+        default=argparse.SUPPRESS,
+        help=f"Faren API TCP port (default: {DEFAULT_PORT}).",
+    )
+    demo_parser.add_argument(
+        "--fixture-port",
+        type=_parse_port_arg,
+        default=DEFAULT_FIXTURE_PORT,
+        help=(
+            f"Standalone scholarship fixture server TCP port "
+            f"(default: {DEFAULT_FIXTURE_PORT}; must differ from --port)."
+        ),
+    )
+    demo_parser.add_argument(
+        "--db-path",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Optional SQLite DB path (defaults to FAREN_DB_PATH or XDG data directory).",
+    )
+    demo_parser.add_argument(
+        "--heartbeat-interval",
+        type=_parse_heartbeat_arg,
+        default=argparse.SUPPRESS,
+        help=f"SSE heartbeat interval in seconds (default: {DEFAULT_HEARTBEAT_INTERVAL_S}).",
+    )
     return parser
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parse and validate CLI arguments for ``python -m faren``."""
-    return build_parser().parse_args(argv)
+    """Parse and validate CLI arguments for ``python -m faren`` and ``faren demo``."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if getattr(args, "command", None) == "demo" and args.port == args.fixture_port:
+        parser.error(
+            f"Demo --port ({args.port}) and --fixture-port ({args.fixture_port}) must be distinct."
+        )
+    return args
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Parse CLI arguments and launch the local uvicorn server."""
+    """Parse CLI arguments and launch the local uvicorn server or M1 demo launcher."""
     args = parse_args(argv)
+    if getattr(args, "command", None) == "demo":
+        from faren.demo import run_demo
+
+        run_demo(
+            host=args.host,
+            port=args.port,
+            fixture_port=args.fixture_port,
+            db_path=args.db_path,
+            heartbeat_interval_s=args.heartbeat_interval,
+        )
+        return
+
     app = create_app(
         db_path=args.db_path,
         heartbeat_interval_s=args.heartbeat_interval,
@@ -176,6 +238,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 __all__ = [
+    "DEFAULT_FIXTURE_PORT",
     "DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_S",
     "DEFAULT_HEARTBEAT_INTERVAL_S",
     "DEFAULT_HOST",

@@ -16,6 +16,9 @@ dependencies = [
     "lxml>=5.3",
 ]
 
+[project.scripts]
+faren = "faren.__main__:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",
