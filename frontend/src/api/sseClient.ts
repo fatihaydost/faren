@@ -3,7 +3,18 @@ import type { components } from "./generated";
 export type SSEEvent = components["schemas"]["SSEEvent"];
 export type SSEEventType = SSEEvent["type"];
 export type HeartbeatPayload = components["schemas"]["HeartbeatPayload"];
+export type RunStartedPayload = components["schemas"]["RunStartedPayload"];
+export type FetchCompletedPayload = components["schemas"]["FetchCompletedPayload"];
+export type ExtractCompletedPayload = components["schemas"]["ExtractCompletedPayload"];
+export type DiffComputedPayload = components["schemas"]["DiffComputedPayload"];
+export type HealthChangedPayload = components["schemas"]["HealthChangedPayload"];
+export type RunFinishedPayload = components["schemas"]["RunFinishedPayload"];
 export type HealthResponse = components["schemas"]["HealthResponse"];
+
+type HealthState = HealthChangedPayload["new_state"];
+type RunStatus = RunFinishedPayload["status"];
+type FetchEventStatus = FetchCompletedPayload["status"];
+type ExtractEventStatus = ExtractCompletedPayload["status"];
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
@@ -45,11 +56,37 @@ const SSE_EVENT_TYPE_MAP: Record<SSEEventType, true> = {
   "extract.completed": true,
   "diff.computed": true,
   "health.changed": true,
-  "repair.started": true,
-  "repair.completed": true,
-  "analyst.completed": true,
-  "action.pending": true,
   "run.finished": true,
+};
+
+const HEALTH_STATE_MAP: Record<HealthState, true> = {
+  healthy: true,
+  suspect: true,
+  confirmed_drift: true,
+  repairing: true,
+  probation: true,
+  needs_attention: true,
+};
+
+const RUN_STATUS_MAP: Record<RunStatus, true> = {
+  ok: true,
+  fetch_error: true,
+  extract_error: true,
+  quarantined: true,
+  needs_attention: true,
+  interrupted: true,
+};
+
+const FETCH_STATUS_MAP: Record<FetchEventStatus, true> = {
+  ok: true,
+  fetch_error: true,
+};
+
+const EXTRACT_STATUS_MAP: Record<ExtractEventStatus, true> = {
+  ok: true,
+  extractor_error: true,
+  validation_error: true,
+  timeout: true,
 };
 
 const SSE_EVENT_TYPES = Object.keys(SSE_EVENT_TYPE_MAP) as readonly SSEEventType[];
@@ -66,11 +103,239 @@ function isNullableNonBlankString(value: unknown): value is string | null {
   return value === null || isNonBlankString(value);
 }
 
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
+function isFiniteNonNegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isHealthState(value: unknown): value is HealthState {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(HEALTH_STATE_MAP, value)
+  );
+}
+
+function isRunStatus(value: unknown): value is RunStatus {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(RUN_STATUS_MAP, value)
+  );
+}
+
+function isFetchEventStatus(value: unknown): value is FetchEventStatus {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(FETCH_STATUS_MAP, value)
+  );
+}
+
+function isExtractEventStatus(value: unknown): value is ExtractEventStatus {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(EXTRACT_STATUS_MAP, value)
+  );
+}
+
 function isSSEEventType(value: unknown): value is SSEEventType {
   return (
     typeof value === "string" &&
     Object.prototype.hasOwnProperty.call(SSE_EVENT_TYPE_MAP, value)
   );
+}
+
+export function parseHeartbeatPayload(payload: unknown): HeartbeatPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const seq = payload["seq"];
+  const serverTime = payload["server_time"];
+
+  if (!isPositiveSafeInt(seq)) {
+    return null;
+  }
+  if (!isNonBlankString(serverTime)) {
+    return null;
+  }
+
+  return {
+    seq,
+    server_time: serverTime,
+  };
+}
+
+function parseRunStartedPayload(payload: unknown): RunStartedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const specVersion = payload["spec_version"];
+  const trigger = payload["trigger"];
+
+  if (!isPositiveSafeInt(specVersion)) {
+    return null;
+  }
+  if (trigger !== undefined && trigger !== "manual") {
+    return null;
+  }
+
+  return {
+    spec_version: specVersion,
+    trigger: "manual",
+  };
+}
+
+function parseFetchCompletedPayload(payload: unknown): FetchCompletedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const rawBundleId = payload["bundle_id"];
+  const documentCount = payload["document_count"];
+  const status = payload["status"];
+  const rawErrorCode = payload["error_code"];
+
+  const bundleId = rawBundleId === undefined ? null : rawBundleId;
+  const errorCode = rawErrorCode === undefined ? null : rawErrorCode;
+
+  if (!isNullableNonBlankString(bundleId) || !isNullableNonBlankString(errorCode)) {
+    return null;
+  }
+  if (!isNonNegativeSafeInt(documentCount) || !isFetchEventStatus(status)) {
+    return null;
+  }
+
+  return {
+    bundle_id: bundleId,
+    document_count: documentCount,
+    status,
+    error_code: errorCode,
+  };
+}
+
+function parseExtractCompletedPayload(payload: unknown): ExtractCompletedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const status = payload["status"];
+  const recordCount = payload["record_count"];
+  const fillRate = payload["fill_rate"];
+
+  if (!isExtractEventStatus(status) || !isNonNegativeSafeInt(recordCount)) {
+    return null;
+  }
+  if (typeof fillRate !== "number" || !Number.isFinite(fillRate) || fillRate < 0 || fillRate > 1) {
+    return null;
+  }
+
+  return {
+    status,
+    record_count: recordCount,
+    fill_rate: fillRate,
+  };
+}
+
+function parseDiffComputedPayload(payload: unknown): DiffComputedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const baseline = payload["baseline"];
+  const newCount = payload["new_count"];
+  const changedCount = payload["changed_count"];
+  const goneCount = payload["gone_count"];
+  const bulkSummary = payload["bulk_summary"];
+  const quarantined = payload["quarantined"];
+
+  if (
+    typeof baseline !== "boolean" ||
+    typeof bulkSummary !== "boolean" ||
+    typeof quarantined !== "boolean"
+  ) {
+    return null;
+  }
+  if (
+    !isNonNegativeSafeInt(newCount) ||
+    !isNonNegativeSafeInt(changedCount) ||
+    !isNonNegativeSafeInt(goneCount)
+  ) {
+    return null;
+  }
+
+  return {
+    baseline,
+    new_count: newCount,
+    changed_count: changedCount,
+    gone_count: goneCount,
+    bulk_summary: bulkSummary,
+    quarantined,
+  };
+}
+
+function parseHealthChangedPayload(payload: unknown): HealthChangedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const previousState = payload["previous_state"];
+  const newState = payload["new_state"];
+  const reason = payload["reason"];
+  const consecutiveSuspectRuns = payload["consecutive_suspect_runs"];
+
+  if (!isHealthState(previousState) || !isHealthState(newState)) {
+    return null;
+  }
+  if (!isNonBlankString(reason) || !isNonNegativeSafeInt(consecutiveSuspectRuns)) {
+    return null;
+  }
+
+  return {
+    previous_state: previousState,
+    new_state: newState,
+    reason,
+    consecutive_suspect_runs: consecutiveSuspectRuns,
+  };
+}
+
+function parseRunFinishedPayload(payload: unknown): RunFinishedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const status = payload["status"];
+  const recordsExtracted = payload["records_extracted"];
+  const changesDetected = payload["changes_detected"];
+  const healthState = payload["health_state"];
+  const isStale = payload["is_stale"];
+  const durationMs = payload["duration_ms"];
+
+  if (
+    !isRunStatus(status) ||
+    !isNonNegativeSafeInt(recordsExtracted) ||
+    !isNonNegativeSafeInt(changesDetected) ||
+    !isHealthState(healthState) ||
+    typeof isStale !== "boolean" ||
+    !isFiniteNonNegativeNumber(durationMs)
+  ) {
+    return null;
+  }
+
+  return {
+    status,
+    records_extracted: recordsExtracted,
+    changes_detected: changesDetected,
+    health_state: healthState,
+    is_stale: isStale,
+    duration_ms: durationMs,
+  };
 }
 
 export function parseSSEEvent(raw: string): SSEEvent | null {
@@ -100,48 +365,136 @@ export function parseSSEEvent(raw: string): SSEEvent | null {
   if (!isNonBlankString(eventId) || !isNonBlankString(ts)) {
     return null;
   }
-  if (
-    !isNullableNonBlankString(radarId) ||
-    !isNullableNonBlankString(sourceId) ||
-    !isNullableNonBlankString(runId)
-  ) {
-    return null;
-  }
   if (!isSSEEventType(type) || !isPlainObject(payload)) {
     return null;
   }
 
-  return {
-    v: 1,
-    event_id: eventId,
-    ts,
-    radar_id: radarId,
-    source_id: sourceId,
-    run_id: runId,
-    type,
-    payload,
-  };
-}
+  if (type === "system.heartbeat") {
+    if (radarId !== null || sourceId !== null || runId !== null) {
+      return null;
+    }
+    const parsedPayload = parseHeartbeatPayload(payload);
+    if (parsedPayload === null) {
+      return null;
+    }
+    return {
+      v: 1,
+      event_id: eventId,
+      ts,
+      radar_id: null,
+      source_id: null,
+      run_id: null,
+      type,
+      payload: parsedPayload,
+    };
+  }
 
-export function parseHeartbeatPayload(payload: unknown): HeartbeatPayload | null {
-  if (!isPlainObject(payload)) {
+  if (
+    !isNullableNonBlankString(radarId) ||
+    !isNonBlankString(sourceId) ||
+    !isNonBlankString(runId)
+  ) {
     return null;
   }
 
-  const seq = payload["seq"];
-  const serverTime = payload["server_time"];
-
-  if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) {
-    return null;
+  switch (type) {
+    case "run.started": {
+      const parsedPayload = parseRunStartedPayload(payload);
+      if (parsedPayload === null) {
+        return null;
+      }
+      return {
+        v: 1,
+        event_id: eventId,
+        ts,
+        radar_id: radarId,
+        source_id: sourceId,
+        run_id: runId,
+        type,
+        payload: parsedPayload,
+      };
+    }
+    case "fetch.completed": {
+      const parsedPayload = parseFetchCompletedPayload(payload);
+      if (parsedPayload === null) {
+        return null;
+      }
+      return {
+        v: 1,
+        event_id: eventId,
+        ts,
+        radar_id: radarId,
+        source_id: sourceId,
+        run_id: runId,
+        type,
+        payload: parsedPayload,
+      };
+    }
+    case "extract.completed": {
+      const parsedPayload = parseExtractCompletedPayload(payload);
+      if (parsedPayload === null) {
+        return null;
+      }
+      return {
+        v: 1,
+        event_id: eventId,
+        ts,
+        radar_id: radarId,
+        source_id: sourceId,
+        run_id: runId,
+        type,
+        payload: parsedPayload,
+      };
+    }
+    case "diff.computed": {
+      const parsedPayload = parseDiffComputedPayload(payload);
+      if (parsedPayload === null) {
+        return null;
+      }
+      return {
+        v: 1,
+        event_id: eventId,
+        ts,
+        radar_id: radarId,
+        source_id: sourceId,
+        run_id: runId,
+        type,
+        payload: parsedPayload,
+      };
+    }
+    case "health.changed": {
+      const parsedPayload = parseHealthChangedPayload(payload);
+      if (parsedPayload === null) {
+        return null;
+      }
+      return {
+        v: 1,
+        event_id: eventId,
+        ts,
+        radar_id: radarId,
+        source_id: sourceId,
+        run_id: runId,
+        type,
+        payload: parsedPayload,
+      };
+    }
+    case "run.finished": {
+      const parsedPayload = parseRunFinishedPayload(payload);
+      if (parsedPayload === null) {
+        return null;
+      }
+      return {
+        v: 1,
+        event_id: eventId,
+        ts,
+        radar_id: radarId,
+        source_id: sourceId,
+        run_id: runId,
+        type,
+        payload: parsedPayload,
+      };
+    }
   }
-  if (!isNonBlankString(serverTime)) {
-    return null;
-  }
-
-  return {
-    seq,
-    server_time: serverTime,
-  };
 }
 
 export function parseHealthResponse(raw: unknown): HealthResponse | null {
@@ -153,6 +506,7 @@ export function parseHealthResponse(raw: unknown): HealthResponse | null {
   const version = raw["version"];
   const dbJournalMode = raw["db_journal_mode"];
   const schemaVersion = raw["schema_version"];
+  const rawDevLoopbackAllow = raw["dev_loopback_allow"];
 
   if (status !== "ok") {
     return null;
@@ -164,11 +518,23 @@ export function parseHealthResponse(raw: unknown): HealthResponse | null {
     return null;
   }
 
+  let devLoopbackAllow: string[] = [];
+  if (rawDevLoopbackAllow !== undefined) {
+    if (
+      !Array.isArray(rawDevLoopbackAllow) ||
+      !rawDevLoopbackAllow.every((entry): entry is string => typeof entry === "string")
+    ) {
+      return null;
+    }
+    devLoopbackAllow = [...rawDevLoopbackAllow];
+  }
+
   return {
     status,
     version,
     db_journal_mode: dbJournalMode,
     schema_version: schemaVersion,
+    dev_loopback_allow: devLoopbackAllow,
   };
 }
 
@@ -297,15 +663,10 @@ export function createSSEConnection(
       }
 
       if (parsed.type === "system.heartbeat") {
-        const heartbeat = parseHeartbeatPayload(parsed.payload);
-        if (heartbeat === null) {
-          handlers.onParseError?.(data);
-          return;
-        }
         resetHeartbeatTimer(source);
         setStatus("connected");
         handlers.onEvent?.(parsed);
-        handlers.onHeartbeat?.(heartbeat, parsed);
+        handlers.onHeartbeat?.(parsed.payload, parsed);
         return;
       }
 

@@ -6,52 +6,76 @@ import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import TypeAdapter
 from pydantic.json_schema import models_json_schema
 
 from faren import __version__
-from faren.api.events_models import HeartbeatPayload, SSEEvent
+from faren.api.dto import (
+    ChangeEventDTO,
+    ChangeEventsListResponse,
+    HealthResponse,
+    RecordDTO,
+    RecordsListResponse,
+    RunTriggerRequest,
+    RunTriggerResponse,
+    SourceDetailDTO,
+    SourceSummaryDTO,
+)
 from faren.api.security import (
     DEFAULT_ALLOWED_ORIGIN_PORTS,
     LocalhostGuardMiddleware,
     validate_port_allowlist,
 )
 from faren.api.sse import EventBus, create_sse_router
+from faren.events import SSEEvent
 from faren.storage.db import Database, resolve_default_db_path
 
+_SSE_UNION_ADAPTER: TypeAdapter[SSEEvent] = TypeAdapter(SSEEvent)
 
-class HealthResponse(BaseModel):
-    """Read-only health check payload reporting SQLite WAL mode and schema version."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    status: Literal["ok"]
-    version: str
-    db_journal_mode: str
-    schema_version: str | None
+_M1_DTO_MODELS: tuple[type[Any], ...] = (
+    HealthResponse,
+    SourceSummaryDTO,
+    SourceDetailDTO,
+    RecordDTO,
+    RecordsListResponse,
+    ChangeEventDTO,
+    ChangeEventsListResponse,
+    RunTriggerRequest,
+    RunTriggerResponse,
+)
 
 
 class _FarenFastAPI(FastAPI):
-    """FastAPI subclass that registers SSE contract models in OpenAPI components.schemas."""
+    """FastAPI subclass that registers discriminated SSE union and M1 DTO schemas in OpenAPI."""
 
     def openapi(self) -> dict[str, Any]:
+        if self.openapi_schema is not None:
+            return self.openapi_schema
         schema = super().openapi()
         components = schema.setdefault("components", {})
         schemas = components.setdefault("schemas", {})
-        if "SSEEvent" not in schemas or "HeartbeatPayload" not in schemas:
-            _, defs_container = models_json_schema(
-                [
-                    (SSEEvent, "serialization"),
-                    (HeartbeatPayload, "serialization"),
-                ],
-                ref_template="#/components/schemas/{model}",
-            )
-            extra_schemas: dict[str, Any] = defs_container.get("$defs", {})
-            for name, model_schema in extra_schemas.items():
-                schemas.setdefault(name, model_schema)
+
+        sse_union_schema = _SSE_UNION_ADAPTER.json_schema(
+            mode="serialization",
+            ref_template="#/components/schemas/{model}",
+        )
+        sse_defs: dict[str, Any] = sse_union_schema.pop("$defs", {})
+        for name, model_schema in sse_defs.items():
+            schemas.setdefault(name, model_schema)
+        sse_union_schema.setdefault("title", "SSEEvent")
+        schemas["SSEEvent"] = sse_union_schema
+
+        _, dto_defs_container = models_json_schema(
+            [(model, "serialization") for model in _M1_DTO_MODELS],
+            ref_template="#/components/schemas/{model}",
+        )
+        dto_defs: dict[str, Any] = dto_defs_container.get("$defs", {})
+        for name, model_schema in dto_defs.items():
+            schemas.setdefault(name, model_schema)
+
         return schema
 
 
@@ -122,6 +146,7 @@ def create_app(
             version=__version__,
             db_journal_mode=journal_mode,
             schema_version=schema_version,
+            dev_loopback_allow=[],
         )
 
     app.include_router(create_sse_router())

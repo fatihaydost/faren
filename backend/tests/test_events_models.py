@@ -1,38 +1,87 @@
-"""Tests for Core Contracts Group 4: Versioned SSEEvent Envelope & Monotonic Sortable ULID."""
+"""Tests for domain faren.events discriminated SSE union, ULID helpers, and M1 API DTOs."""
 
 from __future__ import annotations
 
+import ast
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, get_args
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
+import faren.events as events_module
 from faren.api import (
     CROCKFORD_BASE32_ALPHABET,
     MAX_ULID_TIMESTAMP_MS,
-    HeartbeatPayload,
     MonotonicULIDGenerator,
-    SSEEvent,
-    SSEEventType,
     is_valid_ulid,
-    make_heartbeat_event,
     new_ulid,
 )
+from faren.api import (
+    HeartbeatPayload as ApiHeartbeatPayload,
+)
+from faren.api import (
+    SSEEvent as ApiSSEEvent,
+)
+from faren.api import (
+    SSEEventType as ApiSSEEventType,
+)
 from faren.api import events_models as events_models_module
+from faren.api import (
+    make_heartbeat_event as api_make_heartbeat_event,
+)
+from faren.api.app import HealthResponse as AppHealthResponse
+from faren.api.dto import (
+    ChangeEventDTO,
+    ChangeEventsListResponse,
+    HealthResponse,
+    RecordDTO,
+    RecordsListResponse,
+    RunRowStatus,
+    RunTriggerRequest,
+    RunTriggerResponse,
+    SourceDetailDTO,
+    SourceSummaryDTO,
+)
+from faren.events import (
+    DiffComputedEvent,
+    DiffComputedPayload,
+    EventPublisher,
+    ExtractCompletedEvent,
+    ExtractCompletedPayload,
+    FetchCompletedEvent,
+    FetchCompletedPayload,
+    HealthChangedEvent,
+    HealthChangedPayload,
+    HeartbeatPayload,
+    RunFinishedEvent,
+    RunFinishedPayload,
+    RunStartedEvent,
+    RunStartedPayload,
+    SSEEvent,
+    SSEEventType,
+    SystemHeartbeatEvent,
+    make_diff_computed_event,
+    make_extract_completed_event,
+    make_fetch_completed_event,
+    make_health_changed_event,
+    make_heartbeat_event,
+    make_run_finished_event,
+    make_run_started_event,
+    parse_sse_event,
+)
+from faren.radar.models import RunStatus
+from faren.records.models import FieldDef, RecordSchema
 
-EXPECTED_SSE_EVENT_TYPES: tuple[str, ...] = (
+EXPECTED_M1_SSE_EVENT_TYPES: tuple[str, ...] = (
     "system.heartbeat",
     "run.started",
     "fetch.completed",
     "extract.completed",
     "diff.computed",
     "health.changed",
-    "repair.started",
-    "repair.completed",
-    "analyst.completed",
-    "action.pending",
     "run.finished",
 )
 
@@ -146,21 +195,354 @@ def test_ulid_monotonic_within_same_millisecond() -> None:
     assert all(is_valid_ulid(uid) for uid in concurrent_ids)
 
 
+def test_sse_event_discriminated_union_validates_per_type_payload_and_utc_ts() -> None:
+    # Domain layering: faren.events must NEVER import from faren.api.
+    events_path = Path(events_module.__file__ or "")
+    tree = ast.parse(events_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("faren.api")
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            assert not node.module.startswith("faren.api")
+
+    # Re-exports in faren.api and faren.api.events_models point to identical domain objects.
+    assert SSEEvent is events_models_module.SSEEvent
+    assert ApiSSEEvent is SSEEvent
+    assert SSEEventType is events_models_module.SSEEventType
+    assert ApiSSEEventType is SSEEventType
+    assert HeartbeatPayload is events_models_module.HeartbeatPayload
+    assert ApiHeartbeatPayload is HeartbeatPayload
+    assert make_heartbeat_event is events_models_module.make_heartbeat_event
+    assert api_make_heartbeat_event is make_heartbeat_event
+    assert EventPublisher is events_models_module.EventPublisher
+    assert parse_sse_event is events_models_module.parse_sse_event
+    assert get_args(SSEEventType) == EXPECTED_M1_SSE_EVENT_TYPES
+
+    ts = datetime(2026, 12, 9, 17, 0, 0, 123_000, tzinfo=UTC)
+    plus_three = datetime(2026, 12, 9, 20, 0, 0, 123_000, tzinfo=timezone(timedelta(hours=3)))
+
+    built_events: list[tuple[SSEEvent, type[BaseModel]]] = [
+        (make_heartbeat_event(1, now=plus_three), SystemHeartbeatEvent),
+        (
+            make_run_started_event("src_1", "run_1", spec_version=2, radar_id="rad_1", now=ts),
+            RunStartedEvent,
+        ),
+        (
+            make_fetch_completed_event(
+                "src_1",
+                "run_1",
+                bundle_id="bnd_1",
+                document_count=3,
+                status="ok",
+                now=ts,
+            ),
+            FetchCompletedEvent,
+        ),
+        (
+            make_extract_completed_event(
+                "src_1",
+                "run_1",
+                status="ok",
+                record_count=12,
+                fill_rate=0.95,
+                now=ts,
+            ),
+            ExtractCompletedEvent,
+        ),
+        (
+            make_diff_computed_event(
+                "src_1",
+                "run_1",
+                baseline=False,
+                new_count=2,
+                changed_count=1,
+                gone_count=0,
+                bulk_summary=False,
+                quarantined=False,
+                now=ts,
+            ),
+            DiffComputedEvent,
+        ),
+        (
+            make_health_changed_event(
+                "src_1",
+                "run_1",
+                previous_state="healthy",
+                new_state="suspect",
+                reason="record count dropped below minimum",
+                consecutive_suspect_runs=1,
+                now=ts,
+            ),
+            HealthChangedEvent,
+        ),
+        (
+            make_run_finished_event(
+                "src_1",
+                "run_1",
+                status="ok",
+                records_extracted=12,
+                changes_detected=3,
+                health_state="healthy",
+                is_stale=False,
+                duration_ms=142.5,
+                now=ts,
+            ),
+            RunFinishedEvent,
+        ),
+    ]
+
+    for event, expected_cls in built_events:
+        assert isinstance(event, expected_cls)
+        assert event.v == 1
+        assert is_valid_ulid(event.event_id)
+        assert event.ts == ts
+        assert event.ts.tzinfo is UTC
+
+        # Frozen immutability on envelope and payload.
+        with pytest.raises(ValidationError):
+            event.v = 1  # type: ignore[misc]
+        with pytest.raises(ValidationError):
+            event.payload = event.payload  # type: ignore[misc]
+        first_payload_field = next(iter(type(event.payload).model_fields))
+        with pytest.raises(ValidationError):
+            setattr(event.payload, first_payload_field, getattr(event.payload, first_payload_field))
+
+        # JSON & dict round-trip via parse_sse_event yields exact concrete subclass.
+        dumped_json = event.model_dump_json()
+        from_json = parse_sse_event(dumped_json)
+        assert isinstance(from_json, expected_cls)
+        assert from_json == event
+
+        from_dict = parse_sse_event(event.model_dump(mode="python"))
+        assert isinstance(from_dict, expected_cls)
+        assert from_dict == event
+
+    # Mismatched payload for a given type raises ValidationError.
+    with pytest.raises(ValidationError):
+        parse_sse_event(
+            {
+                "v": 1,
+                "event_id": new_ulid(20_000),
+                "ts": ts.isoformat(),
+                "source_id": "src_1",
+                "run_id": "run_1",
+                "type": "diff.computed",
+                "payload": {"seq": 1, "server_time": ts.isoformat()},
+            }
+        )
+    with pytest.raises(ValidationError):
+        parse_sse_event(
+            {
+                "v": 1,
+                "event_id": new_ulid(20_001),
+                "ts": ts.isoformat(),
+                "source_id": "src_1",
+                "run_id": "run_1",
+                "type": "run.started",
+                "payload": {"trigger": "manual"},
+            }
+        )
+
+    # Naive ts or naive HeartbeatPayload.server_time raises ValidationError
+    # (and naive now raises ValueError).
+    naive_dt = datetime(2026, 12, 9, 17, 0, 0)
+    with pytest.raises(ValidationError):
+        HeartbeatPayload(seq=1, server_time=naive_dt)
+    with pytest.raises(ValidationError):
+        SystemHeartbeatEvent(
+            event_id=new_ulid(20_002),
+            ts=naive_dt,
+            payload=HeartbeatPayload(seq=1, server_time=ts),
+        )
+    with pytest.raises(ValidationError):
+        parse_sse_event(
+            {
+                "v": 1,
+                "event_id": new_ulid(20_003),
+                "ts": "2026-12-09T17:00:00",
+                "radar_id": None,
+                "source_id": None,
+                "run_id": None,
+                "type": "system.heartbeat",
+                "payload": {"seq": 1, "server_time": "2026-12-09T17:00:00Z"},
+            }
+        )
+    with pytest.raises(ValueError, match="timezone-aware"):
+        make_heartbeat_event(1, now=naive_dt)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        make_run_started_event("src_1", "run_1", spec_version=1, now=naive_dt)
+
+    # All 6 non-heartbeat M1 events REQUIRE non-blank source_id AND non-blank run_id.
+    domain_samples: list[dict[str, Any]] = [
+        {"type": "run.started", "payload": {"spec_version": 1, "trigger": "manual"}},
+        {
+            "type": "fetch.completed",
+            "payload": {
+                "bundle_id": None,
+                "document_count": 0,
+                "status": "fetch_error",
+                "error_code": "timeout",
+            },
+        },
+        {
+            "type": "extract.completed",
+            "payload": {"status": "ok", "record_count": 0, "fill_rate": 1.0},
+        },
+        {
+            "type": "diff.computed",
+            "payload": {
+                "baseline": True,
+                "new_count": 1,
+                "changed_count": 0,
+                "gone_count": 0,
+                "bulk_summary": False,
+                "quarantined": False,
+            },
+        },
+        {
+            "type": "health.changed",
+            "payload": {
+                "previous_state": "healthy",
+                "new_state": "needs_attention",
+                "reason": "key drift",
+                "consecutive_suspect_runs": 3,
+            },
+        },
+        {
+            "type": "run.finished",
+            "payload": {
+                "status": "interrupted",
+                "records_extracted": 0,
+                "changes_detected": 0,
+                "health_state": "healthy",
+                "is_stale": True,
+                "duration_ms": 0.0,
+            },
+        },
+    ]
+    for idx, sample in enumerate(domain_samples):
+        for bad_source_id, bad_run_id in (
+            (None, "run_1"),
+            ("src_1", None),
+            ("", "run_1"),
+            ("   ", "run_1"),
+            ("src_1", ""),
+            ("src_1", "   "),
+        ):
+            with pytest.raises(ValidationError):
+                parse_sse_event(
+                    {
+                        "v": 1,
+                        "event_id": new_ulid(25_000 + idx),
+                        "ts": ts.isoformat(),
+                        "radar_id": "rad_1",
+                        "source_id": bad_source_id,
+                        "run_id": bad_run_id,
+                        **sample,
+                    }
+                )
+        # Blank radar_id is rejected too, while None radar_id is accepted.
+        with pytest.raises(ValidationError):
+            parse_sse_event(
+                {
+                    "v": 1,
+                    "event_id": new_ulid(26_000 + idx),
+                    "ts": ts.isoformat(),
+                    "radar_id": "   ",
+                    "source_id": "src_1",
+                    "run_id": "run_1",
+                    **sample,
+                }
+            )
+
+    # Booleans and non-finite floats are rejected on all numeric payload fields.
+    with pytest.raises(ValidationError):
+        RunStartedPayload(spec_version=True)
+    with pytest.raises(ValidationError):
+        RunStartedPayload(spec_version=0)
+    with pytest.raises(ValidationError):
+        FetchCompletedPayload(document_count=True, status="ok")
+    with pytest.raises(ValidationError):
+        FetchCompletedPayload(document_count=-1, status="ok")
+    with pytest.raises(ValidationError):
+        FetchCompletedPayload(bundle_id="   ", document_count=1, status="ok")
+    with pytest.raises(ValidationError):
+        FetchCompletedPayload(error_code="   ", document_count=0, status="fetch_error")
+    with pytest.raises(ValidationError):
+        ExtractCompletedPayload(status="ok", record_count=True, fill_rate=0.5)
+    with pytest.raises(ValidationError):
+        ExtractCompletedPayload(status="ok", record_count=1, fill_rate=True)
+    with pytest.raises(ValidationError):
+        ExtractCompletedPayload(status="ok", record_count=1, fill_rate=1.01)
+    with pytest.raises(ValidationError):
+        ExtractCompletedPayload(status="ok", record_count=1, fill_rate=float("nan"))
+    with pytest.raises(ValidationError):
+        DiffComputedPayload(
+            baseline=False,
+            new_count=True,
+            changed_count=0,
+            gone_count=0,
+            bulk_summary=False,
+            quarantined=False,
+        )
+    with pytest.raises(ValidationError):
+        HealthChangedPayload(
+            previous_state="healthy",
+            new_state="suspect",
+            reason="   ",
+            consecutive_suspect_runs=1,
+        )
+    with pytest.raises(ValidationError):
+        HealthChangedPayload(
+            previous_state="healthy",
+            new_state="suspect",
+            reason="drop",
+            consecutive_suspect_runs=True,
+        )
+    with pytest.raises(ValidationError):
+        RunFinishedPayload(
+            status="ok",
+            records_extracted=True,
+            changes_detected=0,
+            health_state="healthy",
+            is_stale=False,
+            duration_ms=1.0,
+        )
+    with pytest.raises(ValidationError):
+        RunFinishedPayload(
+            status="ok",
+            records_extracted=0,
+            changes_detected=0,
+            health_state="healthy",
+            is_stale=False,
+            duration_ms=float("inf"),
+        )
+    with pytest.raises(ValidationError):
+        RunFinishedPayload(
+            status="ok",
+            records_extracted=0,
+            changes_detected=0,
+            health_state="healthy",
+            is_stale=False,
+            duration_ms=True,
+        )
+
+
 def test_make_heartbeat_event_matches_spec_v1_2_envelope() -> None:
     # Default wall-clock heartbeat event.
     live_evt = make_heartbeat_event(1)
+    assert isinstance(live_evt, SystemHeartbeatEvent)
     assert live_evt.v == 1
     assert is_valid_ulid(live_evt.event_id)
-    assert live_evt.ts.tzinfo is not None
+    assert live_evt.ts.tzinfo is UTC
     assert live_evt.radar_id is None
     assert live_evt.source_id is None
     assert live_evt.run_id is None
     assert live_evt.type == "system.heartbeat"
-
-    parsed_live_payload = HeartbeatPayload.model_validate(live_evt.payload)
-    assert parsed_live_payload.seq == 1
-    assert parsed_live_payload.server_time == live_evt.ts
-    assert SSEEvent.model_validate_json(live_evt.model_dump_json()) == live_evt
+    assert live_evt.payload.seq == 1
+    assert live_evt.payload.server_time == live_evt.ts
+    assert parse_sse_event(live_evt.model_dump_json()) == live_evt
 
     # Fixed UTC timestamp and same-millisecond monotonic heartbeat IDs.
     fixed_ts = datetime(2026, 12, 9, 17, 0, 0, 123_000, tzinfo=UTC)
@@ -170,23 +552,15 @@ def test_make_heartbeat_event_matches_spec_v1_2_envelope() -> None:
     assert hb2.ts == fixed_ts
     assert hb1.event_id < hb2.event_id
     assert hb1.event_id[:10] == hb2.event_id[:10]
-    assert HeartbeatPayload.model_validate(hb1.payload) == HeartbeatPayload(
-        seq=1, server_time=fixed_ts
-    )
-    assert HeartbeatPayload.model_validate(hb2.payload) == HeartbeatPayload(
-        seq=2, server_time=fixed_ts
-    )
-    assert SSEEvent.model_validate_json(hb1.model_dump_json()) == hb1
+    assert hb1.payload == HeartbeatPayload(seq=1, server_time=fixed_ts)
+    assert hb2.payload == HeartbeatPayload(seq=2, server_time=fixed_ts)
+    assert parse_sse_event(hb1.model_dump_json()) == hb1
 
-    # Non-UTC offset and naive datetime normalize to UTC cleanly.
+    # Non-UTC offset normalizes to UTC cleanly.
     plus_three = datetime(2026, 12, 9, 20, 0, 0, tzinfo=timezone(timedelta(hours=3)))
     hb_tz = make_heartbeat_event(3, now=plus_three)
     assert hb_tz.ts == datetime(2026, 12, 9, 17, 0, 0, tzinfo=UTC)
-    assert hb_tz.ts.tzinfo == UTC
-
-    naive_dt = datetime(2026, 12, 9, 17, 0, 0)
-    hb_naive = make_heartbeat_event(4, now=naive_dt)
-    assert hb_naive.ts == datetime(2026, 12, 9, 17, 0, 0, tzinfo=UTC)
+    assert hb_tz.ts.tzinfo is UTC
 
     # HeartbeatPayload rejects seq < 1, booleans, and extra fields.
     for bad_seq in (0, -1, True, False):
@@ -204,104 +578,78 @@ def test_make_heartbeat_event_matches_spec_v1_2_envelope() -> None:
             {"seq": 1, "server_time": fixed_ts.isoformat(), "extra": "nope"}
         )
 
-    # Manually built heartbeat with Python datetime payload normalizes to JSON-safe ISO-8601.
-    manual_hb = SSEEvent(
-        event_id=new_ulid(10_000),
-        ts=fixed_ts,
-        type="system.heartbeat",
-        payload={"seq": 5, "server_time": fixed_ts},
-    )
-    assert isinstance(manual_hb.payload["server_time"], str)
-    assert SSEEvent.model_validate_json(manual_hb.model_dump_json()) == manual_hb
-
     # system.heartbeat forbids non-None radar_id, source_id, or run_id.
     valid_payload: dict[str, Any] = {"seq": 1, "server_time": fixed_ts.isoformat()}
     for ctx_field in ("radar_id", "source_id", "run_id"):
-        with pytest.raises(ValidationError, match="system.heartbeat"):
-            SSEEvent.model_validate(
+        with pytest.raises(ValidationError):
+            parse_sse_event(
                 {
                     "v": 1,
                     "event_id": new_ulid(10_000),
-                    "ts": fixed_ts,
+                    "ts": fixed_ts.isoformat(),
                     ctx_field: "ctx_1",
                     "type": "system.heartbeat",
                     "payload": valid_payload,
                 }
             )
 
-    # system.heartbeat rejects invalid HeartbeatPayload bodies.
-    bad_heartbeat_payloads: list[dict[str, Any]] = [
-        {},
-        {"seq": 1},
-        {"server_time": fixed_ts.isoformat()},
-        {"seq": 0, "server_time": fixed_ts.isoformat()},
-        {"seq": True, "server_time": fixed_ts.isoformat()},
-        {"seq": 1, "server_time": "not-a-timestamp"},
-        {"seq": 1, "server_time": fixed_ts.isoformat(), "unexpected": 123},
-    ]
-    for bad_payload in bad_heartbeat_payloads:
-        with pytest.raises(ValidationError):
-            SSEEvent(
-                event_id=new_ulid(10_001),
-                ts=fixed_ts,
-                type="system.heartbeat",
-                payload=bad_payload,
-            )
 
-
-def test_sse_event_rejects_unknown_type_and_wrong_version() -> None:
-    assert get_args(SSEEventType) == EXPECTED_SSE_EVENT_TYPES
-
+def test_sse_event_rejects_unknown_type_wrong_version_and_invalid_ulid() -> None:
     ts = datetime(2026, 12, 9, 17, 30, 0, tzinfo=UTC)
     valid_id = new_ulid(20_000)
 
     # Wrong version (including bool True, which equals 1 in Python!).
     for bad_v in (0, 2, "1", True, False):
         with pytest.raises(ValidationError):
-            SSEEvent.model_validate(
+            parse_sse_event(
                 {
                     "v": bad_v,
                     "event_id": valid_id,
-                    "ts": ts,
-                    "radar_id": "rad_1",
+                    "ts": ts.isoformat(),
+                    "source_id": "src_1",
+                    "run_id": "run_1",
                     "type": "run.started",
-                    "payload": {},
+                    "payload": {"spec_version": 1, "trigger": "manual"},
                 }
             )
     with pytest.raises(ValidationError):
-        SSEEvent.model_validate_json(
+        parse_sse_event(
             f'{{"v": true, "event_id": "{valid_id}", "ts": "2026-12-09T17:30:00Z", '
-            f'"radar_id": "rad_1", "type": "run.started", "payload": {{}}}}'
+            f'"source_id": "src_1", "run_id": "run_1", "type": "run.started", '
+            f'"payload": {{"spec_version": 1, "trigger": "manual"}}}}'
         )
 
-    # Unknown event type.
-    with pytest.raises(ValidationError):
-        SSEEvent.model_validate(
-            {
-                "v": 1,
-                "event_id": valid_id,
-                "ts": ts,
-                "radar_id": "rad_1",
-                "type": "unknown.event",
-                "payload": {},
-            }
-        )
+    # Unknown or deferred (non-M1) event types are rejected.
+    for unknown_type in ("unknown.event", "repair.started", "analyst.completed"):
+        with pytest.raises(ValidationError):
+            parse_sse_event(
+                {
+                    "v": 1,
+                    "event_id": valid_id,
+                    "ts": ts.isoformat(),
+                    "source_id": "src_1",
+                    "run_id": "run_1",
+                    "type": unknown_type,
+                    "payload": {},
+                }
+            )
 
     # Extra top-level fields forbidden.
     with pytest.raises(ValidationError):
-        SSEEvent.model_validate(
+        parse_sse_event(
             {
                 "v": 1,
                 "event_id": valid_id,
-                "ts": ts,
-                "radar_id": "rad_1",
+                "ts": ts.isoformat(),
+                "source_id": "src_1",
+                "run_id": "run_1",
                 "type": "run.started",
-                "payload": {},
+                "payload": {"spec_version": 1, "trigger": "manual"},
                 "extra_field": "forbidden",
             }
         )
 
-    # Invalid event_id rejected: empty, non-ULID, lowercase, excluded chars, overflow, newline.
+    # Invalid event_id rejected.
     for bad_event_id in (
         "",
         "   ",
@@ -312,116 +660,161 @@ def test_sse_event_rejects_unknown_type_and_wrong_version() -> None:
         f"{valid_id}\n",
     ):
         with pytest.raises(ValidationError):
-            SSEEvent(
+            RunStartedEvent(
                 event_id=bad_event_id,
                 ts=ts,
-                radar_id="rad_1",
-                type="run.started",
-                payload={},
+                source_id="src_1",
+                run_id="run_1",
+                payload=RunStartedPayload(spec_version=1),
             )
 
-    # Whitespace-only context IDs are rejected.
-    for blank_field in ("radar_id", "source_id", "run_id"):
-        data: dict[str, Any] = {
-            "event_id": valid_id,
-            "ts": ts,
-            "radar_id": "rad_1",
-            "source_id": "src_1",
-            "run_id": "run_1",
-            "type": "run.started",
-            "payload": {},
-        }
-        data[blank_field] = "   "
-        with pytest.raises(ValidationError):
-            SSEEvent.model_validate(data)
+    # Discriminated union schema emits oneOf + discriminator on "type".
+    union_schema = TypeAdapter(SSEEvent).json_schema(mode="serialization")
+    assert union_schema["discriminator"]["propertyName"] == "type"
+    assert set(union_schema["discriminator"]["mapping"].keys()) == set(EXPECTED_M1_SSE_EVENT_TYPES)
+    assert len(union_schema["oneOf"]) == 7
 
 
-def test_sse_event_non_heartbeat_requires_radar_or_source_context_and_round_trips() -> None:
-    # Public package re-exports match faren.api.events_models identically.
-    assert SSEEvent is events_models_module.SSEEvent
-    assert HeartbeatPayload is events_models_module.HeartbeatPayload
-    assert MonotonicULIDGenerator is events_models_module.MonotonicULIDGenerator
-    assert new_ulid is events_models_module.new_ulid
-    assert make_heartbeat_event is events_models_module.make_heartbeat_event
+def test_m1_api_dtos_freeze_and_validate_contracts() -> None:
+    assert AppHealthResponse is HealthResponse
+    assert set(get_args(RunRowStatus)) == {"running", *get_args(RunStatus)}
 
-    ts = datetime(2026, 12, 9, 17, 45, 0, tzinfo=UTC)
+    ts = datetime(2026, 12, 9, 18, 0, 0, tzinfo=UTC)
+    naive = datetime(2026, 12, 9, 18, 0, 0)
 
-    # Every non-heartbeat event type round-trips cleanly through JSON.
-    non_heartbeat_types = [t for t in get_args(SSEEventType) if t != "system.heartbeat"]
-    assert len(non_heartbeat_types) == 10
-    for idx, evt_type in enumerate(non_heartbeat_types):
-        event = SSEEvent(
-            event_id=new_ulid(30_000 + idx),
-            ts=ts,
-            radar_id="rad_scholarships",
-            source_id="src_kbu_grants",
-            run_id="run_01JEXAMPLE00000000000001",
-            type=evt_type,
-            payload={"step": idx, "ok": True, "nested": {"count": 3}},
+    health = HealthResponse(
+        version="0.1.0",
+        db_journal_mode="wal",
+        schema_version="0002_core_tables.sql",
+    )
+    assert health.status == "ok"
+    assert health.dev_loopback_allow == []
+    with pytest.raises(ValidationError):
+        health.version = "0.2.0"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        HealthResponse.model_validate(
+            {
+                "status": "ok",
+                "version": "0.1.0",
+                "db_journal_mode": "wal",
+                "schema_version": None,
+                "extra": "nope",
+            }
         )
-        assert event.v == 1
-        dumped = event.model_dump_json()
-        restored = SSEEvent.model_validate_json(dumped)
-        assert restored == event
 
-    # Only radar_id (no source_id / run_id) is valid.
-    radar_only = SSEEvent(
-        event_id=new_ulid(40_000),
-        ts=ts,
-        radar_id="rad_scholarships",
-        type="analyst.completed",
-        payload={"summary": "2 new grants"},
+    schema = RecordSchema(
+        fields=[FieldDef(name="id", type="str"), FieldDef(name="title", type="str")]
     )
-    assert radar_only.source_id is None
-    assert radar_only.run_id is None
-    assert SSEEvent.model_validate_json(radar_only.model_dump_json()) == radar_only
-
-    # Only source_id (no radar_id / run_id) is valid.
-    source_only = SSEEvent(
-        event_id=new_ulid(40_001),
-        ts=ts,
-        source_id="src_kbu_grants",
-        type="fetch.completed",
-        payload={"tier": 1, "status_code": 200},
+    summary = SourceSummaryDTO(
+        source_id="src_1",
+        name="Fixture Source",
+        seed_url="http://127.0.0.1:8765/",
+        active_spec_version=1,
+        graduation_state="scripted",
+        health_state="healthy",
+        is_stale=False,
+        baseline_established=True,
+        consecutive_suspect_runs=0,
+        active_record_count=5,
+        last_run_at=ts,
+        last_healthy_at=ts,
     )
-    assert source_only.radar_id is None
-    assert source_only.run_id is None
-    assert SSEEvent.model_validate_json(source_only.model_dump_json()) == source_only
+    detail = SourceDetailDTO(
+        **summary.model_dump(),
+        record_schema=schema,
+        record_key=["id"],
+        last_run_status="running",
+        last_error_message=None,
+    )
+    assert isinstance(detail, SourceSummaryDTO)
+    assert detail.last_run_status == "running"
+    with pytest.raises(ValidationError):
+        SourceSummaryDTO.model_validate({**summary.model_dump(), "active_spec_version": True})
+    with pytest.raises(ValidationError):
+        SourceSummaryDTO.model_validate({**summary.model_dump(), "last_run_at": naive})
 
-    # Non-heartbeat events missing both radar_id and source_id are rejected (even if run_id is set).
-    for run_id_val in (None, "run_orphan_1"):
-        with pytest.raises(ValidationError, match="radar_id or source_id"):
-            SSEEvent(
-                event_id=new_ulid(40_002),
-                ts=ts,
-                radar_id=None,
-                source_id=None,
-                run_id=run_id_val,
-                type="run.finished",
-                payload={"status": "ok"},
-            )
+    rec = RecordDTO(
+        record_key="item-1",
+        data={"id": "item-1", "title": "Grant"},
+        status="active",
+        first_seen=ts,
+        last_seen=ts,
+    )
+    rec_page = RecordsListResponse(
+        source_id="src_1",
+        is_stale=True,
+        records=[rec],
+        total_count=10,
+        next_cursor="cur_abc",
+    )
+    assert rec_page.next_cursor == "cur_abc"
+    with pytest.raises(ValidationError):
+        RecordDTO(
+            record_key="item-1",
+            data={},
+            status="active",
+            first_seen=ts,
+            last_seen=ts - timedelta(seconds=1),
+        )
+    with pytest.raises(ValidationError):
+        RecordsListResponse(
+            source_id="src_1",
+            is_stale=False,
+            records=[],
+            total_count=True,
+        )
+    with pytest.raises(ValidationError):
+        RecordsListResponse(
+            source_id="src_1",
+            is_stale=False,
+            records=[],
+            total_count=0,
+            next_cursor="   ",
+        )
 
-    # OpenAPI-compatible JSON schemas emit cleanly for Task 14 openapi-typescript codegen.
-    sse_schema = SSEEvent.model_json_schema()
-    assert sse_schema["additionalProperties"] is False
-    assert set(sse_schema["properties"].keys()) == {
-        "v",
-        "event_id",
-        "ts",
-        "radar_id",
-        "source_id",
-        "run_id",
-        "type",
-        "payload",
-    }
-    assert set(sse_schema["required"]) == {"event_id", "ts", "type", "payload"}
-    assert sse_schema["properties"]["type"]["enum"] == list(EXPECTED_SSE_EVENT_TYPES)
-    assert sse_schema["properties"]["event_id"]["minLength"] == 26
-    assert sse_schema["properties"]["event_id"]["maxLength"] == 26
-    assert "pattern" in sse_schema["properties"]["event_id"]
+    evt_dto = ChangeEventDTO(
+        event_id=new_ulid(30_000),
+        source_id="src_1",
+        run_id="run_1",
+        record_key=None,
+        kind="incident",
+        changed_fields=[],
+        before=None,
+        after=None,
+        quarantined=True,
+        created_at=ts,
+    )
+    evt_page = ChangeEventsListResponse(
+        source_id="src_1",
+        events=[evt_dto],
+        total_count=1,
+        next_cursor=None,
+    )
+    assert evt_page.events[0].kind == "incident"
+    with pytest.raises(ValidationError):
+        ChangeEventsListResponse(
+            source_id="src_1",
+            events=[],
+            total_count=-1,
+        )
 
-    hb_schema = HeartbeatPayload.model_json_schema()
-    assert hb_schema["additionalProperties"] is False
-    assert set(hb_schema["properties"].keys()) == {"seq", "server_time"}
-    assert set(hb_schema["required"]) == {"seq", "server_time"}
-    assert hb_schema["properties"]["seq"]["minimum"] == 1
+    req = RunTriggerRequest()
+    assert RunTriggerRequest.model_validate({}) == req
+    with pytest.raises(ValidationError):
+        RunTriggerRequest.model_validate({"force": True})
+
+    resp = RunTriggerResponse(
+        run_id="run_1",
+        source_id="src_1",
+        status="ok",
+        records_extracted=5,
+        changes_detected=2,
+        health_state="healthy",
+        is_stale=False,
+        duration_ms=45.2,
+    )
+    assert resp.status == "ok"
+    with pytest.raises(ValidationError):
+        RunTriggerResponse.model_validate({**resp.model_dump(), "duration_ms": float("nan")})
+    with pytest.raises(ValidationError):
+        RunTriggerResponse.model_validate({**resp.model_dump(), "records_extracted": True})
