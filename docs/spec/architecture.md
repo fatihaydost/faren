@@ -1,6 +1,6 @@
-# Faren — Architecture Specification (Approved v1)
+# Faren — Architecture Specification (Approved v1.1)
 
-- **Status:** Approved v1 (Fable 5.2 `APPROVE` + Opus 5.5 process gate; N1–N6 folded in)
+- **Status:** Approved v1.1 (Fable 5.2 `APPROVE` + ADR-001/ADR-002 R1–R6 + Opus 5.5 M0 v1.1 SSE/typecheck alignment)
 - **Date:** 2026-12-09
 - **Repository:** `github.com/fatihaydost/faren` (private, MIT — independent implementation, zero code reuse from `stonith404/umpteenth`)
 - **Local Workspace:** `<repo-root>`
@@ -77,11 +77,11 @@ SourceSpec (active immutable version vN)
 ```
 
 ### 2.2 Selected Tech Stack & Rationale
-- **Backend:** Python 3.12+, `uv`, FastAPI, Pydantic v2, SQLite (WAL mode + numbered SQL migrations), SSE real-time event stream, `httpx`, `beautifulsoup4` + `lxml`, `pdfplumber` (MIT) / `pypdfium2` (Apache-2.0), official `openai` & `anthropic` async SDKs (zero LangChain), official `mcp` Python SDK (wired in M6).
+- **Backend:** Python 3.12+, `uv`, `ruff`, `mypy --strict` (with Pydantic plugin), FastAPI, Pydantic v2, SQLite (WAL mode + numbered SQL migrations), SSE real-time event stream, `httpx`, `beautifulsoup4` + `lxml`, `pdfplumber` (MIT) / `pypdfium2` (Apache-2.0), official `openai` async SDK for OpenAI-compatible / OpenRouter providers (zero LangChain; native Anthropic SDK deferred out of v1 per `ADR-002` R4), official `mcp` Python SDK (wired in M6).
 - **Sandbox & Browser:**
-  - `SandboxRunner` ABC: `DockerSandboxRunner` (default) + `LocalTestRunner` (L1 unit tests only).
+  - `SandboxRunner` ABC/Protocol: `DockerSandboxRunner` (default, M2) + `LocalTestRunner` (L1 unit tests with hand-authored fixtures only; LLM-authored code NEVER executes on the host per `ADR-002` R6).
   - Dedicated `faren-browser` Chromium container (`Playwright`, wired in M4) behind a host SSRF egress proxy.
-  - **Host-side agent loops:** Explorer, Repairer, and Analyst all execute in the host Python process—not inside the sandbox—using one thin tool-calling loop with role-specific prompts and tools.
+  - **Host-side agent loops:** Explorer, Repairer, and Analyst all execute in the host Python process—not inside the sandbox—using one thin structured-action loop over `LLMRouter.complete_structured` with role-specific prompts and typed Pydantic action envelopes (`ADR-002` R4).
 - **Frontend:** React + TypeScript + Vite + Tailwind CSS + OpenAPI-generated TS types (`src/api/generated.ts`). Neutral `tokens.css` in M0; `docs/brand/` tokens + `design-taste-frontend` applied in M1 (live table/cards) and M5 (full X-Ray polish).
 
 ---
@@ -93,14 +93,14 @@ Instead of separate uncoordinated `playbooks` and `extractor_versions` tables, e
 
 Each `SourceSpec` contains:
 - `fetch_plan: FetchPlan` — declarative host-executed plan (`seed_urls`, `tier: static_http | feed | pdf | browser`, `pagination` rule, `max_pages` cap, optional `detail_link_selector`, optional bounded browser `actions[]`, optional `secret_header_refs`).
-- `record_schema: RecordSchema` — typed field definitions (`name`, `type`, `required: bool`, `track_changes: bool`).
-- `record_key: str` — canonical primary-key field/expression (e.g., normalized URL path or stable item ID; never list index or ephemeral query params).
+- `record_schema: RecordSchema` — typed field definitions (`name`, `type: str | int | float | bool | date | url`, `required: bool`, `track_changes: bool`). `url` fields MUST be absolute `http://` or `https://` URLs (relative `/` paths rejected per `ADR-002` R3 because host notification templates render links directly from `record.url`).
+- `record_key: list[str]` — non-empty ordered list of required field names in `record_schema` (e.g., `["id"]` or `["org", "slug"]`; no expression language per `ADR-002` R3). Duplicate normalized keys within a single run are rejected as a validation error.
 - `expectations: Expectations` — `min_records: int`, `can_be_empty: bool`, `max_drop_ratio: float` (default `0.7`), `max_churn_ratio: float` (default `0.7`), `min_key_overlap: float` (default `0.6`), `min_fill_rate: float` (default `0.8`), plus approved sample records.
 - `extractor_code: str` — stateless Python source implementing `extract(bundle) -> list[dict]`.
-- `learnings: list[Learning]` — concise technical notes captured by Explorer/Repairer.
-- `author: Literal["explore", "repair", "manual", "rollback"]` & `summary: str`.
+- `learnings: list[Learning]` — concise technical notes captured by Explorer/Repairer (capped at `20` active learnings per `SourceSpec`).
+- `author: Literal["explore", "repair", "manual", "rollback"]` & `summary: str` (`<= 500` chars).
 
-**Patch-Based Updates:** Repairer never rewrites a monolithic JSON blob. It emits compact atomic patch operations against the current `SourceSpec` (`replace_extractor_code` or search/replace blocks, `add_learning`, `retire_learning`, `update_fetch_plan` [requires user approval if domain changes]). Every patch is validated with `ast.parse` + dry-run in sandbox before creating `vN+1`; partial patches are never applied.
+**Patch-Based Updates (Locked in `ADR-002`):** Repairer defaults to `patch_extractor_blocks` (ordered exact unique `{search, replace}` blocks; unified diffs permanently prohibited), retaining `replace_extractor_code` as a controlled fallback for initial Explore `v1`, paradigm shifts, or Attempt 2 escalation, plus `add_learning`, `retire_learning`, and (M4) `update_fetch_plan` (requires user approval if domain changes). Every patch is validated with `ast.parse` + sandboxed dry-run (`DockerSandboxRunner`, never host `exec()`) before creating `vN+1`; partial patches are never applied.
 
 ### 3.2 `SnapshotBundle` & Pure Stateless Extractor Contract (Resolves B1, B2, B7)
 - **Host produces `SnapshotBundle`:** Executing `FetchPlan` yields an immutable multi-document bundle (`bundle_id`, `source_id`, `fetched_at`, `documents: list[SnapshotDoc]` where each doc has `url`, `content_type`, `status_code`, `sha256`, `raw_bytes_path`, optional `captured_xhr: list[CapturedXHR]`).
@@ -174,7 +174,7 @@ healthy ──(anomaly/quarantine)──► suspect ──(confirmed)──► c
   3. **Low/zero-record anomaly:** Hold alerts → run **1 cheap LLM canary** (*"Roughly how many items matching `<schema summary>` appear in this snapshot?"*).
      - Canary sees items, extractor saw none → `confirmed_drift` → `repairing`.
      - Canary also sees none → `empty_ok` → `suspect -> healthy`.
-- **Repair Acceptance & Budget:** Candidate patch must pass `ast.parse` + isolated **Replay Shadow Run** against the broken snapshot (and last healthy snapshot when compatible), producing valid schema, healthy fill rate (`>= 0.8`), **`min_key_overlap` (`>= 0.6`) against the last healthy record set for key-drift/layout repairs**, and intact `RecordSchema`/`record_key`. Max **2 repair attempts per incident**; if exhausted → `needs_attention`, while last healthy records stay visible with a stale timestamp badge.
+- **Repair Acceptance & Budget:** Candidate patch must pass `ast.parse` + isolated **Replay Shadow Run** inside `DockerSandboxRunner` against the broken snapshot (and last healthy snapshot when compatible), producing valid schema, healthy fill rate (`>= 0.8`), **`min_key_overlap` (`>= 0.6`) against the last healthy record set for key-drift/layout repairs**, and intact `RecordSchema`/`record_key`. Hardcoded-literal cheating patches are caught by a second distinct snapshot check during `probation` plus an AST literal-ratio heuristic (`ADR-002`). Max **2 repair attempts per incident**; if exhausted → `needs_attention`, while last healthy records stay visible with a stale timestamp badge.
 - *(Note on content hash:* Raw HTML often changes on CSRF tokens/timestamps; content-hash skip is an optional micro-optimization only—the `$0.00` guarantee comes from `scripted` deterministic extraction.)
 
 ### 3.7 Analyst Agent, Notification Safety, Preferences & MCP HITL
@@ -184,24 +184,27 @@ healthy ──(anomaly/quarantine)──► suspect ──(confirmed)──► c
 - **Dual-Loop Preference Learning:** Every record/change card exposes `👍 Relevant / 👎 Irrelevant` (+ optional one-line note). M3 records feedback; M7 feeds recent feedback into Analyst scoring and distills recurring patterns into explicit user-editable `PreferenceRule`s (pushing deterministic filters to `$0`).
 - **Non-Blocking MCP HITL & Skills (M6):** `ToolRegistry` unifies built-in read tools and connected MCP servers (`stdio` / HTTP+SSE). Any `side_effect: write` proposal becomes a `PendingAction` row; the run finishes cleanly, and execution happens only after explicit user **Approve / Edit / Reject** with audit logging. Portable Markdown+YAML `Skills` back both the template gallery and user-defined skills.
 
-### 3.8 Resilient `LLMRouter` (Zero LangChain)
-- Thin async router on `Pydantic v2` + `openai` / `anthropic` SDKs with **`max_retries=0`** inside SDKs so all retry/failover timing is owned strictly by `LLMRouter`.
-- Role-based model chains (`explorer`, `repairer`, `analyst`, `canary`) with ordered failover on `429`, `5xx`, timeout, or truncation (`finish_reason=length` / `stop_reason=max_tokens`), bounded total attempts (`<= chain_len * 2`), circuit breaker with cooldown, per-source daily token budget, and capability flag for fenced-JSON + Pydantic fallback when a model lacks native tool-calling.
-- Failed attempts are accounted in token/cost telemetry.
+### 3.8 Resilient `LLMRouter` (Zero LangChain, Locked in `ADR-002`)
+- Thin async router on `Pydantic v2` + official `openai.AsyncOpenAI` (`max_retries=0`, plain `float` timeout for `openai>=3` / `httpx2` compatibility) so all retry/failover timing is owned strictly by `LLMRouter`.
+- Role-based model chains (`explorer`, `repairer`, `analyst`, `canary`) with ordered failover on `429`, `5xx`, `provider_error` (HTTP 200 error body / empty `choices`), timeout, or truncation (`finish_reason=length` / `stop_reason=max_tokens`), bounded total attempts (`<= chain_len * 2`), **per-call total deadline (`call_deadline_s`)**, per-target circuit breaker with **immediate open on permanent `401`/`402`/`404`**, **async `validator`** with narrow self-correction feedback (only `PatchError`/`ValidationError`/`LLMValidationError`; infra errors propagate), per-target `extra_body` reasoning budgets, **reserve-then-settle** per-source/global daily token budgets, per-key RPM token bucket limiter (M2), `Retry-After`-aware pass-2 skipping of `429` (M2), and capability flag for fenced-JSON + Pydantic fallback when a model lacks native structured output.
+- Failed and truncated attempts are accounted in token/cost telemetry.
 
 ### 3.9 Backend → Frontend SSE Event Contract
-Endpoint: `GET /api/events` (optional `?radar_id=...` filter). Every SSE message carries a typed JSON envelope:
+Endpoint: `GET /api/events` (optional `?radar_id=...` filter). Every SSE message carries a versioned typed JSON envelope:
 ```json
 {
+  "v": 1,
   "event_id": "01J...",
   "ts": "2026-12-09T17:00:00Z",
   "radar_id": "rad_...",
   "source_id": "src_...",
   "run_id": "run_...",
-  "type": "run.started | fetch.completed | extract.completed | diff.computed | health.changed | repair.started | repair.completed | analyst.completed | action.pending | run.finished",
+  "type": "system.heartbeat | run.started | fetch.completed | extract.completed | diff.computed | health.changed | repair.started | repair.completed | analyst.completed | action.pending | run.finished",
   "payload": {}
 }
 ```
+- **Nullable IDs on system events:** For `system.heartbeat`, `radar_id`, `source_id`, and `run_id` are `null`, and `payload` carries `{"seq": int, "server_time": ISO-8601}`.
+- **`Last-Event-ID` policy (M0–M4):** M0 does **not** replay missed historical events on reconnect; clients reconnecting via `EventSource` receive live events from the moment of reconnection onward. Event replay from SQLite `run_events` is deferred to M5 (Agent X-Ray).
 
 ---
 
@@ -260,8 +263,8 @@ Endpoint: `GET /api/events` (optional `?radar_id=...` filter). Every SSE message
 
 ### Core Spine (`M0`–`M3` — Independently Course-Passing)
 - **M0 — Walking Skeleton, Core Contracts & CI:**
-  - *Scope:* `uv` + `ruff` + `mypy/pyright` + `pytest` markers + GitHub Actions/local CI; SQLite WAL + migration runner; core Pydantic contracts (**`SnapshotBundle`, `FetchPlan`, `SourceSpec`, `RecordSchema`, `Expectations`, `Record`, `ChangeEvent`, `HealthMetrics`, `RunResult`, `SSEEvent`, `SandboxRunner`, `LLMRouter` + `FakeLLM`** — deferring `ToolRegistry`/`Skill` to M6); FastAPI + strict localhost `Host`/`Origin` middleware (CORS disabled) + `/api/events` SSE; OpenAPI→TS codegen; minimal React shell with neutral `tokens.css` receiving live SSE heartbeat.
-  - *Exit Criteria:* CI green (`ruff`, `mypy`, `pytest L1`), localhost `Host`/`Origin` rejection verified, OpenAPI TS types clean, React shell displays live SSE ping.
+  - *Scope:* `uv` + `ruff` + `mypy --strict` + `pytest` markers + GitHub Actions/local CI; SQLite WAL + migration runner; core Pydantic contracts (**`SnapshotBundle`, `FetchPlan`, `SourceSpec`, `RecordSchema`, `Expectations`, `Record`, `ChangeEvent`, `HealthMetrics`, `RunResult`, `SSEEvent`, `SandboxRunner` Protocol + `LocalTestRunner`, `LLMRouter` + `FakeLLM`** — deferring `ToolRegistry`/`Skill` to M6); FastAPI bound to `127.0.0.1` + strict localhost `Host`/`Origin` middleware (CORS disabled) + `/api/events` SSE emitting typed `system.heartbeat`; OpenAPI→TS codegen; minimal React shell with neutral `tokens.css` receiving live SSE heartbeat and showing disconnect/reconnect status.
+  - *Exit Criteria:* CI green (`ruff`, `mypy --strict`, `pytest L1` with `0 skipped`, frontend typecheck/test/build), localhost `Host`/`Origin` rejection verified, OpenAPI TS types clean with zero codegen diff, React shell displays live `system.heartbeat` ping and reconnects cleanly.
 - **M1 — Single-Source LLM-Free Pipeline, Breakable Fixture Site & Live Table:**
   - *Scope:* Tier 1 HTTP/Feed fetcher + full SSRF transport (validating `httpx` IP pinning with SNI/Host); snapshot store & retention; local breakable fixture announcement site (`v1` baseline / `v2` content changes / `v3` layout break + silent empty + key drift); hand-written typed extractor; deterministic `records/` diff engine (baseline silent, `track_changes`, `gone` semantics, **deterministic mass-churn quarantine with both LLM-free exit paths**: non-key field match → confirmed key drift → `needs_attention` pre-M4, else genuine bulk change → single summary event); React Live Table + Change Cards crafted with narrow `design-taste-frontend` + `docs/brand/` tokens.
   - *Exit Criteria:* `L1 + L4` green; toggling fixture `v1 -> v2` updates Live Table with `0` LLM calls; toggling key-drift fixture triggers quarantine -> `needs_attention` without alert storm, and genuine bulk rotation emits one summary event.
