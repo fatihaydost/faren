@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from faren.records.models import Expectations, FieldDef, RecordSchema
+from faren.sources import BuiltinExtractorRef as PackageBuiltinExtractorRef
+from faren.sources import ExtractorCode as PackageExtractorCode
 from faren.sources import models as sources_models
 from faren.sources.models import (
     BrowserAction,
+    BuiltinExtractorRef,
     CapturedXHR,
+    ExtractorCode,
+    ExtractorSpec,
     FetchPlan,
     FetchTier,
     Learning,
@@ -57,7 +62,7 @@ def _sample_spec(**overrides: Any) -> SourceSpec:
         "record_schema": _sample_schema(),
         "record_key": ["org", "slug"],
         "expectations": Expectations(),
-        "extractor_code": "def extract(bundle):\n    return []\n",
+        "extractor": ExtractorCode(source="def extract(bundle):\n    return []\n"),
         "learnings": [],
         "author": "explore",
         "summary": "Initial announcement extractor",
@@ -476,13 +481,21 @@ def test_source_spec_enforces_record_key_is_required_schema_field_list() -> None
     with pytest.raises(ValidationError, match="duplicate"):
         _sample_spec(record_key=["org", "org"])
 
-    # Rejects non-positive/bool version, blank extractor_code, invalid author, and extra fields.
+    # Rejects non-positive/bool version, blank extractor source, legacy extractor_code,
+    # invalid author, and extra fields.
     with pytest.raises(ValidationError):
         _sample_spec(version=0)
     with pytest.raises(ValidationError):
         SourceSpec.model_validate({**_sample_spec().model_dump(), "version": True})
     with pytest.raises(ValidationError):
-        _sample_spec(extractor_code="   \n\t  ")
+        _sample_spec(extractor=ExtractorCode(source="   \n\t  "))
+    with pytest.raises(ValidationError):
+        SourceSpec.model_validate(
+            {
+                **_sample_spec().model_dump(),
+                "extractor_code": "def extract(bundle):\n    return []\n",
+            }
+        )
     with pytest.raises(ValidationError):
         _sample_spec(author="bot")
     with pytest.raises(ValidationError):
@@ -561,6 +574,9 @@ def test_source_spec_json_round_trip() -> None:
         "SpecAuthor",
         "FetchTier",
         "BrowserAction",
+        "BuiltinExtractorRef",
+        "ExtractorCode",
+        "ExtractorSpec",
         "NextLinkPagination",
         "UrlTemplatePagination",
         "PaginationRule",
@@ -572,8 +588,16 @@ def test_source_spec_json_round_trip() -> None:
         "SourceSpec",
     }
     assert expected_exports.issubset(set(sources_models.__all__))
-    _type_refs: tuple[object, ...] = (FetchTier, LearningCategory, SpecAuthor, PaginationRule)
-    assert len(_type_refs) == 4
+    assert PackageBuiltinExtractorRef is BuiltinExtractorRef
+    assert PackageExtractorCode is ExtractorCode
+    _type_refs: tuple[object, ...] = (
+        FetchTier,
+        LearningCategory,
+        SpecAuthor,
+        PaginationRule,
+        ExtractorSpec,
+    )
+    assert len(_type_refs) == 5
 
     # Round-trip 1: Tier 1 HTTP with UrlTemplatePagination, secret_header_refs, and learnings.
     http_spec = SourceSpec(
@@ -608,7 +632,7 @@ def test_source_spec_json_round_trip() -> None:
                 }
             ],
         ),
-        extractor_code="def extract(bundle):\n    return []\n",
+        extractor=ExtractorCode(source="def extract(bundle):\n    return []\n"),
         learnings=[
             Learning(id="l-1", note="Dates use DD.MM.YYYY", category="parsing", active=True),
             Learning(
@@ -626,8 +650,9 @@ def test_source_spec_json_round_trip() -> None:
     http_reloaded = SourceSpec.model_validate_json(http_spec.model_dump_json())
     assert http_reloaded == http_spec
     assert isinstance(http_reloaded.fetch_plan.pagination, UrlTemplatePagination)
+    assert isinstance(http_reloaded.extractor, ExtractorCode)
 
-    # Round-trip 2: Tier 3 browser with NextLinkPagination and declarative BrowserActions.
+    # Round-trip 2: Tier 3 browser with NextLinkPagination, BrowserActions, and BuiltinExtractorRef.
     browser_spec = SourceSpec(
         version=2,
         fetch_plan=FetchPlan(
@@ -643,7 +668,7 @@ def test_source_spec_json_round_trip() -> None:
         record_schema=_sample_schema(),
         record_key=["org", "slug"],
         expectations=Expectations(),
-        extractor_code="def extract(bundle):\n    return []\n",
+        extractor=BuiltinExtractorRef(builtin_id="fixture_announcements_v1"),
         learnings=[],
         author="manual",
         summary="Switched to browser tier for client-side catalog rendering",
@@ -652,3 +677,229 @@ def test_source_spec_json_round_trip() -> None:
     browser_reloaded = SourceSpec.model_validate_json(browser_spec.model_dump_json())
     assert browser_reloaded == browser_spec
     assert isinstance(browser_reloaded.fetch_plan.pagination, NextLinkPagination)
+    assert isinstance(browser_reloaded.extractor, BuiltinExtractorRef)
+
+
+def test_source_spec_extractor_union_frozen_and_relative_raw_bytes_path() -> None:
+    # BuiltinExtractorRef and ExtractorCode round-trip JSON with kind discriminator.
+    builtin_ref = BuiltinExtractorRef(builtin_id="fixture_announcements_v1")
+    assert builtin_ref.kind == "builtin"
+    assert BuiltinExtractorRef(builtin_id="a").builtin_id == "a"
+    assert len(BuiltinExtractorRef(builtin_id="a" + "0" * 63).builtin_id) == 64
+
+    code_spec = _sample_spec(extractor=ExtractorCode(source="def extract(bundle):\n    return []"))
+    assert isinstance(code_spec.extractor, ExtractorCode)
+    assert code_spec.extractor.kind == "code"
+    assert SourceSpec.model_validate_json(code_spec.model_dump_json()) == code_spec
+
+    builtin_spec = _sample_spec(extractor=builtin_ref)
+    assert isinstance(builtin_spec.extractor, BuiltinExtractorRef)
+    reloaded_builtin = SourceSpec.model_validate_json(builtin_spec.model_dump_json())
+    assert reloaded_builtin == builtin_spec
+    assert isinstance(reloaded_builtin.extractor, BuiltinExtractorRef)
+
+    # Dict validation with discriminator works; raw strings or bad discriminators fail.
+    from_dict_builtin = SourceSpec.model_validate(
+        {
+            **builtin_spec.model_dump(),
+            "extractor": {"kind": "builtin", "builtin_id": "feed-parser_2"},
+        }
+    )
+    assert isinstance(from_dict_builtin.extractor, BuiltinExtractorRef)
+    assert from_dict_builtin.extractor.builtin_id == "feed-parser_2"
+
+    for bad_extractor in (
+        "def extract(bundle): return []",
+        {"kind": "exec", "source": "print(1)"},
+        {"builtin_id": "fixture_announcements_v1"},
+        {"kind": "builtin", "builtin_id": "fixture_announcements_v1", "extra": 1},
+        {"kind": "code", "source": "def extract(b): return []", "extra": 1},
+    ):
+        with pytest.raises(ValidationError):
+            SourceSpec.model_validate({**builtin_spec.model_dump(), "extractor": bad_extractor})
+
+    # Invalid builtin_id values rejected (traversal, dotted path, uppercase, digit start, >64).
+    for bad_builtin_id in (
+        "../evil",
+        "pkg.mod:fn",
+        "Upper",
+        "0abc",
+        "_abc",
+        "-abc",
+        "has space",
+        "a/b",
+        "abc\n",
+        "",
+        "a" + "0" * 64,
+    ):
+        with pytest.raises(ValidationError):
+            BuiltinExtractorRef(builtin_id=bad_builtin_id)
+
+    # Valid strictly relative normalized POSIX raw_bytes_path accepted on SnapshotDoc & CapturedXHR.
+    for valid_rel_path in ("doc_000.bin", "xhr/resp_000.json", "docs/0.html", "doc..v2.bin"):
+        doc_ok = SnapshotDoc(
+            url="https://example.org/items",
+            content_type="text/html",
+            status_code=200,
+            sha256=VALID_SHA256,
+            raw_bytes_path=valid_rel_path,
+        )
+        assert doc_ok.raw_bytes_path == valid_rel_path
+        xhr_ok = CapturedXHR(
+            url="https://example.org/api/items",
+            method="GET",
+            status_code=200,
+            content_type="application/json",
+            body_sha256=VALID_SHA256,
+            raw_bytes_path=valid_rel_path,
+        )
+        assert xhr_ok.raw_bytes_path == valid_rel_path
+
+    # Absolute, traversal, backslash, drive-prefixed, unnormalized, or control paths rejected.
+    bad_paths = (
+        "/abs/path.html",
+        "/in/doc_0.html",
+        "/",
+        "../escape.bin",
+        "..",
+        "docs/../escape.bin",
+        "docs/..",
+        ".",
+        "./doc_000.bin",
+        "docs/./0.html",
+        "docs//0.html",
+        "docs/0.html/",
+        "docs\\0.html",
+        "\\abs\\path.html",
+        "C:foo.bin",
+        "C:/foo.bin",
+        "c:doc.bin",
+        "C:\\foo.bin",
+        "docs/0.html\x00evil",
+        "doc_000.bin\n",
+        " doc_000.bin",
+        "doc_000.bin ",
+        "docs/   /0.html",
+        "",
+        "   ",
+    )
+    for bad_path in bad_paths:
+        with pytest.raises(ValidationError):
+            SnapshotDoc(
+                url="https://example.org/items",
+                content_type="text/html",
+                status_code=200,
+                sha256=VALID_SHA256,
+                raw_bytes_path=bad_path,
+            )
+        with pytest.raises(ValidationError):
+            CapturedXHR(
+                url="https://example.org/api/items",
+                method="GET",
+                status_code=200,
+                content_type="application/json",
+                body_sha256=VALID_SHA256,
+                raw_bytes_path=bad_path,
+            )
+
+    # Frozen contract models reject attribute mutation with ValidationError.
+    xhr_frozen = CapturedXHR(
+        url="https://example.org/api",
+        method="GET",
+        status_code=200,
+        content_type="application/json",
+        body_sha256=VALID_SHA256,
+        raw_bytes_path="xhr/resp_000.json",
+    )
+    doc_frozen = SnapshotDoc(
+        url="https://example.org/items",
+        content_type="text/html",
+        status_code=200,
+        sha256=VALID_SHA256,
+        raw_bytes_path="doc_000.bin",
+        captured_xhr=[xhr_frozen],
+    )
+    bundle_frozen = SnapshotBundle(
+        bundle_id="bnd_1",
+        source_id="src_1",
+        fetched_at=datetime(2026, 12, 9, 15, 30, 0, tzinfo=UTC),
+        documents=[doc_frozen],
+    )
+    learning_frozen = Learning(id="l-1", note="Keep frozen", category="dom")
+    plan_frozen = _sample_fetch_plan()
+    action_frozen = BrowserAction(action="scroll")
+    next_pg_frozen = NextLinkPagination(selector="a.next")
+    tpl_pg_frozen = UrlTemplatePagination(template="https://example.org/p/{page}")
+
+    with pytest.raises(ValidationError):
+        code_spec.version = 2  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        builtin_ref.builtin_id = "other"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        code_spec.extractor.source = "def extract(b): return [1]"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        bundle_frozen.bundle_id = "bnd_2"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        doc_frozen.raw_bytes_path = "doc_001.bin"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        xhr_frozen.status_code = 404  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        plan_frozen.max_pages = 10  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        learning_frozen.note = "mutated"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        action_frozen.timeout_ms = 1000  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        next_pg_frozen.selector = "a.other"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        tpl_pg_frozen.end_page = 10  # type: ignore[misc]
+
+    # SourceSpec rejects float/bool fields in record_key while allowing str/int/date/url.
+    typed_schema = RecordSchema(
+        fields=[
+            FieldDef(name="id_str", type="str", required=True),
+            FieldDef(name="id_int", type="int", required=True),
+            FieldDef(name="id_date", type="date", required=True),
+            FieldDef(name="id_url", type="url", required=True),
+            FieldDef(name="score", type="float", required=True),
+            FieldDef(name="is_open", type="bool", required=True),
+        ]
+    )
+    valid_key_spec = _sample_spec(
+        record_schema=typed_schema,
+        record_key=["id_str", "id_int", "id_date", "id_url"],
+    )
+    assert valid_key_spec.record_key == ["id_str", "id_int", "id_date", "id_url"]
+
+    with pytest.raises(ValidationError, match="float"):
+        _sample_spec(record_schema=typed_schema, record_key=["score"])
+    with pytest.raises(ValidationError, match="bool"):
+        _sample_spec(record_schema=typed_schema, record_key=["id_str", "is_open"])
+
+    # SnapshotBundle rejects naive fetched_at and normalizes timezone-aware offset to UTC.
+    with pytest.raises(ValidationError, match="timezone-aware|naive"):
+        SnapshotBundle(
+            bundle_id="bnd_naive",
+            source_id="src_1",
+            fetched_at=datetime(2026, 12, 9, 15, 30, 0),
+            documents=[doc_frozen],
+        )
+    with pytest.raises(ValidationError, match="timezone-aware|naive"):
+        SnapshotBundle.model_validate(
+            {
+                "bundle_id": "bnd_naive_str",
+                "source_id": "src_1",
+                "fetched_at": "2026-12-09T15:30:00",
+                "documents": [doc_frozen.model_dump()],
+            }
+        )
+
+    tz_plus_3 = timezone(timedelta(hours=3))
+    aware_bundle = SnapshotBundle(
+        bundle_id="bnd_tz",
+        source_id="src_1",
+        fetched_at=datetime(2026, 12, 9, 18, 30, 0, tzinfo=tz_plus_3),
+        documents=[doc_frozen],
+    )
+    assert aware_bundle.fetched_at.tzinfo == UTC
+    assert aware_bundle.fetched_at == datetime(2026, 12, 9, 15, 30, 0, tzinfo=UTC)

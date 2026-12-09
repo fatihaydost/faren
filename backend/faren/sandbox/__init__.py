@@ -11,6 +11,8 @@ from faren.sandbox.base import (
     SandboxRunner,
     SandboxRunResult,
     SandboxStatus,
+    SnapshotBytesLoader,
+    SnapshotReader,
 )
 
 __all__ = [
@@ -24,4 +26,6 @@ __all__ = [
     "SandboxRunResult",
     "SandboxRunner",
     "SandboxStatus",
+    "SnapshotBytesLoader",
+    "SnapshotReader",
 ]

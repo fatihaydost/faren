@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
-from datetime import datetime
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from faren.records.models import Expectations, RecordSchema, is_valid_http_url
+from faren.records.models import (
+    DISALLOWED_KEY_FIELD_TYPES,
+    Expectations,
+    RecordSchema,
+    is_valid_http_url,
+)
+from faren.time import UtcDatetime
 
 FetchTier = Literal["static_http", "feed", "pdf", "browser"]
 BrowserActionKind = Literal["wait_for", "click", "scroll", "fill"]
@@ -24,6 +31,8 @@ MAX_RETIRED_REASON_LENGTH: int = 300
 _SHA256_HEX_RE: re.Pattern[str] = re.compile(r"[0-9a-fA-F]{64}")
 _HEADER_NAME_RE: re.Pattern[str] = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _HTTP_METHOD_RE: re.Pattern[str] = re.compile(r"[A-Z][A-Z0-9_-]*")
+_BUILTIN_ID_RE: re.Pattern[str] = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_WINDOWS_DRIVE_PREFIX_RE: re.Pattern[str] = re.compile(r"^[A-Za-z]:")
 
 
 def _reject_bool(value: Any) -> Any:
@@ -50,18 +59,46 @@ def _validate_sha256_hex(value: str, field_name: str) -> str:
     return value
 
 
-def _validate_raw_bytes_path(value: str) -> str:
-    if not value.strip():
+def validate_relative_snapshot_path(value: str) -> str:
+    """Validate that ``value`` is a strictly relative, normalized POSIX path."""
+    if not isinstance(value, str):
+        raise ValueError("raw_bytes_path must be a string")
+    if not value or not value.strip():
         raise ValueError("raw_bytes_path must not be empty or whitespace-only")
+    if value != value.strip():
+        raise ValueError("raw_bytes_path must not have leading or trailing whitespace")
     if "\x00" in value:
         raise ValueError("raw_bytes_path must not contain NUL bytes")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ValueError("raw_bytes_path must not contain control characters")
+    if "\\" in value:
+        raise ValueError("raw_bytes_path must use POSIX '/' separators (backslashes forbidden)")
+    if value.startswith("/"):
+        raise ValueError("raw_bytes_path must be relative (leading '/' is forbidden)")
+    if _WINDOWS_DRIVE_PREFIX_RE.match(value) is not None or PureWindowsPath(value).drive:
+        raise ValueError("raw_bytes_path must not contain a Windows drive prefix")
+
+    segments = value.split("/")
+    for segment in segments:
+        if not segment or not segment.strip():
+            raise ValueError("raw_bytes_path must not contain empty or whitespace-only segments")
+        if segment in {".", ".."}:
+            raise ValueError("raw_bytes_path must be normalized and must not contain '.' or '..'")
+
+    if PurePosixPath(value).is_absolute() or posixpath.normpath(value) != value:
+        raise ValueError("raw_bytes_path must be a normalized relative POSIX path")
+
     return value
+
+
+def _validate_raw_bytes_path(value: str) -> str:
+    return validate_relative_snapshot_path(value)
 
 
 class BrowserAction(BaseModel):
     """Declarative bounded interaction executed by the isolated browser tier."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     action: BrowserActionKind
     selector: str | None = None
@@ -92,7 +129,7 @@ class BrowserAction(BaseModel):
 class NextLinkPagination(BaseModel):
     """Pagination strategy that follows a CSS selector to the next page link."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal["next_link"] = "next_link"
     selector: str = Field(..., min_length=1)
@@ -106,7 +143,7 @@ class NextLinkPagination(BaseModel):
 class UrlTemplatePagination(BaseModel):
     """Pagination strategy expanding an absolute URL template with ``{page}``."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal["url_template"] = "url_template"
     template: str = Field(..., min_length=1)
@@ -147,7 +184,7 @@ PaginationRule = Annotated[
 class FetchPlan(BaseModel):
     """Declarative host-executed fetch specification for a monitored source (spec §3.1)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     seed_urls: list[str] = Field(..., min_length=1)
     tier: FetchTier = "static_http"
@@ -211,7 +248,7 @@ class FetchPlan(BaseModel):
 class CapturedXHR(BaseModel):
     """Network XHR/JSON payload captured alongside a browser-rendered snapshot document."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     url: str
     method: str = Field(default="GET", min_length=1, pattern=r"^[A-Z][A-Z0-9_-]*$")
@@ -256,7 +293,7 @@ class CapturedXHR(BaseModel):
 class SnapshotDoc(BaseModel):
     """Single immutable fetched document within a ``SnapshotBundle`` (spec §3.2)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     url: str
     content_type: str = Field(..., min_length=1)
@@ -294,11 +331,11 @@ class SnapshotDoc(BaseModel):
 class SnapshotBundle(BaseModel):
     """Immutable multi-document bundle produced by executing a ``FetchPlan`` (spec §3.2)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     bundle_id: str = Field(..., min_length=1)
     source_id: str = Field(..., min_length=1)
-    fetched_at: datetime
+    fetched_at: UtcDatetime
     documents: list[SnapshotDoc] = Field(..., min_length=1)
 
     @field_validator("bundle_id")
@@ -315,7 +352,7 @@ class SnapshotBundle(BaseModel):
 class Learning(BaseModel):
     """Concise technical note attached to a ``SourceSpec`` by Explorer or Repairer."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: str = Field(..., min_length=1)
     note: str = Field(..., min_length=1, max_length=MAX_LEARNING_NOTE_LENGTH)
@@ -347,17 +384,58 @@ class Learning(BaseModel):
         return self
 
 
+class BuiltinExtractorRef(BaseModel):
+    """Reference to a statically registered built-in Python extractor (spec §3.1)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["builtin"] = "builtin"
+    builtin_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        pattern=r"^[a-z][a-z0-9_-]{0,63}$",
+    )
+
+    @field_validator("builtin_id")
+    @classmethod
+    def _validate_builtin_id(cls, value: str) -> str:
+        if _BUILTIN_ID_RE.fullmatch(value) is None:
+            raise ValueError(f"builtin_id {value!r} must match ^[a-z][a-z0-9_-]{{0,63}}$")
+        return value
+
+
+class ExtractorCode(BaseModel):
+    """Stateless Python extractor source executed inside an isolated sandbox (spec §3.1)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal["code"] = "code"
+    source: str = Field(..., min_length=1)
+
+    @field_validator("source")
+    @classmethod
+    def _validate_source_non_blank(cls, value: str) -> str:
+        return _require_non_blank(value, "source")
+
+
+ExtractorSpec = Annotated[
+    BuiltinExtractorRef | ExtractorCode,
+    Field(discriminator="kind"),
+]
+
+
 class SourceSpec(BaseModel):
     """Immutable versioned specification defining how a source is fetched and extracted."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     version: int = Field(default=1, ge=1)
     fetch_plan: FetchPlan
     record_schema: RecordSchema
     record_key: list[str] = Field(..., min_length=1)
     expectations: Expectations = Field(default_factory=Expectations)
-    extractor_code: str = Field(..., min_length=1)
+    extractor: ExtractorSpec
     learnings: list[Learning] = Field(default_factory=list)
     author: SpecAuthor = "explore"
     summary: str = Field(default="", max_length=MAX_SUMMARY_LENGTH)
@@ -366,11 +444,6 @@ class SourceSpec(BaseModel):
     @classmethod
     def _validate_version_not_bool(cls, value: Any) -> Any:
         return _reject_bool(value)
-
-    @field_validator("extractor_code")
-    @classmethod
-    def _validate_extractor_code(cls, value: str) -> str:
-        return _require_non_blank(value, "extractor_code")
 
     @model_validator(mode="after")
     def _validate_record_key_and_learnings(self) -> SourceSpec:
@@ -386,6 +459,11 @@ class SourceSpec(BaseModel):
                 raise ValueError(f"record_key field {key_field!r} is not defined in record_schema")
             if not field_def.required:
                 raise ValueError(f"record_key field {key_field!r} must be a required schema field")
+            if field_def.type in DISALLOWED_KEY_FIELD_TYPES:
+                raise ValueError(
+                    f"record_key field {key_field!r} has disallowed type {field_def.type!r} "
+                    "(float and bool fields are forbidden in record_key)"
+                )
 
         seen_learning_ids: set[str] = set()
         duplicate_learning_ids: set[str] = set()
@@ -418,7 +496,10 @@ __all__ = [
     "MAX_SUMMARY_LENGTH",
     "BrowserAction",
     "BrowserActionKind",
+    "BuiltinExtractorRef",
     "CapturedXHR",
+    "ExtractorCode",
+    "ExtractorSpec",
     "FetchPlan",
     "FetchTier",
     "Learning",
@@ -430,4 +511,5 @@ __all__ = [
     "SourceSpec",
     "SpecAuthor",
     "UrlTemplatePagination",
+    "validate_relative_snapshot_path",
 ]

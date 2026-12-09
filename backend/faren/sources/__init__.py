@@ -8,7 +8,10 @@ from faren.sources.models import (
     MAX_SUMMARY_LENGTH,
     BrowserAction,
     BrowserActionKind,
+    BuiltinExtractorRef,
     CapturedXHR,
+    ExtractorCode,
+    ExtractorSpec,
     FetchPlan,
     FetchTier,
     Learning,
@@ -20,6 +23,7 @@ from faren.sources.models import (
     SourceSpec,
     SpecAuthor,
     UrlTemplatePagination,
+    validate_relative_snapshot_path,
 )
 from faren.sources.patch import (
     AddLearningOp,
@@ -46,7 +50,10 @@ __all__ = [
     "AddLearningOp",
     "BrowserAction",
     "BrowserActionKind",
+    "BuiltinExtractorRef",
     "CapturedXHR",
+    "ExtractorCode",
+    "ExtractorSpec",
     "FetchPlan",
     "FetchTier",
     "Learning",
@@ -70,4 +77,5 @@ __all__ = [
     "UrlTemplatePagination",
     "apply_patch_operations",
     "validate_extractor_ast",
+    "validate_relative_snapshot_path",
 ]
