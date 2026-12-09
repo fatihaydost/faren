@@ -77,10 +77,10 @@ async def test_database_enables_wal_foreign_keys_and_runs_on_single_writer_threa
 
     applied = await db.initialize()
     try:
-        assert applied == ["0001_initial.sql"]
+        assert applied == ["0001_initial.sql", "0002_core_tables.sql"]
         assert db_path.exists()
         assert await db.journal_mode() == "wal"
-        assert await db.schema_version() == "0001_initial.sql"
+        assert await db.schema_version() == "0002_core_tables.sql"
 
         def read_pragmas(conn: sqlite3.Connection) -> tuple[int, int]:
             fk_row = conn.execute("PRAGMA foreign_keys;").fetchone()
@@ -182,8 +182,8 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
 
     try:
         first_applied = await db.initialize()
-        assert first_applied == ["0001_initial.sql"]
-        assert await db.schema_version() == "0001_initial.sql"
+        assert first_applied == ["0001_initial.sql", "0002_core_tables.sql"]
+        assert await db.schema_version() == "0002_core_tables.sql"
 
         def inspect_initial_state(
             conn: sqlite3.Connection,
@@ -207,15 +207,19 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
 
         tables, metadata, migrations = await db.run(inspect_initial_state)
 
-        # Only minimal M0 tables exist; M1-M6 domain tables are intentionally deferred (C6).
-        assert tables == {"app_metadata", "schema_migrations"}
-        for deferred_table in (
-            "radars",
+        # M0 baseline + M1a core tables exist; M2-M6 domain tables remain deferred (C6).
+        assert tables == {
+            "app_metadata",
+            "schema_migrations",
             "sources",
             "source_specs",
+            "snapshots",
             "records",
             "change_events",
             "runs",
+        }
+        for deferred_table in (
+            "radars",
             "run_events",
             "skills",
             "mcp_servers",
@@ -224,22 +228,24 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             assert deferred_table not in tables
 
         assert metadata["schema_ready"] == "1"
-        assert len(migrations) == 1
-        assert migrations[0][0] == "0001_initial.sql"
-        applied_at_raw = migrations[0][1]
-        assert len(applied_at_raw) == 27
-        assert applied_at_raw.endswith("Z")
-        parsed_ts = parse_sqlite_utc(applied_at_raw)
-        assert parsed_ts.tzinfo is UTC
+        assert [version for version, _ in migrations] == [
+            "0001_initial.sql",
+            "0002_core_tables.sql",
+        ]
+        for _, applied_at_raw in migrations:
+            assert len(applied_at_raw) == 27
+            assert applied_at_raw.endswith("Z")
+            parsed_ts = parse_sqlite_utc(applied_at_raw)
+            assert parsed_ts.tzinfo is UTC
 
         # Re-running migrations is strictly idempotent.
         assert await db.initialize() == []
         assert await db.run(run_migrations) == []
 
-        # Copy migrations directory and add a second numbered migration.
+        # Copy migrations directory and add a next numbered migration.
         copied_dir = tmp_path / "migrations_copy"
         shutil.copytree(DEFAULT_MIGRATIONS_DIR, copied_dir)
-        (copied_dir / "0002_test.sql").write_text(
+        (copied_dir / "0003_test.sql").write_text(
             """
             CREATE TABLE test_notes (
                 id INTEGER PRIMARY KEY,
@@ -251,8 +257,8 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
         )
 
         second_applied = await db.initialize(migrations_dir=copied_dir)
-        assert second_applied == ["0002_test.sql"]
-        assert await db.schema_version() == "0002_test.sql"
+        assert second_applied == ["0003_test.sql"]
+        assert await db.schema_version() == "0003_test.sql"
 
         def read_test_note(conn: sqlite3.Connection) -> str:
             row = conn.execute("SELECT body FROM test_notes WHERE id = 1").fetchone()

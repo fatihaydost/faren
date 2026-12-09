@@ -1,4 +1,4 @@
-"""Storage layer for Faren (SQLite WAL database and SQL migrations)."""
+"""Storage layer for Faren (SQLite WAL database, migrations, and transactional repositories)."""
 
 from faren.storage.db import (
     DEFAULT_MIGRATIONS_DIR,
@@ -9,10 +9,52 @@ from faren.storage.db import (
     resolve_default_db_path,
     run_migrations,
 )
+from faren.storage.repositories import (
+    DEFAULT_STALE_RUN_ERROR_MESSAGE,
+    ChangeEventPage,
+    ChangeEventRepository,
+    InvalidCursorError,
+    RecordPage,
+    RecordRepository,
+    RecordStatusFilter,
+    RunRepository,
+    RunRow,
+    RunRowStatus,
+    SnapshotRepository,
+    SnapshotRow,
+    SourceRepository,
+    SourceRow,
+    SourceSpecRepository,
+    SourceSpecRow,
+    decode_change_event_cursor,
+    decode_record_cursor,
+    encode_change_event_cursor,
+    encode_record_cursor,
+)
 
 __all__ = [
     "DEFAULT_MIGRATIONS_DIR",
+    "DEFAULT_STALE_RUN_ERROR_MESSAGE",
+    "ChangeEventPage",
+    "ChangeEventRepository",
     "Database",
+    "InvalidCursorError",
+    "RecordPage",
+    "RecordRepository",
+    "RecordStatusFilter",
+    "RunRepository",
+    "RunRow",
+    "RunRowStatus",
+    "SnapshotRepository",
+    "SnapshotRow",
+    "SourceRepository",
+    "SourceRow",
+    "SourceSpecRepository",
+    "SourceSpecRow",
+    "decode_change_event_cursor",
+    "decode_record_cursor",
+    "encode_change_event_cursor",
+    "encode_record_cursor",
     "get_journal_mode",
     "get_schema_version",
     "open_connection",
