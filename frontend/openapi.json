@@ -15,7 +15,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "After"
           },
           "before": {
@@ -28,7 +27,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Before"
           },
           "changed_fields": {
@@ -73,7 +71,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Record Key"
           },
           "run_id": {
@@ -118,7 +115,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Next Cursor"
           },
           "source_id": {
@@ -127,7 +123,7 @@
             "type": "string"
           },
           "total_count": {
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Total Count",
             "type": "integer"
           }
@@ -769,7 +765,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Next Cursor"
           },
           "records": {
@@ -785,7 +780,7 @@
             "type": "string"
           },
           "total_count": {
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Total Count",
             "type": "integer"
           }
@@ -1020,7 +1015,7 @@
         "description": "Result payload returned by ``POST /api/sources/{source_id}/run``.",
         "properties": {
           "changes_detected": {
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Changes Detected",
             "type": "integer"
           },
@@ -1046,7 +1041,7 @@
             "type": "boolean"
           },
           "records_extracted": {
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Records Extracted",
             "type": "integer"
           },
@@ -1129,12 +1124,12 @@
         "description": "Detailed source projection returned by ``GET /api/sources/{source_id}``.",
         "properties": {
           "active_record_count": {
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Active Record Count",
             "type": "integer"
           },
           "active_spec_version": {
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Active Spec Version",
             "type": "integer"
           },
@@ -1143,7 +1138,7 @@
             "type": "boolean"
           },
           "consecutive_suspect_runs": {
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Consecutive Suspect Runs",
             "type": "integer"
           },
@@ -1181,7 +1176,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Last Error Message"
           },
           "last_healthy_at": {
@@ -1194,7 +1188,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Last Healthy At"
           },
           "last_run_at": {
@@ -1207,7 +1200,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Last Run At"
           },
           "last_run_status": {
@@ -1228,7 +1220,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Last Run Status"
           },
           "name": {
@@ -1280,12 +1271,12 @@
         "description": "Summary projection of a monitored source returned by ``GET /api/sources``.",
         "properties": {
           "active_record_count": {
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Active Record Count",
             "type": "integer"
           },
           "active_spec_version": {
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Active Spec Version",
             "type": "integer"
           },
@@ -1294,7 +1285,7 @@
             "type": "boolean"
           },
           "consecutive_suspect_runs": {
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Consecutive Suspect Runs",
             "type": "integer"
           },
@@ -1333,7 +1324,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Last Healthy At"
           },
           "last_run_at": {
@@ -1346,7 +1336,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Last Run At"
           },
           "name": {
@@ -1571,6 +1560,295 @@
         "summary": "Health",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/sources": {
+      "get": {
+        "operationId": "list_sources_api_sources_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SourceSummaryDTO"
+                  },
+                  "title": "Response List Sources Api Sources Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Sources",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}": {
+      "get": {
+        "operationId": "get_source_api_sources__source_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceDetailDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source or active SourceSpec not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Source",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/change-events": {
+      "get": {
+        "operationId": "list_source_change_events_api_sources__source_id__change_events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeEventsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Source Change Events",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/records": {
+      "get": {
+        "operationId": "list_source_records_api_sources__source_id__records_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "active",
+                "gone",
+                "all"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Source Records",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/run": {
+      "post": {
+        "operationId": "trigger_source_run_api_sources__source_id__run_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunTriggerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTriggerResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source or active SourceSpec not found."
+          },
+          "409": {
+            "description": "A run is already in progress for this source."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Trigger Source Run",
+        "tags": [
+          "sources"
         ]
       }
     }

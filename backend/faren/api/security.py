@@ -1,4 +1,4 @@
-"""Pure ASGI localhost security guard for Host, Origin, and Sec-Fetch-Site headers."""
+"""Pure ASGI localhost security guard for Host, Origin, Sec-Fetch-Site, and JSON writes."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 ALLOWED_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 ALLOWED_SEC_FETCH_SITES: frozenset[str] = frozenset({"same-origin", "same-site", "none"})
-DEFAULT_ALLOWED_ORIGIN_PORTS: frozenset[int] = frozenset({8000, 5173})
+MUTATING_HTTP_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+DEFAULT_DEV_UI_PORT: int = 5173
 
 _HOST_FORBIDDEN_CHARS: frozenset[str] = frozenset({"@", "/", "\\", "?", "#", "%"})
 _ORIGIN_FORBIDDEN_CHARS: frozenset[str] = frozenset({"@", "\\", "?", "#", "%"})
@@ -22,14 +23,31 @@ def _has_whitespace_or_control(value: str) -> bool:
     )
 
 
+def _validate_tcp_port(port: int, *, label: str) -> int:
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise ValueError(f"Invalid {label} {port!r}; expected int in 1..65535")
+    return port
+
+
 def validate_port_allowlist(ports: Iterable[int]) -> frozenset[int]:
     """Validate and freeze an allowlist of TCP port numbers (1..65535)."""
     validated: set[int] = set()
     for port in ports:
-        if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
-            raise ValueError(f"Invalid allowed origin port {port!r}; expected int in 1..65535")
-        validated.add(port)
+        validated.add(_validate_tcp_port(port, label="allowed origin port"))
     return frozenset(validated)
+
+
+def build_allowed_origin_ports(
+    bind_port: int,
+    dev_ui_port: int = DEFAULT_DEV_UI_PORT,
+) -> frozenset[int]:
+    """Build the dynamic allowlisted browser Origin port set ``{bind_port, dev_ui_port}``."""
+    valid_bind_port = _validate_tcp_port(bind_port, label="bind_port")
+    valid_dev_ui_port = _validate_tcp_port(dev_ui_port, label="dev_ui_port")
+    return frozenset({valid_bind_port, valid_dev_ui_port})
+
+
+DEFAULT_ALLOWED_ORIGIN_PORTS: frozenset[int] = build_allowed_origin_ports(8000, DEFAULT_DEV_UI_PORT)
 
 
 def _extract_ascii_headers(
@@ -125,12 +143,28 @@ def is_allowed_sec_fetch_site(value: str) -> bool:
     return all(token in ALLOWED_SEC_FETCH_SITES for token in tokens)
 
 
-async def _send_forbidden_http(send: Send, detail: str, *, is_head: bool) -> None:
+def is_json_content_type(value: str) -> bool:
+    """Return True iff the Content-Type media type (before optional ';') is application/json."""
+    if not value or not value.isascii():
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        return False
+    media_type = value.split(";", 1)[0].strip().lower()
+    return media_type == "application/json"
+
+
+async def _send_json_error_http(
+    send: Send,
+    *,
+    status: int,
+    detail: str,
+    is_head: bool,
+) -> None:
     body = json.dumps({"detail": detail}).encode("utf-8")
     await send(
         {
             "type": "http.response.start",
-            "status": 403,
+            "status": status,
             "headers": [
                 (b"content-type", b"application/json"),
                 (b"content-length", str(len(body)).encode("ascii")),
@@ -148,11 +182,17 @@ async def _send_forbidden_http(send: Send, detail: str, *, is_head: bool) -> Non
 
 
 class LocalhostGuardMiddleware:
-    """Pure ASGI middleware enforcing loopback Host, Origin port allowlist, and Sec-Fetch-Site.
+    """Pure ASGI middleware enforcing loopback Host, Origin port allowlist, Sec-Fetch-Site, and JSON writes.
+
+    For any mutating HTTP method (``POST``, ``PUT``, ``PATCH``, ``DELETE``):
+    - Requires exactly one valid allowlisted ``Origin`` header (missing ``Origin`` returns 403
+      even when ``Sec-Fetch-Site: same-site``).
+    - Requires exactly one ``Content-Type`` header whose media type (before optional ``;``)
+      lowercases to ``application/json`` (otherwise returns 415 Unsupported Media Type).
 
     Never emits ``Access-Control-Allow-*`` headers and passes valid requests straight through
     without wrapping or buffering ``receive``/``send`` so SSE streams flush immediately.
-    """
+    """  # noqa: E501
 
     def __init__(
         self,
@@ -171,28 +211,42 @@ class LocalhostGuardMiddleware:
     def _validate_request_headers(
         self,
         raw_headers: Iterable[tuple[bytes, bytes]],
-    ) -> str | None:
-        host_values = _extract_ascii_headers(raw_headers, b"host")
-        if host_values is None or len(host_values) != 1:
-            return "Forbidden Host header"
-        if not is_valid_localhost_host(host_values[0]):
-            return "Forbidden Host header"
+        *,
+        require_origin: bool = False,
+        require_json_content_type: bool = False,
+    ) -> tuple[int, str] | None:
+        headers = list(raw_headers)
 
-        origin_values = _extract_ascii_headers(raw_headers, b"origin")
+        host_values = _extract_ascii_headers(headers, b"host")
+        if host_values is None or len(host_values) != 1:
+            return (403, "Forbidden Host header")
+        if not is_valid_localhost_host(host_values[0]):
+            return (403, "Forbidden Host header")
+
+        origin_values = _extract_ascii_headers(headers, b"origin")
         if origin_values is None or len(origin_values) > 1:
-            return "Forbidden Origin header"
+            return (403, "Forbidden Origin header")
+        if require_origin and len(origin_values) != 1:
+            return (403, "Missing required Origin header")
         if len(origin_values) == 1 and not is_valid_localhost_origin(
             origin_values[0],
             self._allowed_origin_ports,
         ):
-            return "Forbidden Origin header"
+            return (403, "Forbidden Origin header")
 
-        sec_fetch_values = _extract_ascii_headers(raw_headers, b"sec-fetch-site")
+        sec_fetch_values = _extract_ascii_headers(headers, b"sec-fetch-site")
         if sec_fetch_values is None:
-            return "Forbidden Sec-Fetch-Site header"
+            return (403, "Forbidden Sec-Fetch-Site header")
         for value in sec_fetch_values:
             if not is_allowed_sec_fetch_site(value):
-                return "Forbidden Sec-Fetch-Site header"
+                return (403, "Forbidden Sec-Fetch-Site header")
+
+        if require_json_content_type:
+            content_type_values = _extract_ascii_headers(headers, b"content-type")
+            if content_type_values is None or len(content_type_values) != 1:
+                return (415, "Unsupported Media Type; expected Content-Type: application/json")
+            if not is_json_content_type(content_type_values[0]):
+                return (415, "Unsupported Media Type; expected Content-Type: application/json")
 
         return None
 
@@ -203,14 +257,29 @@ class LocalhostGuardMiddleware:
             return
 
         raw_headers: Iterable[tuple[bytes, bytes]] = scope.get("headers", ())
-        rejection = self._validate_request_headers(raw_headers)
-        if rejection is not None:
-            if scope_type == "http":
-                method = str(scope.get("method", "")).upper()
-                await _send_forbidden_http(send, rejection, is_head=method == "HEAD")
-            else:
-                await send({"type": "websocket.close", "code": 1008, "reason": rejection})
-            return
+        if scope_type == "http":
+            method = str(scope.get("method", "")).upper()
+            is_mutating = method in MUTATING_HTTP_METHODS
+            rejection = self._validate_request_headers(
+                raw_headers,
+                require_origin=is_mutating,
+                require_json_content_type=is_mutating,
+            )
+            if rejection is not None:
+                status, detail = rejection
+                await _send_json_error_http(
+                    send,
+                    status=status,
+                    detail=detail,
+                    is_head=method == "HEAD",
+                )
+                return
+        else:
+            rejection = self._validate_request_headers(raw_headers)
+            if rejection is not None:
+                _, detail = rejection
+                await send({"type": "websocket.close", "code": 1008, "reason": detail})
+                return
 
         await self._app(scope, receive, send)
 
@@ -219,8 +288,12 @@ __all__ = [
     "ALLOWED_LOOPBACK_HOSTS",
     "ALLOWED_SEC_FETCH_SITES",
     "DEFAULT_ALLOWED_ORIGIN_PORTS",
+    "DEFAULT_DEV_UI_PORT",
+    "MUTATING_HTTP_METHODS",
     "LocalhostGuardMiddleware",
+    "build_allowed_origin_ports",
     "is_allowed_sec_fetch_site",
+    "is_json_content_type",
     "is_valid_localhost_host",
     "is_valid_localhost_origin",
     "validate_port_allowlist",

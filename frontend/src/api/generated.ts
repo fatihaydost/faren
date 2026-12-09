@@ -38,6 +38,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Sources */
+        get: operations["list_sources_api_sources_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Source */
+        get: operations["get_source_api_sources__source_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/change-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Source Change Events */
+        get: operations["list_source_change_events_api_sources__source_id__change_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Source Records */
+        get: operations["list_source_records_api_sources__source_id__records_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger Source Run */
+        post: operations["trigger_source_run_api_sources__source_id__run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -47,18 +132,12 @@ export interface components {
          * @description Structured change event representation returned by ``GET /api/sources/{source_id}/change-events``.
          */
         ChangeEventDTO: {
-            /**
-             * After
-             * @default null
-             */
-            after: {
+            /** After */
+            after?: {
                 [key: string]: unknown;
             } | null;
-            /**
-             * Before
-             * @default null
-             */
-            before: {
+            /** Before */
+            before?: {
                 [key: string]: unknown;
             } | null;
             /** Changed Fields */
@@ -80,11 +159,8 @@ export interface components {
              * @default false
              */
             quarantined: boolean;
-            /**
-             * Record Key
-             * @default null
-             */
-            record_key: string | null;
+            /** Record Key */
+            record_key?: string | null;
             /** Run Id */
             run_id: string;
             /** Source Id */
@@ -97,11 +173,8 @@ export interface components {
         ChangeEventsListResponse: {
             /** Events */
             events: components["schemas"]["ChangeEventDTO"][];
-            /**
-             * Next Cursor
-             * @default null
-             */
-            next_cursor: string | null;
+            /** Next Cursor */
+            next_cursor?: string | null;
             /** Source Id */
             source_id: string;
             /** Total Count */
@@ -422,11 +495,8 @@ export interface components {
         RecordsListResponse: {
             /** Is Stale */
             is_stale: boolean;
-            /**
-             * Next Cursor
-             * @default null
-             */
-            next_cursor: string | null;
+            /** Next Cursor */
+            next_cursor?: string | null;
             /** Records */
             records: components["schemas"]["RecordDTO"][];
             /** Source Id */
@@ -600,26 +670,14 @@ export interface components {
             health_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
             /** Is Stale */
             is_stale: boolean;
-            /**
-             * Last Error Message
-             * @default null
-             */
-            last_error_message: string | null;
-            /**
-             * Last Healthy At
-             * @default null
-             */
-            last_healthy_at: string | null;
-            /**
-             * Last Run At
-             * @default null
-             */
-            last_run_at: string | null;
-            /**
-             * Last Run Status
-             * @default null
-             */
-            last_run_status: ("running" | "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted") | null;
+            /** Last Error Message */
+            last_error_message?: string | null;
+            /** Last Healthy At */
+            last_healthy_at?: string | null;
+            /** Last Run At */
+            last_run_at?: string | null;
+            /** Last Run Status */
+            last_run_status?: ("running" | "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted") | null;
             /** Name */
             name: string;
             /** Record Key */
@@ -655,16 +713,10 @@ export interface components {
             health_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
             /** Is Stale */
             is_stale: boolean;
-            /**
-             * Last Healthy At
-             * @default null
-             */
-            last_healthy_at: string | null;
-            /**
-             * Last Run At
-             * @default null
-             */
-            last_run_at: string | null;
+            /** Last Healthy At */
+            last_healthy_at?: string | null;
+            /** Last Run At */
+            last_run_at?: string | null;
             /** Name */
             name: string;
             /** Seed Url */
@@ -785,6 +837,196 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    list_sources_api_sources_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceSummaryDTO"][];
+                };
+            };
+        };
+    };
+    get_source_api_sources__source_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceDetailDTO"];
+                };
+            };
+            /** @description Source or active SourceSpec not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_source_change_events_api_sources__source_id__change_events_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeEventsListResponse"];
+                };
+            };
+            /** @description Source not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_source_records_api_sources__source_id__records_get: {
+        parameters: {
+            query?: {
+                status?: "active" | "gone" | "all";
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordsListResponse"];
+                };
+            };
+            /** @description Source not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trigger_source_run_api_sources__source_id__run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunTriggerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTriggerResponse"];
+                };
+            };
+            /** @description Source or active SourceSpec not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A run is already in progress for this source. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

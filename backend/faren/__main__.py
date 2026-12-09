@@ -163,6 +163,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     app = create_app(
         db_path=args.db_path,
         heartbeat_interval_s=args.heartbeat_interval,
+        bind_port=args.port,
     )
     config = uvicorn.Config(
         app,
