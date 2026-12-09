@@ -1,6 +1,6 @@
 {
  "schema": "brand-identity/kit-manifest@1",
- "inputs_sha256": "13018db11f1ddccb937c08b448cb04246cb9a4192525d1ae87ee72622369a803",
+ "inputs_sha256": "93d519721aaf06a72d64940b0eaa86cdfb793c4ab76ac1f4b37d207cca5d3f99",
  "full": true,
  "files": [
   "faren-guidelines.pdf",
@@ -124,7 +124,7 @@
  },
  "targets": {
   "pages": {
-   "inputs_sha256": "13018db11f1ddccb937c08b448cb04246cb9a4192525d1ae87ee72622369a803",
+   "inputs_sha256": "93d519721aaf06a72d64940b0eaa86cdfb793c4ab76ac1f4b37d207cca5d3f99",
    "files": [
     "faren-guidelines.pdf",
     "pages/01-cover.png",
@@ -187,7 +187,7 @@
    "i18n_missing": []
   },
   "fonts": {
-   "inputs_sha256": "13018db11f1ddccb937c08b448cb04246cb9a4192525d1ae87ee72622369a803",
+   "inputs_sha256": "93d519721aaf06a72d64940b0eaa86cdfb793c4ab76ac1f4b37d207cca5d3f99",
    "files": [
     "fonts.md"
    ],
@@ -198,7 +198,7 @@
    "i18n_missing": []
   },
   "tokens": {
-   "inputs_sha256": "13018db11f1ddccb937c08b448cb04246cb9a4192525d1ae87ee72622369a803",
+   "inputs_sha256": "93d519721aaf06a72d64940b0eaa86cdfb793c4ab76ac1f4b37d207cca5d3f99",
    "files": [
     "tokens/fonts.css",
     "tokens/palette.gpl",
@@ -223,7 +223,7 @@
    "i18n_missing": []
   },
   "logo": {
-   "inputs_sha256": "13018db11f1ddccb937c08b448cb04246cb9a4192525d1ae87ee72622369a803",
+   "inputs_sha256": "93d519721aaf06a72d64940b0eaa86cdfb793c4ab76ac1f4b37d207cca5d3f99",
    "files": [
     "logo/app-icon-512.png",
     "logo/app-icon-512.svg",

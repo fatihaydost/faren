@@ -11,7 +11,7 @@
 | Milestone | Scope | Status |
 |---|---|---|
 | Phase 0 | `docs/spec/architecture.md` (`Approved v1`) | `done` |
-| Brand | Brand Identity (`brand-identity`, Set A — Offset, `docs/brand/brand-identity/faren/kit/A/`) | `done` |
+| Brand | Brand Identity (`brand-identity`, Set A — Offset, `#1D4B43` / `#F4F6F5` / `#E0304E`, `docs/brand/brand-identity/faren/kit/A/`) | `done` |
 | Spike 1 | Hardened `--network=none` Docker sandbox + Option A File I/O + RAM load (`ADR-001` Approved) | `done` |
 | Spike 2 | Patch-based `SourceSpec` structured output & `LLMRouter` fallback (`ADR-002` Approved) | `done` |
 | M0 | Walking skeleton, SQLite WAL, core contracts, `FakeLLM`, SSE, Host/Origin guard, CI, neutral React shell | `done` |
@@ -25,7 +25,6 @@
 
 ## Open Risks, Technical Debt & Blockers
 
-- **Brand Accent Distinction (pre-M1):** Set A `#E8412C` is `ΔE2000 2.1` from Visualping `#dd4b34`; measured crimson-vermilion alternative `#E0304E` (`ΔE 11.4`, `4.11:1`) queued for decision before wiring brand tokens in M1.
 - **M0 Deferred Minor Debts (tracked from Fable 5.2 whole-branch review):**
   1. `SourceSpec` and `SandboxRequest` can be hardened with `frozen=True` when mutation guarantees are needed across async tasks (M1/M2).
   2. Disallow `float` fields in `record_key` (or canonicalize `1` vs `1.0` string formatting) before M1 persists record keys to SQLite; enforce timezone-aware `SSEEvent.ts` and add per-event discriminated SSE payload models in M1.

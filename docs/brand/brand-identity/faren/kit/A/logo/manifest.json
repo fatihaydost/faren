@@ -44,7 +44,7 @@
           "ids": [
             "rule-after"
           ],
-          "hex": "#e8412c",
+          "hex": "#e0304e",
           "area": 10401.5
         },
         {
@@ -83,7 +83,7 @@
           "ids": [
             "rule-after"
           ],
-          "hex": "#e8412c",
+          "hex": "#e0304e",
           "area": 10401.5
         },
         {
@@ -172,7 +172,7 @@
           "ids": [
             "rule-after"
           ],
-          "hex": "#e8412c",
+          "hex": "#e0304e",
           "area": 10401.5
         },
         {
@@ -211,7 +211,7 @@
           "ids": [
             "rule-after"
           ],
-          "hex": "#e8412c",
+          "hex": "#e0304e",
           "area": 9641.53
         },
         {
@@ -257,7 +257,7 @@
         368
       ],
       "mode": "light",
-      "ground": "#c42b18",
+      "ground": "#be1a3c",
       "ground_role": "accent",
       "one_color": true,
       "device": null,
@@ -300,7 +300,7 @@
           "ids": [
             "rule-after"
           ],
-          "hex": "#e8412c",
+          "hex": "#e0304e",
           "area": 1065.11
         }
       ]
@@ -331,7 +331,7 @@
           "ids": [
             "rule-after"
           ],
-          "hex": "#e8412c",
+          "hex": "#e0304e",
           "area": 1065.11
         }
       ]
@@ -362,7 +362,7 @@
           "ids": [
             "rule-after"
           ],
-          "hex": "#e8412c",
+          "hex": "#e0304e",
           "area": 1065.11
         }
       ]
@@ -393,7 +393,7 @@
           "ids": [
             "rule-after"
           ],
-          "hex": "#e8412c",
+          "hex": "#e0304e",
           "area": 1065.11
         }
       ]
