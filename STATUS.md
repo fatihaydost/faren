@@ -12,7 +12,7 @@
 |---|---|---|
 | Phase 0 | `docs/spec/architecture.md` (`Approved v1`) | `done` |
 | Brand | Brand Identity (`brand-identity`, Set A — Offset, `docs/brand/brand-identity/faren/kit/A/`) | `done` |
-| Spike 1 | Hardened `--network=none` Docker sandbox + transport + RAM load (`ADR-001`) | `in_progress` |
+| Spike 1 | Hardened `--network=none` Docker sandbox + Option A File I/O + RAM load (`ADR-001` Approved) | `done` |
 | Spike 2 | Patch-based `SourceSpec` structured output & `LLMRouter` fallback (`ADR-002`) | `in_progress` |
 | M0 | Walking skeleton, SQLite WAL, core contracts, `FakeLLM`, SSE, Host/Origin guard, CI, neutral React shell | `pending` |
 | M1 | Single-source LLM-free pipeline, SSRF guard, fixture site, diff + quarantine, live table (`design-taste-frontend`) | `pending` |

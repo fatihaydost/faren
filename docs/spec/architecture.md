@@ -29,7 +29,7 @@ A user describes what they want to track across static websites, RSS/JSON feeds,
 
 ### 1.3 Deployment Model, Scope Boundaries & Non-Goals
 - **v1 Runtime Mode:** Single-user, `127.0.0.1` localhost web app, no login/auth gate in v1. API enforces strict `Host` (`127.0.0.1` / `localhost`) and `Origin` validation with CORS disabled by default to block cross-site/DNS-rebinding triggers from arbitrary browser tabs.
-- **Authenticated Sources (v1):** Supported *only* via secret HTTP headers or cookies injected by the host fetcher; interactive multi-step login flows are out of scope for v1.
+- **Authenticated Sources (v1):** Supported *only* on **Tier 1 HTTP** via secret HTTP headers or cookies injected by the host fetcher (secrets never enter sandboxes or `faren-browser`, as HTTPS `CONNECT` prevents host proxy header injection in Tier 3); interactive multi-step login flows are out of scope for v1.
 - **Non-Goals:**
   - Kubernetes / Helm / multi-node actor clustering.
   - Mandatory Passkey / enterprise OIDC / multi-tenant RBAC.
@@ -112,17 +112,18 @@ Each `SourceSpec` contains:
   - No `fetch`, no `state.get/set`, no `llm`, and no `mcp.call` inside the sandbox. Scripted mode has **strictly `0` LLM calls** (semantic classification belongs exclusively to the change-triggered Analyst on the host).
 - **Untrusted PDF safety:** Raw PDF bytes fetched by the host are converted to text/tables inside the `--network=none` sandbox using `pdfplumber` (MIT) / `pypdfium2` (Apache-2.0) so untrusted PDFs never parse inside the host process.
 
-### 3.3 Hardened Docker Sandbox & Host Transport (Spike 1 Decision)
+### 3.3 Hardened Docker Sandbox & Single-File Transport (Locked in `ADR-001`)
 - Engine runs on the host; **`docker.sock` is never mounted into any container**.
-- Every sandbox container launches with:
+- **Chosen Transport (`ADR-001`, Option A):** Read-only snapshot bind-mount (`/in:ro`) + two pre-created single-file bind-mounts (`/out/output.json:rw`, `/out/logs.jsonl:rw`) onto a `--read-only` `/out` directory (`0555`), bounded by kernel `RLIMIT_FSIZE` (`10 MiB`) + host pre-read `stat()` cap + hardened host Pydantic validation (max record cap, `RecursionError`/giant-int guard).
+- Every sandbox container launches with the exact `ADR-001` flag set:
+  - `--log-driver=none` (plus host bounded `64 KiB` stdout/stderr pipe read)
   - `--network=none`
   - `--cap-drop=ALL`
   - `--security-opt=no-new-privileges`
-  - `--read-only` rootfs + size-bounded `tmpfs /tmp` (e.g., `64m`)
-  - Non-root `--user 1000:1000`
-  - `--memory=512m`, `--cpus=1`, `--pids-limit=64`
-  - Host wall-clock timeout (kills container unconditionally within timeout + 2s).
-- **Transport (decided in Spike 1 / `ADR-001`):** Either a per-run mounted Unix-domain socket broker *or* read-only snapshot bind-mount + bounded output JSON file validated by the host (since the pure extractor model needs only input bundle → `emit(records)` + logs). `ADR-001` will lock the simpler, safer option after benchmarking both.
+  - `--read-only` rootfs + `--tmpfs /tmp:rw,noexec,nosuid,size=64m`
+  - Non-colliding non-root `--user 10001:10001` (`run_dir` `0700`, `/in` `0755`/`0644`, output files `0666`)
+  - `--memory=512m --memory-swap=512m`, `--cpus=1`, `--pids-limit=64`, `--ulimit fsize=10485760:10485760`
+  - Omit `--rm`; enforce host wall-clock timeout, inspect `State.OOMKilled` unconditionally (even on `exit_code == 0`), and `finally: docker rm -f`.
 - **Global Host Concurrency Semaphore:** Max **1 active browser fetch** and max **2 active sandboxes** simultaneously.
 
 ### 3.4 Fetch Tiers, Dedicated `browser` Container & SSRF Guard

@@ -29,6 +29,8 @@ data/
 docs/brand/**/.cache/
 docs/brand/**/site/
 docs/brand/**/sets/
+docs/brand/**/board.html
+docs/brand/**/board.png
 
 # OS / Editors
 .DS_Store
