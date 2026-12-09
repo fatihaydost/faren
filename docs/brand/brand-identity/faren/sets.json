@@ -1,0 +1,339 @@
+{
+ "schema": "brand-identity/sets@1",
+ "sets": [
+  {
+   "identity": {
+    "set": {
+     "id": "A",
+     "name": "Offset",
+     "recommended": true,
+     "mechanism": "Two level rules, the lower one slid one step to the right, show the difference between the last look and this one: the shift draws the mark, one open humanist family keeps every figure plain, and the palette stays still spruce on cool stone until the shifted step lights in vermilion.",
+     "expression_move": "The one shifted rule, the only place vermilion appears.",
+     "differs_by": "Visualping and changedetection.io sit in bright mid-blue, Browse AI in violet, Umpteenth in lime and Lindy in amber; Faren takes a dark spruce on cool stone and holds vermilion back for change alone, and sets an open humanist face where the shelf uses Inter, Satoshi and Bricolage Grotesque."
+    },
+    "axes": {
+     "quiet_loud": -1,
+     "warm_cool": 0,
+     "classic_contemporary": 1,
+     "premium_accessible": 1
+    },
+    "type": {
+     "pairing_mode": "single-family",
+     "display": {
+      "family": "Atkinson Hyperlegible Next",
+      "source": "google",
+      "license": "OFL-1.1",
+      "weights": [
+       700
+      ],
+      "location": {
+       "wght": 700
+      }
+     },
+     "text": {
+      "family": "Atkinson Hyperlegible Next",
+      "source": "google",
+      "license": "OFL-1.1",
+      "weights": [
+       400,
+       600
+      ],
+      "location": {
+       "wght": 400
+      }
+     }
+    },
+    "logo": {
+     "type": "symbol+wordmark",
+     "concept": "Two equal rounded rules, the lower one slid one step to the right: the before and after of a watched page, drawn as the smallest visible change.",
+     "symbol": "logo/symbol.svg",
+     "wordmark": {
+      "text": "Faren",
+      "case": "as-is",
+      "tracking": -10
+     },
+     "colors": {
+      "rule-before": "primary",
+      "rule-after": "brand-2"
+     },
+     "tags": [
+      "abstract-geometric"
+     ],
+     "defect": "The shifted rule resolved to a darker UI tone; it now keeps the exact vermilion brand colour.",
+     "lockup": {
+      "symbol_scale": 1.25
+     },
+     "misuse": [
+      {
+       "do": "stretch"
+      },
+      {
+       "do": "rotate"
+      },
+      {
+       "do": "effects"
+      },
+      {
+       "do": "rearrange"
+      },
+      {
+       "svg": "logo/misuse-1.svg",
+       "label": "Do not line the two rules up: the shift is the mark."
+      },
+      {
+       "svg": "logo/misuse-2.svg",
+       "label": "Do not colour both rules vermilion: only the moved rule signals."
+      }
+     ]
+    },
+    "palette_build": {
+     "strategy": "complement",
+     "light_bg": "#F4F6F5",
+     "neutral_chroma": 0.01
+    },
+    "card": {
+     "ground": "light"
+    },
+    "defaults_used": [],
+    "rationale": [
+     {
+      "claim": "Atkinson Hyperlegible Next separates I, l and 1 and has tabular figures, which matters in price tables and counters like 2/3.",
+      "evidence": "judgement"
+     },
+     {
+      "claim": "No named competitor uses a dark green primary; the nearest rivals are mid-blue, violet, lime and amber.",
+      "evidence": "measured"
+     },
+     {
+      "claim": "Vermilion reserved for change keeps the accent the smallest area in the palette.",
+      "evidence": "practice"
+     }
+    ]
+   },
+   "palette": {
+    "schema": "brand-identity/palette@1",
+    "name": "Offset",
+    "direction": "Spruce and cool stone at rest; vermilion only where something moved.",
+    "brand": [
+     {
+      "id": "brand-1",
+      "hex": "#1D4B43"
+     },
+     {
+      "id": "brand-2",
+      "hex": "#E8412C"
+     }
+    ]
+   },
+   "symbol_svg": "<svg viewBox=\"0 0 100 100\"><rect id=\"rule-before\" x=\"6\" y=\"30\" width=\"70\" height=\"16\" rx=\"8\" data-color=\"primary\"/><rect id=\"rule-after\" x=\"24\" y=\"54\" width=\"70\" height=\"16\" rx=\"8\" data-color=\"brand-2\"/></svg>",
+   "symbol_small_svg": null,
+   "misuse_svgs": {
+    "misuse-1": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path id=\"rule-before\" data-color=\"primary\" d=\"M23 30L77 30C81.418 30 85 33.582 85 38C85 42.418 81.418 46 77 46L23 46C18.582 46 15 42.418 15 38C15 33.582 18.582 30 23 30Z\"/><path id=\"rule-after\" data-color=\"brand-2\" d=\"M23 54L77 54C81.418 54 85 57.582 85 62C85 66.418 81.418 70 77 70L23 70C18.582 70 15 66.418 15 62C15 57.582 18.582 54 23 54Z\"/></svg>",
+    "misuse-2": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path id=\"rule-before\" data-color=\"brand-2\" d=\"M14 30L68 30C72.418 30 76 33.582 76 38C76 42.418 72.418 46 68 46L14 46C9.582 46 6 42.418 6 38C6 33.582 9.582 30 14 30Z\"/><path id=\"rule-after\" data-color=\"brand-2\" d=\"M32 54L86 54C90.418 54 94 57.582 94 62C94 66.418 90.418 70 86 70L32 70C27.582 70 24 66.418 24 62C24 57.582 27.582 54 32 54Z\"/></svg>"
+   }
+  },
+  {
+   "identity": {
+    "set": {
+     "id": "B",
+     "name": "Change Bar",
+     "recommended": false,
+     "mechanism": "The change bar of a revised document, one upright rule in the margin beside the line that moved, sets a news-serif wordmark, a plain reading face for the data and an ink-on-paper palette where only the bar carries colour.",
+     "expression_move": "The serif voice of the name at display size.",
+     "differs_by": "Visualping, Browse AI and changedetection.io present a software dashboard in sans and blue or violet; Faren reads like a revised document in ink on white paper, with a proof-rose change bar. Lindy also uses a serif, but inside a warm amber setting and as its body face; here the serif is voice only and the page stays monochrome."
+    },
+    "axes": {
+     "quiet_loud": -2,
+     "classic_contemporary": -2,
+     "premium_accessible": -1,
+     "friend_authority": 1
+    },
+    "type": {
+     "pairing_mode": "contrast",
+     "display": {
+      "family": "Newsreader",
+      "source": "google",
+      "license": "OFL-1.1",
+      "weights": [
+       500
+      ],
+      "location": {
+       "opsz": 72,
+       "wght": 500
+      }
+     },
+     "text": {
+      "family": "Hanken Grotesk",
+      "source": "google",
+      "license": "OFL-1.1",
+      "weights": [
+       400,
+       600
+      ],
+      "location": {
+       "wght": 400
+      }
+     }
+    },
+    "logo": {
+     "type": "wordmark",
+     "concept": "The name set as a revised line, with an upright change bar in the left margin marking it as the line that moved.",
+     "symbol": null,
+     "wordmark": {
+      "text": "Faren",
+      "case": "as-is",
+      "tracking": -5
+     },
+     "tags": [
+      "letterform"
+     ],
+     "defect": "The change bar matched the cap height and read as a letter I or a text caret; it now runs well past the cap line and baseline at stem weight, and the small F uses the sturdier caption cut."
+    },
+    "palette_build": {
+     "strategy": "mono",
+     "light_bg": "white",
+     "neutral_chroma": 0.006,
+     "accent": "#5C1A3D"
+    },
+    "card": {
+     "ground": "light"
+    },
+    "defaults_used": [],
+    "rationale": [
+     {
+      "claim": "Change bars beside revised lines are an existing document convention, so the mark borrows a real sign of revision rather than a radar or eye icon.",
+      "evidence": "judgement"
+     },
+     {
+      "claim": "A serif at display size with a grotesk for tables keeps figures plain; serif versus sans makes no reading difference at matched x-height.",
+      "evidence": "strong"
+     },
+     {
+      "claim": "Proof rose sits outside every competitor hue sector on the shelf.",
+      "evidence": "measured"
+     }
+    ]
+   },
+   "palette": {
+    "schema": "brand-identity/palette@1",
+    "name": "Change Bar",
+    "direction": "Ink on white paper; proof rose for the change bar only.",
+    "brand": [
+     {
+      "id": "brand-1",
+      "hex": "#A3306A"
+     }
+    ]
+   },
+   "symbol_svg": null,
+   "wordmark_detail_svg": "<svg><rect id=\"change-bar\" x=\"-40\" y=\"-26\" width=\"18\" height=\"152\" data-color=\"primary\"/></svg>",
+   "symbol_small_svg": "<svg viewBox=\"0 0 100 100\"><rect id=\"bar\" x=\"12\" y=\"4\" width=\"15\" height=\"92\" data-color=\"primary\"/><path id=\"letter\" data-glyphs=\"F\" data-x=\"62\" data-baseline=\"82\" data-cap=\"64\" data-anchor=\"middle\" data-wght=\"700\" data-opsz=\"6\" data-color=\"text\"/></svg>"
+  },
+  {
+   "identity": {
+    "set": {
+     "id": "C",
+     "name": "Night Lamp",
+     "recommended": false,
+     "mechanism": "A standby lamp on a dark panel: a deep night ground carries the brand, plain grotesk letters stay quiet, and one apricot lamp lights only where something has changed, including the middle arm of the F.",
+     "expression_move": "The dark night ground as the brand surface.",
+     "differs_by": "Visualping, Browse AI, changedetection.io, Umpteenth and Lindy all present on a white page with a saturated primary; Faren presents on a dark cool ground with a pale apricot lamp, a light warm figure on a dark cool ground."
+    },
+    "axes": {
+     "quiet_loud": 1,
+     "warm_cool": -1,
+     "classic_contemporary": 1,
+     "premium_accessible": -1
+    },
+    "type": {
+     "pairing_mode": "same-designer",
+     "display": {
+      "family": "Funnel Display",
+      "source": "google",
+      "license": "OFL-1.1",
+      "weights": [
+       600
+      ],
+      "location": {
+       "wght": 600
+      }
+     },
+     "text": {
+      "family": "Funnel Sans",
+      "source": "google",
+      "license": "OFL-1.1",
+      "weights": [
+       400,
+       600
+      ],
+      "location": {
+       "wght": 400
+      }
+     }
+    },
+    "logo": {
+     "type": "symbol+wordmark",
+     "concept": "An F whose middle arm is a lit lamp: the letter at rest, with one point of light where the change is.",
+     "symbol": "logo/symbol.svg",
+     "wordmark": {
+      "text": "faren",
+      "case": "lower",
+      "tracking": -15
+     },
+     "colors": {
+      "stem": "text",
+      "arm": "text",
+      "lamp": "brand-2"
+     },
+     "tags": [
+      "letterform"
+     ],
+     "defect": "The lamp resolved to a blue UI accent; it now keeps the apricot brand colour.",
+     "lockup": {
+      "symbol_scale": 1.25
+     }
+    },
+    "palette_build": {
+     "strategy": "mono",
+     "dark_bg": "#121A20",
+     "neutral_chroma": 0.015
+    },
+    "card": {
+     "ground": "dark"
+    },
+    "defaults_used": [],
+    "rationale": [
+     {
+      "claim": "A light warm figure on a dark cool ground is a well-rated colour direction.",
+      "evidence": "strong"
+     },
+     {
+      "claim": "None of the five named competitors uses a dark ground as its main surface.",
+      "evidence": "measured"
+     },
+     {
+      "claim": "A dark ground suits a radar watched for long periods; this is taste, not a measured effect.",
+      "evidence": "judgement"
+     }
+    ]
+   },
+   "palette": {
+    "schema": "brand-identity/palette@1",
+    "name": "Night Lamp",
+    "direction": "Cool night ground, apricot lamp for change.",
+    "brand": [
+     {
+      "id": "brand-1",
+      "hex": "#121A20"
+     },
+     {
+      "id": "brand-2",
+      "hex": "#FFB38A"
+     }
+    ]
+   },
+   "symbol_svg": "<svg viewBox=\"0 0 100 100\"><rect id=\"stem\" x=\"24\" y=\"12\" width=\"17\" height=\"76\" data-color=\"text\"/><rect id=\"arm\" x=\"24\" y=\"12\" width=\"54\" height=\"16\" data-color=\"text\"/><circle id=\"lamp\" cx=\"60\" cy=\"50\" r=\"11\" data-color=\"brand-2\"/></svg>",
+   "symbol_small_svg": null
+  }
+ ]
+}

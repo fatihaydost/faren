@@ -11,7 +11,7 @@
 | Milestone | Scope | Status |
 |---|---|---|
 | Phase 0 | `docs/spec/architecture.md` (`Approved v1`) | `done` |
-| Brand | Brand Identity (`brand-identity`, Opus 5.5 High, `docs/brand/`) | `in_progress` |
+| Brand | Brand Identity (`brand-identity`, Set A — Offset, `docs/brand/brand-identity/faren/kit/A/`) | `done` |
 | Spike 1 | Hardened `--network=none` Docker sandbox + transport + RAM load (`ADR-001`) | `in_progress` |
 | Spike 2 | Patch-based `SourceSpec` structured output & `LLMRouter` fallback (`ADR-002`) | `in_progress` |
 | M0 | Walking skeleton, SQLite WAL, core contracts, `FakeLLM`, SSE, Host/Origin guard, CI, neutral React shell | `pending` |

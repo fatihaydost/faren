@@ -1,0 +1,47 @@
+{
+  "schema": "brand-identity/brief@1",
+  "brand": "Faren",
+  "tagline": "Quiet watch over the web. Signal only when it moves.",
+  "site": null,
+  "languages": [
+    "en",
+    "tr"
+  ],
+  "doc_lang": "en",
+  "numbers": true,
+  "components": {
+    "logo": "new",
+    "type": "new",
+    "palette": "new"
+  },
+  "sources": {},
+  "sets": 3,
+  "sector": "Horizontal result-first live web radar and self-healing autonomous change-intelligence platform (consumer / prosumer / SMB; not devtools, not finance)",
+  "audience": "Everyday users, students and researchers, and SMB owners tracking scholarships, product prices and stock, competitor catalogs and public announcements who want calm clarity, plus power users who open an optional Agent X-Ray drawer",
+  "attributes": [
+    "calm",
+    "trustworthy",
+    "adaptive"
+  ],
+  "competitors": [
+    "https://visualping.io",
+    "https://www.browse.ai",
+    "https://changedetection.io",
+    "https://umpteenth.dev",
+    "https://www.lindy.ai"
+  ],
+  "axes": [],
+  "copy": {
+    "sentence": {
+      "en": "Faren watches your sources silently and wakes an analyst only when something actually changes.",
+      "tr": "Faren kaynaklarını sessizce izler; yalnızca gerçekten bir değişiklik olduğunda seni haberdar eder."
+    },
+    "nav": [
+      "Radars",
+      "Changes",
+      "Approvals",
+      "X-Ray"
+    ],
+    "cta": "New Radar"
+  }
+}

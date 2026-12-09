@@ -1,0 +1,277 @@
+{
+ "schema": "brand-identity/kit-manifest@1",
+ "inputs_sha256": "13018db11f1ddccb937c08b448cb04246cb9a4192525d1ae87ee72622369a803",
+ "full": true,
+ "files": [
+  "faren-guidelines.pdf",
+  "fonts.md",
+  "logo/app-icon-512.png",
+  "logo/app-icon-512.svg",
+  "logo/favicon-16.png",
+  "logo/favicon-16.svg",
+  "logo/favicon-32.png",
+  "logo/favicon-32.svg",
+  "logo/favicon-48.png",
+  "logo/favicon-48.svg",
+  "logo/full-color-dark.png",
+  "logo/full-color-dark.svg",
+  "logo/full-color.png",
+  "logo/full-color.svg",
+  "logo/manifest.json",
+  "logo/master-lockup-horizontal.svg",
+  "logo/master-primary.svg",
+  "logo/master-symbol.svg",
+  "logo/master-wordmark.svg",
+  "logo/on-dark-background.png",
+  "logo/on-dark-background.svg",
+  "logo/on-light-accent.png",
+  "logo/on-light-accent.svg",
+  "logo/on-light-background.png",
+  "logo/on-light-background.svg",
+  "logo/on-light-primary.png",
+  "logo/on-light-primary.svg",
+  "logo/one-color-dark.png",
+  "logo/one-color-dark.svg",
+  "logo/one-color-light.png",
+  "logo/one-color-light.svg",
+  "logo/optics.json",
+  "logo/small-16-one-color-dark.png",
+  "logo/small-16-one-color-dark.svg",
+  "logo/small-16-one-color-light.png",
+  "logo/small-16-one-color-light.svg",
+  "logo/small-32-one-color-dark.png",
+  "logo/small-32-one-color-dark.svg",
+  "logo/small-32-one-color-light.png",
+  "logo/small-32-one-color-light.svg",
+  "logo/symbol-only.png",
+  "logo/symbol-only.svg",
+  "logo/wordmark-glyphs.json",
+  "pages/01-cover.png",
+  "pages/02-idea.png",
+  "pages/03-logo.png",
+  "pages/04-logo-variations.png",
+  "pages/05-logo-on-colour.png",
+  "pages/06-colours.png",
+  "pages/07-typography.png",
+  "pages/08-applications.png",
+  "pages/09-grid.png",
+  "pages/10-dark-mode.png",
+  "pages/11-accessibility.png",
+  "pages/12-iconography.png",
+  "pages/13-imagery.png",
+  "tokens/fonts.css",
+  "tokens/palette.gpl",
+  "tokens/swatches.html",
+  "tokens/tailwind.palette.js",
+  "tokens/tokens.css",
+  "tokens/tokens.dtcg.json",
+  "tokens/tokens.scss"
+ ],
+ "result": {
+  "pages": [
+   "pages/01-cover.png",
+   "pages/02-idea.png",
+   "pages/03-logo.png",
+   "pages/04-logo-variations.png",
+   "pages/05-logo-on-colour.png",
+   "pages/06-colours.png",
+   "pages/07-typography.png",
+   "pages/08-applications.png",
+   "pages/09-grid.png",
+   "pages/10-dark-mode.png",
+   "pages/11-accessibility.png",
+   "pages/12-iconography.png",
+   "pages/13-imagery.png"
+  ],
+  "pdf": "faren-guidelines.pdf",
+  "pdf_fonts": {
+   "fonts": [
+    {
+     "name": "AtkinsonHyperlegibleNext-Bold",
+     "embedded": "FontFile2"
+    },
+    {
+     "name": "AtkinsonHyperlegibleNext-Regular",
+     "embedded": "FontFile2"
+    },
+    {
+     "name": "AtkinsonHyperlegibleNext-SemiBold",
+     "embedded": "FontFile2"
+    }
+   ],
+   "base_fonts": [
+    "AtkinsonHyperlegibleNext-Bold",
+    "AtkinsonHyperlegibleNext-Regular",
+    "AtkinsonHyperlegibleNext-SemiBold"
+   ],
+   "type3": 0,
+   "type3_names": [],
+   "opaque": false
+  },
+  "fonts_md": "fonts.md",
+  "tokens": [
+   "tokens/tokens.css",
+   "tokens/tokens.scss",
+   "tokens/tailwind.palette.js",
+   "tokens/tokens.dtcg.json",
+   "tokens/palette.gpl",
+   "tokens/swatches.html",
+   "tokens/fonts.css"
+  ],
+  "logo": "16 variant(s)",
+  "findings": [],
+  "passed": true
+ },
+ "targets": {
+  "pages": {
+   "inputs_sha256": "13018db11f1ddccb937c08b448cb04246cb9a4192525d1ae87ee72622369a803",
+   "files": [
+    "faren-guidelines.pdf",
+    "pages/01-cover.png",
+    "pages/02-idea.png",
+    "pages/03-logo.png",
+    "pages/04-logo-variations.png",
+    "pages/05-logo-on-colour.png",
+    "pages/06-colours.png",
+    "pages/07-typography.png",
+    "pages/08-applications.png",
+    "pages/09-grid.png",
+    "pages/10-dark-mode.png",
+    "pages/11-accessibility.png",
+    "pages/12-iconography.png",
+    "pages/13-imagery.png"
+   ],
+   "result": {
+    "pages": [
+     "pages/01-cover.png",
+     "pages/02-idea.png",
+     "pages/03-logo.png",
+     "pages/04-logo-variations.png",
+     "pages/05-logo-on-colour.png",
+     "pages/06-colours.png",
+     "pages/07-typography.png",
+     "pages/08-applications.png",
+     "pages/09-grid.png",
+     "pages/10-dark-mode.png",
+     "pages/11-accessibility.png",
+     "pages/12-iconography.png",
+     "pages/13-imagery.png"
+    ],
+    "pdf": "faren-guidelines.pdf",
+    "pdf_fonts": {
+     "fonts": [
+      {
+       "name": "AtkinsonHyperlegibleNext-Bold",
+       "embedded": "FontFile2"
+      },
+      {
+       "name": "AtkinsonHyperlegibleNext-Regular",
+       "embedded": "FontFile2"
+      },
+      {
+       "name": "AtkinsonHyperlegibleNext-SemiBold",
+       "embedded": "FontFile2"
+      }
+     ],
+     "base_fonts": [
+      "AtkinsonHyperlegibleNext-Bold",
+      "AtkinsonHyperlegibleNext-Regular",
+      "AtkinsonHyperlegibleNext-SemiBold"
+     ],
+     "type3": 0,
+     "type3_names": [],
+     "opaque": false
+    },
+    "findings": []
+   },
+   "i18n_missing": []
+  },
+  "fonts": {
+   "inputs_sha256": "13018db11f1ddccb937c08b448cb04246cb9a4192525d1ae87ee72622369a803",
+   "files": [
+    "fonts.md"
+   ],
+   "result": {
+    "fonts_md": "fonts.md",
+    "findings": []
+   },
+   "i18n_missing": []
+  },
+  "tokens": {
+   "inputs_sha256": "13018db11f1ddccb937c08b448cb04246cb9a4192525d1ae87ee72622369a803",
+   "files": [
+    "tokens/fonts.css",
+    "tokens/palette.gpl",
+    "tokens/swatches.html",
+    "tokens/tailwind.palette.js",
+    "tokens/tokens.css",
+    "tokens/tokens.dtcg.json",
+    "tokens/tokens.scss"
+   ],
+   "result": {
+    "tokens": [
+     "tokens/tokens.css",
+     "tokens/tokens.scss",
+     "tokens/tailwind.palette.js",
+     "tokens/tokens.dtcg.json",
+     "tokens/palette.gpl",
+     "tokens/swatches.html",
+     "tokens/fonts.css"
+    ],
+    "findings": []
+   },
+   "i18n_missing": []
+  },
+  "logo": {
+   "inputs_sha256": "13018db11f1ddccb937c08b448cb04246cb9a4192525d1ae87ee72622369a803",
+   "files": [
+    "logo/app-icon-512.png",
+    "logo/app-icon-512.svg",
+    "logo/favicon-16.png",
+    "logo/favicon-16.svg",
+    "logo/favicon-32.png",
+    "logo/favicon-32.svg",
+    "logo/favicon-48.png",
+    "logo/favicon-48.svg",
+    "logo/full-color-dark.png",
+    "logo/full-color-dark.svg",
+    "logo/full-color.png",
+    "logo/full-color.svg",
+    "logo/manifest.json",
+    "logo/master-lockup-horizontal.svg",
+    "logo/master-primary.svg",
+    "logo/master-symbol.svg",
+    "logo/master-wordmark.svg",
+    "logo/on-dark-background.png",
+    "logo/on-dark-background.svg",
+    "logo/on-light-accent.png",
+    "logo/on-light-accent.svg",
+    "logo/on-light-background.png",
+    "logo/on-light-background.svg",
+    "logo/on-light-primary.png",
+    "logo/on-light-primary.svg",
+    "logo/one-color-dark.png",
+    "logo/one-color-dark.svg",
+    "logo/one-color-light.png",
+    "logo/one-color-light.svg",
+    "logo/optics.json",
+    "logo/small-16-one-color-dark.png",
+    "logo/small-16-one-color-dark.svg",
+    "logo/small-16-one-color-light.png",
+    "logo/small-16-one-color-light.svg",
+    "logo/small-32-one-color-dark.png",
+    "logo/small-32-one-color-dark.svg",
+    "logo/small-32-one-color-light.png",
+    "logo/small-32-one-color-light.svg",
+    "logo/symbol-only.png",
+    "logo/symbol-only.svg",
+    "logo/wordmark-glyphs.json"
+   ],
+   "result": {
+    "logo": "16 variant(s)",
+    "findings": []
+   },
+   "i18n_missing": []
+  }
+ }
+}

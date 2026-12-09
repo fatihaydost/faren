@@ -25,6 +25,11 @@ data/
 *.db-shm
 *.sqlite*
 
+# Brand build cache
+docs/brand/**/.cache/
+docs/brand/**/site/
+docs/brand/**/sets/
+
 # OS / Editors
 .DS_Store
 .idea/

@@ -1,0 +1,80 @@
+{
+ "units": "wordmark: cap height 100, cap top y=0, baseline y=100, x from the pen origin; index = data-glyph",
+ "text": "Faren",
+ "glyphs": [
+  {
+   "index": 1,
+   "char": "F",
+   "x0": 8.98,
+   "x1": 79.34,
+   "pen_x": 0.0,
+   "advance": 83.23,
+   "cap_top": 0,
+   "baseline": 100,
+   "stems": [
+    [
+     8.98,
+     30.84
+    ]
+   ]
+  },
+  {
+   "index": 2,
+   "char": "a",
+   "x0": 85.48,
+   "x1": 158.08,
+   "pen_x": 81.74,
+   "advance": 82.63,
+   "cap_top": 0,
+   "baseline": 100,
+   "stems": []
+  },
+  {
+   "index": 3,
+   "char": "r",
+   "x0": 171.41,
+   "x1": 216.17,
+   "pen_x": 162.87,
+   "advance": 54.04,
+   "cap_top": 0,
+   "baseline": 100,
+   "stems": [
+    [
+     171.41,
+     192.23
+    ]
+   ]
+  },
+  {
+   "index": 4,
+   "char": "e",
+   "x0": 219.91,
+   "x1": 296.44,
+   "pen_x": 215.42,
+   "advance": 84.28,
+   "cap_top": 0,
+   "baseline": 100,
+   "stems": []
+  },
+  {
+   "index": 5,
+   "char": "n",
+   "x0": 306.74,
+   "x1": 375.6,
+   "pen_x": 298.2,
+   "advance": 85.48,
+   "cap_top": 0,
+   "baseline": 100,
+   "stems": [
+    [
+     306.74,
+     327.54
+    ],
+    [
+     354.64,
+     375.6
+    ]
+   ]
+  }
+ ]
+}
