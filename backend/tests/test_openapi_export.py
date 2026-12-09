@@ -88,11 +88,13 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         assert dto_name in schemas, f"Missing DTO schema {dto_name!r}"
 
     assert "dev_loopback_allow" in schemas["HealthResponse"]["properties"]
+    assert schemas["HealthResponse"]["properties"]["dev_loopback_allow"].get("default") == []
     assert "next_cursor" in schemas["RecordsListResponse"]["properties"]
     assert "total_count" in schemas["RecordsListResponse"]["properties"]
     assert "is_stale" in schemas["RecordsListResponse"]["properties"]
     assert "next_cursor" in schemas["ChangeEventsListResponse"]["properties"]
     assert "total_count" in schemas["ChangeEventsListResponse"]["properties"]
+    assert "last_run_status" in schemas["SourceSummaryDTO"]["properties"]
     assert "last_run_status" in schemas["SourceDetailDTO"]["properties"]
     assert "last_error_message" in schemas["SourceDetailDTO"]["properties"]
     assert "is_stale" in schemas["SourceDetailDTO"]["properties"]

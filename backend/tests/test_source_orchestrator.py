@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import functools
 import hashlib
+import logging
 import sqlite3
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime, timedelta
@@ -124,7 +127,7 @@ class _BlockingFetcher:
 
 
 class _CrashingSnapshotStore:
-    """SnapshotStore proxy that can inject crashes on save_bundle or prune_source."""
+    """SnapshotStore proxy that can inject crashes on save_bundle or prune methods."""
 
     def __init__(
         self,
@@ -153,6 +156,38 @@ class _CrashingSnapshotStore:
             documents,
             fetched_at=fetched_at,
             bundle_id=bundle_id,
+        )
+
+    def prune_source_db(
+        self,
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        now: datetime,
+        protected_bundle_ids: AbstractSet[str] = frozenset(),
+    ) -> list[str]:
+        self.prune_calls.append((source_id, frozenset(protected_bundle_ids)))
+        if self.prune_error is not None:
+            raise self.prune_error
+        return self._inner.prune_source_db(
+            conn,
+            source_id,
+            now=now,
+            protected_bundle_ids=protected_bundle_ids,
+        )
+
+    def cleanup_pruned_and_orphan_files(
+        self,
+        source_id: str,
+        pruned_bundle_ids: Sequence[str],
+        remaining_bundle_ids: AbstractSet[str],
+    ) -> list[str]:
+        if self.prune_error is not None:
+            raise self.prune_error
+        return self._inner.cleanup_pruned_and_orphan_files(
+            source_id,
+            pruned_bundle_ids,
+            remaining_bundle_ids,
         )
 
     def prune_source(
@@ -1251,5 +1286,415 @@ async def test_orchestrator_wires_real_tier1_fetcher_snapshot_store_runner_and_e
             "diff.computed",
             "run.finished",
         ]
+    finally:
+        await db.close()
+
+
+async def test_orchestrator_sanitizes_sandbox_traceback_and_host_paths_in_db_and_incident(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Failing extractor traceback with host paths stores only a safe single-line summary."""
+    db_path = tmp_path / "sanitize.db"
+    db = Database(db_path)
+    await db.initialize()
+    try:
+        await _seed_source(db, "src_sanitize")
+        store = SnapshotStore(tmp_path / "snapshots")
+        fetcher = _ScriptedFixtureFetcher("v1")
+        spy = _CommitCheckingSpyPublisher(db_path)
+        clock = _AdvancingClock()
+
+        raw_traceback = (
+            "Traceback (most recent call last):\n"
+            '  File "/home/user/secret/file.py", line 42, in extract\n'
+            '    raise ValueError("Missing #announcements-list")\n'
+            "ValueError: Missing #announcements-list\n"
+        )
+        runner = _StaticSandboxRunner(
+            SandboxRunResult(
+                status="extractor_error",
+                records=[],
+                exit_code=1,
+                duration_s=0.05,
+                stderr_tail=raw_traceback,
+            )
+        )
+        orch = _build_orchestrator(
+            db,
+            store,
+            fetcher,
+            spy,
+            sandbox_runner=runner,
+            llm=ForbiddenLLM(),
+            clock=clock,
+        )
+
+        # Escalate to needs_attention across 3 consecutive failures so an incident row is created.
+        with caplog.at_level(logging.WARNING, logger="faren.sources.orchestrator"):
+            r1 = await orch.run_source("src_sanitize")
+            # Run 2: exception message itself contains a host path; path must be redacted.
+            runner.result = SandboxRunResult(
+                status="extractor_error",
+                records=[],
+                exit_code=1,
+                duration_s=0.05,
+                stderr_tail=(
+                    "Traceback (most recent call last):\n"
+                    '  File "/home/user/secret/file.py", line 17, in parse\n'
+                    '    open("/home/user/secret/file.py")\n'
+                    "FileNotFoundError: missing '/home/user/secret/file.py'\n"
+                ),
+            )
+            r2 = await orch.run_source("src_sanitize")
+            # Run 3: back to raw_traceback -> triggers escalation incident.
+            runner.result = SandboxRunResult(
+                status="extractor_error",
+                records=[],
+                exit_code=1,
+                duration_s=0.05,
+                stderr_tail=raw_traceback,
+            )
+            r3 = await orch.run_source("src_sanitize")
+
+        # Full traceback is logged on host at WARNING level.
+        assert any("/home/user/secret/file.py" in rec.message for rec in caplog.records)
+
+        # Run 1 & Run 3: single-line clean summary with ZERO '/' file paths and ZERO 'Traceback'.
+        for res in (r1, r3):
+            assert res.error_message == "ValueError: Missing #announcements-list"
+            assert "\n" not in res.error_message
+            assert "/" not in res.error_message
+            assert "Traceback" not in res.error_message
+            run_row = await db.run(functools.partial(RunRepository.get, run_id=res.run_id))
+            assert run_row is not None
+            assert run_row.error_message == "ValueError: Missing #announcements-list"
+
+        # Run 2: host path inside exception message itself is redacted too.
+        assert r2.error_message is not None
+        assert "\n" not in r2.error_message
+        assert "/" not in r2.error_message
+        assert "secret" not in r2.error_message
+        assert "Traceback" not in r2.error_message
+        assert "FileNotFoundError" in r2.error_message
+
+        # Escalation incident stores ONLY the sanitized single-line summary in after['detail'].
+        incidents = await db.run(lambda conn: ChangeEventRepository.list_for_run(conn, r3.run_id))
+        assert len(incidents) == 1
+        assert incidents[0].kind == "incident"
+        assert incidents[0].after is not None
+        detail = str(incidents[0].after["detail"])
+        assert detail == "ValueError: Missing #announcements-list"
+        assert "\n" not in detail
+        assert "/" not in detail
+        assert "Traceback" not in detail
+
+        # Run 4: empty stderr and overly long error messages are handled safely & capped at 300.
+        runner.result = SandboxRunResult(
+            status="extractor_error",
+            records=[],
+            exit_code=1,
+            duration_s=0.01,
+            stderr_tail="   \n  ",
+        )
+        r4 = await orch.run_source("src_sanitize")
+        assert r4.error_message == "Extractor failed with status=extractor_error"
+
+        runner.result = SandboxRunResult(
+            status="extractor_error",
+            records=[],
+            exit_code=1,
+            duration_s=0.01,
+            stderr_tail="ValueError: " + ("x" * 500),
+        )
+        r5 = await orch.run_source("src_sanitize")
+        assert r5.error_message is not None
+        assert len(r5.error_message) <= 300
+    finally:
+        await db.close()
+
+
+async def test_orchestrator_rereads_source_row_inside_stage2_stage4_stage5_commits(
+    tmp_path: Path,
+) -> None:
+    """Concurrent metadata edits during fetch are preserved by Stage 2, Stage 4, and Stage 5."""
+    db_path = tmp_path / "reread.db"
+    db = Database(db_path)
+    await db.initialize()
+    try:
+        spec_v1 = await _seed_source(db, "src_concurrent_meta")
+        spec_v2 = spec_v1.model_copy(update={"version": 2, "author": "manual"})
+
+        async def _mutate_source(new_name: str, *, bump_spec_v2: bool = False) -> None:
+            def _tx(conn: sqlite3.Connection) -> None:
+                if bump_spec_v2:
+                    SourceSpecRepository.insert(
+                        conn,
+                        "src_concurrent_meta",
+                        spec_v2,
+                        created_at=_T0,
+                    )
+                row = SourceRepository.get(conn, "src_concurrent_meta")
+                assert row is not None
+                SourceRepository.update(
+                    conn,
+                    row.model_copy(
+                        update={
+                            "name": new_name,
+                            "active_spec_version": 2 if bump_spec_v2 else row.active_spec_version,
+                        }
+                    ),
+                )
+
+            await db.run(_tx)
+
+        class _HookedFetcher:
+            def __init__(self) -> None:
+                self.mode: FixtureMode = "v1"
+                self.error: FetchError | None = None
+                self.on_fetch: Callable[[], Any] | None = None
+
+            async def fetch_plan(self, plan: FetchPlan) -> list[FetchedDocument]:
+                if self.on_fetch is not None:
+                    await self.on_fetch()
+                if self.error is not None:
+                    raise self.error
+                html_bytes = render_fixture_html(self.mode).encode("utf-8")
+                return [
+                    FetchedDocument(
+                        url=plan.seed_urls[0],
+                        status_code=200,
+                        content_type="text/html; charset=utf-8",
+                        raw_bytes=html_bytes,
+                        sha256=hashlib.sha256(html_bytes).hexdigest(),
+                    )
+                ]
+
+        store = SnapshotStore(tmp_path / "snapshots")
+        fetcher = _HookedFetcher()
+        spy = _CommitCheckingSpyPublisher(db_path)
+        clock = _AdvancingClock()
+        runner = BuiltinExtractorRunner(create_default_builtin_registry(), store.open_reader)
+        orch = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=runner,
+            event_publisher=spy,
+            llm=ForbiddenLLM(),
+            clock=clock,
+        )
+
+        # Stage 5 (ok) preserves concurrent name + active_spec_version=2 edit.
+        fetcher.on_fetch = lambda: _mutate_source("Renamed During Stage 5", bump_spec_v2=True)
+        res_ok = await orch.run_source("src_concurrent_meta")
+        assert res_ok.status == "ok"
+        row_after_s5 = await db.run(lambda conn: SourceRepository.get(conn, "src_concurrent_meta"))
+        assert row_after_s5 is not None
+        assert row_after_s5.name == "Renamed During Stage 5"
+        assert row_after_s5.active_spec_version == 2
+        assert row_after_s5.baseline_established is True
+
+        # Stage 2 (fetch_error) preserves concurrent name edit.
+        fetcher.error = FetchError("http_status", _BASE_URL, "Forbidden", status_code=403)
+        fetcher.on_fetch = lambda: _mutate_source("Renamed During Stage 2")
+        res_fe = await orch.run_source("src_concurrent_meta")
+        assert res_fe.status == "fetch_error"
+        row_after_s2 = await db.run(lambda conn: SourceRepository.get(conn, "src_concurrent_meta"))
+        assert row_after_s2 is not None
+        assert row_after_s2.name == "Renamed During Stage 2"
+        assert row_after_s2.active_spec_version == 2
+
+        # Stage 4 (extract_error) preserves concurrent name edit.
+        fetcher.error = None
+        fetcher.mode = "v3_layout"
+        fetcher.on_fetch = lambda: _mutate_source("Renamed During Stage 4")
+        res_ee = await orch.run_source("src_concurrent_meta")
+        assert res_ee.status == "extract_error"
+        row_after_s4 = await db.run(lambda conn: SourceRepository.get(conn, "src_concurrent_meta"))
+        assert row_after_s4 is not None
+        assert row_after_s4.name == "Renamed During Stage 4"
+        assert row_after_s4.active_spec_version == 2
+        assert row_after_s4.health_state == "suspect"
+        runner.close(wait=True)
+    finally:
+        await db.close()
+
+
+async def test_orchestrator_safe_publish_prevents_raising_publisher_from_corrupting_committed_run(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A raising EventPublisher never marks a committed run interrupted or skips pruning."""
+    db_path = tmp_path / "raising_pub.db"
+    db = Database(db_path)
+    await db.initialize()
+    try:
+        await _seed_source(db, "src_pub_err")
+        real_store = SnapshotStore(tmp_path / "snapshots")
+        spy_store = _CrashingSnapshotStore(real_store)
+        fetcher = _ScriptedFixtureFetcher("v1")
+
+        class _RaisingPublisher:
+            def __init__(self) -> None:
+                self.attempts: list[str] = []
+
+            def publish(self, event: SSEEvent) -> int:
+                self.attempts.append(event.type)
+                raise RuntimeError("event bus exploded")
+
+        bad_pub = _RaisingPublisher()
+        runner = BuiltinExtractorRunner(create_default_builtin_registry(), real_store.open_reader)
+        orch = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=spy_store,
+            sandbox_runner=runner,
+            event_publisher=bad_pub,
+            llm=ForbiddenLLM(),
+            clock=_AdvancingClock(),
+        )
+
+        with caplog.at_level(logging.WARNING, logger="faren.sources.orchestrator"):
+            result = await orch.run_source("src_pub_err")
+
+        assert result.status == "ok"
+        assert result.records_extracted == 6
+        assert bad_pub.attempts == [
+            "run.started",
+            "fetch.completed",
+            "extract.completed",
+            "diff.computed",
+            "run.finished",
+        ]
+        # Committed SQLite run row MUST remain 'ok', never corrupted to 'interrupted'.
+        persisted_run = await db.run(lambda conn: RunRepository.get(conn, result.run_id))
+        assert persisted_run is not None
+        assert persisted_run.status == "ok"
+        active_records = await db.run(
+            lambda conn: RecordRepository.list_all(conn, "src_pub_err", status="active")
+        )
+        assert len(active_records) == 6
+        # Post-commit pruning STILL executed despite publish failures.
+        assert len(spy_store.prune_calls) == 1
+        assert any("Failed to publish SSE event" in rec.message for rec in caplog.records)
+        runner.close(wait=True)
+    finally:
+        await db.close()
+
+
+async def test_orchestrator_offloads_save_bundle_and_commits_prune_before_unlinking_files(
+    tmp_path: Path,
+) -> None:
+    """save_bundle and post-commit file cleanup run off-loop; DB prune commits before unlink."""
+    db_path = tmp_path / "commit_prune.db"
+    db = Database(db_path)
+    await db.initialize()
+    try:
+        await _seed_source(db, "src_prune_order")
+        real_store = SnapshotStore(tmp_path / "snapshots")
+
+        # Seed 55 old snapshots (45 days ago) so the run triggers actual DB pruning!
+        old_base = _T0 - timedelta(days=45)
+        for idx in range(55):
+            raw = f"<html>old-{idx}</html>".encode()
+            old_doc = FetchedDocument(
+                url=_BASE_URL,
+                status_code=200,
+                content_type="text/html",
+                raw_bytes=raw,
+                sha256=hashlib.sha256(raw).hexdigest(),
+            )
+            old_bundle = real_store.save_bundle(
+                "src_prune_order",
+                [old_doc],
+                fetched_at=old_base + timedelta(seconds=idx),
+                bundle_id=f"old_{idx:03d}",
+            )
+            await db.run(functools.partial(SnapshotRepository.insert, bundle=old_bundle))
+
+        loop_thread_id = threading.get_ident()
+        save_thread_ids: list[int] = []
+        cleanup_thread_ids: list[int] = []
+        pruned_ids_seen_at_cleanup: list[str] = []
+
+        class _OrderCheckingStore:
+            def save_bundle(
+                self,
+                source_id: str,
+                documents: Sequence[FetchedDocument],
+                *,
+                fetched_at: datetime,
+                bundle_id: str | None = None,
+            ) -> SnapshotBundle:
+                save_thread_ids.append(threading.get_ident())
+                return real_store.save_bundle(
+                    source_id,
+                    documents,
+                    fetched_at=fetched_at,
+                    bundle_id=bundle_id,
+                )
+
+            def prune_source_db(
+                self,
+                conn: sqlite3.Connection,
+                source_id: str,
+                *,
+                now: datetime,
+                protected_bundle_ids: AbstractSet[str] = frozenset(),
+            ) -> list[str]:
+                return real_store.prune_source_db(
+                    conn,
+                    source_id,
+                    now=now,
+                    protected_bundle_ids=protected_bundle_ids,
+                )
+
+            def cleanup_pruned_and_orphan_files(
+                self,
+                source_id: str,
+                pruned_bundle_ids: Sequence[str],
+                remaining_bundle_ids: AbstractSet[str],
+            ) -> list[str]:
+                cleanup_thread_ids.append(threading.get_ident())
+                pruned_ids_seen_at_cleanup.extend(pruned_bundle_ids)
+                # Verify SQLite ALREADY committed the deletes BEFORE any disk unlink!
+                ro = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+                ro.row_factory = sqlite3.Row
+                try:
+                    for bid in pruned_bundle_ids:
+                        assert SnapshotRepository.get(ro, bid) is None, (
+                            f"Snapshot {bid} still visible in SQLite before file unlink!"
+                        )
+                finally:
+                    ro.close()
+                return real_store.cleanup_pruned_and_orphan_files(
+                    source_id,
+                    pruned_bundle_ids,
+                    remaining_bundle_ids,
+                )
+
+        fetcher = _ScriptedFixtureFetcher("v1")
+        spy = _CommitCheckingSpyPublisher(db_path)
+        runner = BuiltinExtractorRunner(create_default_builtin_registry(), real_store.open_reader)
+        orch = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=_OrderCheckingStore(),
+            sandbox_runner=runner,
+            event_publisher=spy,
+            llm=ForbiddenLLM(),
+            clock=_AdvancingClock(),
+        )
+
+        res = await orch.run_source("src_prune_order")
+        assert res.status == "ok"
+        assert save_thread_ids and all(tid != loop_thread_id for tid in save_thread_ids)
+        assert cleanup_thread_ids and all(tid != loop_thread_id for tid in cleanup_thread_ids)
+        # 55 old + 1 new = 56 snapshots -> oldest 6 pruned (keep latest 50).
+        assert len(pruned_ids_seen_at_cleanup) == 6
+        for bid in pruned_ids_seen_at_cleanup:
+            assert not (tmp_path / "snapshots" / "src_prune_order" / bid).exists()
+        runner.close(wait=True)
     finally:
         await db.close()

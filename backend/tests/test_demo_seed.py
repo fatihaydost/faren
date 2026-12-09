@@ -450,23 +450,67 @@ async def test_serve_demo_runs_both_servers_executes_real_run_and_shuts_down_cle
         fixture_sock.close()
 
 
-async def test_seed_demo_source_warns_without_mutating_when_fixture_url_differs(
+async def test_seed_demo_source_appends_immutable_spec_version_when_fixture_port_changes(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Re-seeding an existing DB against a different fixture port logs a warning and keeps v1."""
+    """Re-seeding against a new fixture port appends immutable v2, preserves v1 & runtime state."""
     db = Database(tmp_path / "demo-port-change.db")
     await db.initialize()
     try:
         await seed_demo_source(db, fixture_base_url="http://127.0.0.1:8765")
+
+        # Mutate runtime state before switching fixture port.
+        def _mark_runtime_state(conn: sqlite3.Connection) -> None:
+            current = SourceRepository.get(conn, DEMO_SOURCE_ID)
+            assert current is not None
+            SourceRepository.update(
+                conn,
+                current.model_copy(
+                    update={
+                        "baseline_established": True,
+                        "health_state": "suspect",
+                        "consecutive_suspect_runs": 2,
+                    }
+                ),
+            )
+
+        await db.run(_mark_runtime_state)
+
         with caplog.at_level(logging.WARNING, logger="faren.demo"):
-            source_id = await seed_demo_source(db, fixture_base_url="http://127.0.0.1:8766")
+            source_id = await seed_demo_source(db, fixture_base_url="http://127.0.0.1:9000")
 
         assert source_id == DEMO_SOURCE_ID
-        assert any("8765" in rec.message and "8766" in rec.message for rec in caplog.records)
+        assert any("8765" in rec.message and "9000" in rec.message for rec in caplog.records)
+
+        source_after = await db.run(lambda conn: SourceRepository.get(conn, source_id))
+        assert source_after is not None
+        assert source_after.active_spec_version == 2
+        assert source_after.baseline_established is True
+        assert source_after.health_state == "suspect"
+        assert source_after.consecutive_suspect_runs == 2
+
+        specs = await db.run(lambda conn: SourceSpecRepository.list_for_source(conn, source_id))
+        assert [row.version for row in specs] == [1, 2]
+        # v1 remains 100% immutable!
+        assert specs[0].spec.fetch_plan.seed_urls == ["http://127.0.0.1:8765/announcements"]
+        # v2 points to the new fixture port with author="manual".
+        assert specs[1].spec.version == 2
+        assert specs[1].spec.author == "manual"
+        assert specs[1].spec.fetch_plan.seed_urls == ["http://127.0.0.1:9000/announcements"]
+
         active_spec = await db.run(lambda conn: SourceSpecRepository.get_active(conn, source_id))
         assert active_spec is not None
-        assert active_spec.fetch_plan.seed_urls == ["http://127.0.0.1:8765/announcements"]
+        assert active_spec.version == 2
+        assert active_spec.fetch_plan.seed_urls == ["http://127.0.0.1:9000/announcements"]
+
+        # Re-seeding again on the SAME new port 9000 is idempotent (stays at v2, no v3).
+        again_id = await seed_demo_source(db, fixture_base_url="http://127.0.0.1:9000")
+        assert again_id == DEMO_SOURCE_ID
+        specs_after = await db.run(
+            lambda conn: SourceSpecRepository.list_for_source(conn, source_id)
+        )
+        assert [row.version for row in specs_after] == [1, 2]
     finally:
         await db.close()
 

@@ -332,7 +332,7 @@ class Tier1HttpFetcher:
                 documents.append(doc)
                 if len(documents) >= plan.max_pages:
                     break
-                next_url = _extract_next_link(doc, pagination.selector)
+                next_url = await asyncio.to_thread(_extract_next_link, doc, pagination.selector)
         return documents
 
 

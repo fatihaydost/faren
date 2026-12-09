@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sqlite3
 import statistics
 from collections.abc import Callable, Sequence
@@ -15,6 +16,7 @@ from typing import Any, Protocol, runtime_checkable
 from faren.events import (
     EventPublisher,
     ExtractEventStatus,
+    SSEEvent,
     make_diff_computed_event,
     make_extract_completed_event,
     make_fetch_completed_event,
@@ -53,6 +55,19 @@ logger = logging.getLogger(__name__)
 
 _EPOCH: datetime = datetime(1970, 1, 1, tzinfo=UTC)
 _ROLLING_MEDIAN_WINDOW: int = 10
+_MAX_ERROR_SUMMARY_CHARS: int = 300
+_TRACEBACK_FRAME_RE: re.Pattern[str] = re.compile(r'^\s*File\s+"[^"]+",\s+line\s+\d+')
+_CARET_LINE_RE: re.Pattern[str] = re.compile(r"^[~^\s]+$")
+_URL_OR_HOST_PATH_RE: re.Pattern[str] = re.compile(
+    r"(?P<url>https?://[^\s'\"<>]+)"
+    r"|(?P<winpath>[A-Za-z]:\\(?:[^\s'\"<>\\]+\\)*[^\s'\"<>\\]+)"
+    r"|(?P<posixpath>(?<![A-Za-z0-9_<:/])/(?:[A-Za-z0-9_.+-]+/)+[A-Za-z0-9_.+-]*)"
+)
+_TRACEBACK_BANNER_PREFIXES: tuple[str, ...] = (
+    "Traceback (most recent call last):",
+    "During handling of the above exception, another exception occurred:",
+    "The above exception was the direct cause of the following exception:",
+)
 
 
 class SourceNotFoundError(Exception):
@@ -95,15 +110,24 @@ class SnapshotStoreProtocol(Protocol):
         """Persist fetched documents on disk and return their immutable ``SnapshotBundle``."""
         ...
 
-    def prune_source(
+    def prune_source_db(
         self,
         conn: sqlite3.Connection,
         source_id: str,
         *,
         now: datetime,
         protected_bundle_ids: AbstractSet[str] = frozenset(),
-    ) -> tuple[list[str], list[str]]:
-        """Prune expired snapshots in DB + disk and sweep orphan directories."""
+    ) -> list[str]:
+        """Delete expired snapshot rows inside the caller-owned SQLite transaction."""
+        ...
+
+    def cleanup_pruned_and_orphan_files(
+        self,
+        source_id: str,
+        pruned_bundle_ids: Sequence[str],
+        remaining_bundle_ids: AbstractSet[str],
+    ) -> list[str]:
+        """Unlink pruned bundle directories and sweep orphan dirs strictly after DB commit."""
         ...
 
 
@@ -174,11 +198,63 @@ def _map_stage5_run_status(kind: AnomalyKind, next_state: HealthState) -> RunSta
     return "quarantined"
 
 
+def _redact_host_paths(text: str) -> str:
+    """Redact POSIX and Windows host filesystem paths while keeping http(s) URLs intact."""
+
+    def _replace(match: re.Match[str]) -> str:
+        url = match.group("url")
+        if url is not None:
+            return url
+        return "<path>"
+
+    return _URL_OR_HOST_PATH_RE.sub(_replace, text)
+
+
+def _truncate_error_summary(text: str) -> str:
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= _MAX_ERROR_SUMMARY_CHARS:
+        return collapsed
+    return collapsed[: _MAX_ERROR_SUMMARY_CHARS - 3].rstrip() + "..."
+
+
+def _summarize_sandbox_error(status: str, stderr_tail: str) -> str:
+    """Extract a single-line safe summary from sandbox stderr without tracebacks or host paths."""
+    fallback = f"Extractor failed with status={status}"
+    if not stderr_tail or not stderr_tail.strip():
+        return fallback
+
+    candidate_lines: list[str] = []
+    in_frame = False
+    for raw_line in stderr_tail.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if any(stripped.startswith(prefix) for prefix in _TRACEBACK_BANNER_PREFIXES):
+            in_frame = False
+            continue
+        if _TRACEBACK_FRAME_RE.match(raw_line) is not None:
+            in_frame = True
+            continue
+        if in_frame and (raw_line[0].isspace() or _CARET_LINE_RE.fullmatch(stripped) is not None):
+            continue
+        in_frame = False
+        if _CARET_LINE_RE.fullmatch(stripped) is not None:
+            continue
+        candidate_lines.append(stripped)
+
+    if not candidate_lines:
+        return fallback
+
+    summary = _truncate_error_summary(_redact_host_paths(candidate_lines[-1]))
+    if not summary or summary.lower().startswith("traceback"):
+        return fallback
+    return summary
+
+
 def _format_exception_message(exc: BaseException) -> str:
     detail = str(exc).strip()
-    if detail:
-        return f"{type(exc).__name__}: {detail}"
-    return type(exc).__name__
+    raw = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+    return _truncate_error_summary(_redact_host_paths(raw))
 
 
 class SourceRunOrchestrator:
@@ -253,6 +329,19 @@ class SourceRunOrchestrator:
             return new_ulid(_datetime_to_epoch_ms(ts))
         return new_ulid()
 
+    def _safe_publish(self, event: SSEEvent) -> None:
+        """Publish an SSE event defensively so publisher errors never corrupt committed runs."""
+        try:
+            self._event_publisher.publish(event)
+        except Exception:
+            logger.warning(
+                "Failed to publish SSE event %s for run %s (source %s)",
+                event.type,
+                event.run_id,
+                event.source_id,
+                exc_info=True,
+            )
+
     async def run_source(self, source_id: str) -> RunResult:
         """Execute a full crash-safe monitoring run for ``source_id`` and return ``RunResult``."""
         lock = self._locks.setdefault(source_id, asyncio.Lock())
@@ -297,7 +386,7 @@ class SourceRunOrchestrator:
         run_finalized = False
         try:
             # Post-commit SSE: run.started
-            self._event_publisher.publish(
+            self._safe_publish(
                 make_run_started_event(
                     source.source_id,
                     run_id,
@@ -315,27 +404,35 @@ class SourceRunOrchestrator:
                 finished_at = self._effective_finished_at(started_at)
                 duration_ms = self._duration_ms(started_at, finished_at)
                 error_message = str(fetch_err).strip() or fetch_err.code
-                # Delegate through health state machine to guarantee fetch_error preserves state.
-                fetch_transition = compute_next_health(
-                    source.health_state,
-                    source.consecutive_suspect_runs,
-                    outcome="fetch_error",
-                    suspect_escalation_threshold=self._suspect_escalation_threshold,
-                )
 
                 def _commit_fetch_error(conn: sqlite3.Connection) -> tuple[SourceRow, RunRow]:
-                    updated_source = source.model_copy(
+                    current_source = SourceRepository.get(conn, source.source_id)
+                    if current_source is None:
+                        raise SourceNotFoundError(source.source_id)
+                    # Delegate through health state machine to guarantee fetch_error preserves
+                    # state against the latest persisted source row.
+                    fetch_transition = compute_next_health(
+                        current_source.health_state,
+                        current_source.consecutive_suspect_runs,
+                        outcome="fetch_error",
+                        suspect_escalation_threshold=self._suspect_escalation_threshold,
+                    )
+                    updated_source = current_source.model_copy(
                         update={
                             "health_state": fetch_transition.next_state,
                             "consecutive_suspect_runs": fetch_transition.next_consecutive_suspect,
                             "last_run_at": finished_at,
-                            "updated_at": max(finished_at, source.created_at, source.updated_at),
+                            "updated_at": max(
+                                finished_at,
+                                current_source.created_at,
+                                current_source.updated_at,
+                            ),
                         }
                     )
                     SourceRepository.update(conn, updated_source)
                     final_run = RunRow(
                         run_id=run_id,
-                        source_id=source.source_id,
+                        source_id=current_source.source_id,
                         spec_version=spec.version,
                         status="fetch_error",
                         started_at=started_at,
@@ -355,7 +452,7 @@ class SourceRunOrchestrator:
                 run_finalized = True
 
                 # Post-commit SSE: fetch.completed(fetch_error) + run.finished(fetch_error)
-                self._event_publisher.publish(
+                self._safe_publish(
                     make_fetch_completed_event(
                         source.source_id,
                         run_id,
@@ -367,7 +464,7 @@ class SourceRunOrchestrator:
                         now=finished_at,
                     )
                 )
-                self._event_publisher.publish(
+                self._safe_publish(
                     make_run_finished_event(
                         source.source_id,
                         run_id,
@@ -385,14 +482,15 @@ class SourceRunOrchestrator:
 
             # Stage 3: Save snapshot bytes to disk + insert SnapshotRow -> COMMIT -> publish.
             fetched_at = self._effective_finished_at(started_at)
-            bundle = self._snapshot_store.save_bundle(
+            bundle = await asyncio.to_thread(
+                self._snapshot_store.save_bundle,
                 source.source_id,
                 documents,
                 fetched_at=fetched_at,
             )
             await self._db.run(lambda conn: SnapshotRepository.insert(conn, bundle))
 
-            self._event_publisher.publish(
+            self._safe_publish(
                 make_fetch_completed_event(
                     source.source_id,
                     run_id,
@@ -419,11 +517,20 @@ class SourceRunOrchestrator:
             fill_rate: float = 0.0
 
             if sandbox_result.status != "ok":
+                if sandbox_result.stderr_tail.strip():
+                    logger.warning(
+                        "Sandbox execution failed for source %s (run %s, status=%s, "
+                        "exit_code=%s):\n%s",
+                        source.source_id,
+                        run_id,
+                        sandbox_result.status,
+                        sandbox_result.exit_code,
+                        sandbox_result.stderr_tail,
+                    )
                 extract_failure_status = _map_sandbox_status_to_extract_event(sandbox_result.status)
-                extract_error_detail = (
-                    sandbox_result.stderr_tail.strip()
-                    or f"Sandbox execution failed with status {sandbox_result.status!r} "
-                    f"(exit_code={sandbox_result.exit_code})"
+                extract_error_detail = _summarize_sandbox_error(
+                    sandbox_result.status,
+                    sandbox_result.stderr_tail,
                 )
             else:
                 validated_records, fill_rate, validation_errors = validate_record_batch(
@@ -447,15 +554,18 @@ class SourceRunOrchestrator:
                 )
 
                 def _commit_extract_error(conn: sqlite3.Connection) -> _ExtractErrorCommit:
+                    current_source = SourceRepository.get(conn, source.source_id)
+                    if current_source is None:
+                        raise SourceNotFoundError(source.source_id)
                     recent_counts = RunRepository.recent_healthy_record_counts(
-                        conn, source.source_id, limit=_ROLLING_MEDIAN_WINDOW
+                        conn, current_source.source_id, limit=_ROLLING_MEDIAN_WINDOW
                     )
                     rolling_median = (
                         float(statistics.median(recent_counts)) if recent_counts else None
                     )
                     transition = compute_next_health(
-                        source.health_state,
-                        source.consecutive_suspect_runs,
+                        current_source.health_state,
+                        current_source.consecutive_suspect_runs,
                         outcome="extract_error",
                         suspect_escalation_threshold=self._suspect_escalation_threshold,
                     )
@@ -467,7 +577,7 @@ class SourceRunOrchestrator:
                     if transition.emit_escalation_event:
                         escalation_event = ChangeEvent(
                             event_id=self._new_id(finished_at),
-                            source_id=source.source_id,
+                            source_id=current_source.source_id,
                             run_id=run_id,
                             record_key=None,
                             kind="incident",
@@ -483,12 +593,16 @@ class SourceRunOrchestrator:
                         )
                         ChangeEventRepository.insert_many(conn, [escalation_event])
 
-                    updated_source = source.model_copy(
+                    updated_source = current_source.model_copy(
                         update={
                             "health_state": transition.next_state,
                             "consecutive_suspect_runs": transition.next_consecutive_suspect,
                             "last_run_at": finished_at,
-                            "updated_at": max(finished_at, source.created_at, source.updated_at),
+                            "updated_at": max(
+                                finished_at,
+                                current_source.created_at,
+                                current_source.updated_at,
+                            ),
                         }
                     )
                     SourceRepository.update(conn, updated_source)
@@ -504,7 +618,7 @@ class SourceRunOrchestrator:
                     )
                     final_run = RunRow(
                         run_id=run_id,
-                        source_id=source.source_id,
+                        source_id=current_source.source_id,
                         spec_version=spec.version,
                         status=run_status,
                         started_at=started_at,
@@ -528,7 +642,7 @@ class SourceRunOrchestrator:
                 run_finalized = True
 
                 # Post-commit SSE: extract.completed, optional health.changed, run.finished
-                self._event_publisher.publish(
+                self._safe_publish(
                     make_extract_completed_event(
                         source.source_id,
                         run_id,
@@ -540,7 +654,7 @@ class SourceRunOrchestrator:
                     )
                 )
                 if err_commit.transition.state_changed:
-                    self._event_publisher.publish(
+                    self._safe_publish(
                         make_health_changed_event(
                             source.source_id,
                             run_id,
@@ -553,7 +667,7 @@ class SourceRunOrchestrator:
                         )
                     )
                 err_run_result = err_commit.final_run.to_run_result()
-                self._event_publisher.publish(
+                self._safe_publish(
                     make_run_finished_event(
                         source.source_id,
                         run_id,
@@ -585,9 +699,14 @@ class SourceRunOrchestrator:
             )
 
             def _commit_stage5(conn: sqlite3.Connection) -> _Stage5Commit:
-                previous_records = RecordRepository.list_all(conn, source.source_id, status="all")
+                current_source = SourceRepository.get(conn, source.source_id)
+                if current_source is None:
+                    raise SourceNotFoundError(source.source_id)
+                previous_records = RecordRepository.list_all(
+                    conn, current_source.source_id, status="all"
+                )
                 recent_counts = RunRepository.recent_healthy_record_counts(
-                    conn, source.source_id, limit=_ROLLING_MEDIAN_WINDOW
+                    conn, current_source.source_id, limit=_ROLLING_MEDIAN_WINDOW
                 )
                 rolling_median = float(statistics.median(recent_counts)) if recent_counts else None
 
@@ -595,10 +714,10 @@ class SourceRunOrchestrator:
                     previous_records,
                     validated_records,
                     schema=spec.record_schema,
-                    source_id=source.source_id,
+                    source_id=current_source.source_id,
                     run_id=run_id,
                     now=finished_at,
-                    baseline_established=source.baseline_established,
+                    baseline_established=current_source.baseline_established,
                     alert_on_gone=self._alert_on_gone,
                 )
                 decision = evaluate_run_anomaly(
@@ -608,16 +727,16 @@ class SourceRunOrchestrator:
                     schema=spec.record_schema,
                     record_key=spec.record_key,
                     expectations=spec.expectations,
-                    baseline_established=source.baseline_established,
+                    baseline_established=current_source.baseline_established,
                     rolling_median_count=rolling_median,
-                    source_id=source.source_id,
+                    source_id=current_source.source_id,
                     run_id=run_id,
                     now=finished_at,
                 )
                 outcome = _map_anomaly_to_health_outcome(decision.kind)
                 transition = compute_next_health(
-                    source.health_state,
-                    source.consecutive_suspect_runs,
+                    current_source.health_state,
+                    current_source.consecutive_suspect_runs,
                     outcome=outcome,
                     suspect_escalation_threshold=self._suspect_escalation_threshold,
                 )
@@ -633,7 +752,7 @@ class SourceRunOrchestrator:
                         events_to_persist = [
                             ChangeEvent(
                                 event_id=self._new_id(finished_at),
-                                source_id=source.source_id,
+                                source_id=current_source.source_id,
                                 run_id=run_id,
                                 record_key=None,
                                 kind="incident",
@@ -656,29 +775,33 @@ class SourceRunOrchestrator:
                 changes_detected = sum(1 for evt in events_to_persist if not evt.quarantined)
 
                 if decision.apply_diff:
-                    RecordRepository.upsert_many(conn, source.source_id, diff.next_records)
+                    RecordRepository.upsert_many(conn, current_source.source_id, diff.next_records)
                 if events_to_persist:
                     ChangeEventRepository.insert_many(conn, events_to_persist)
 
-                updated_source = source.model_copy(
+                updated_source = current_source.model_copy(
                     update={
                         "health_state": transition.next_state,
                         "baseline_established": (
-                            True if decision.apply_diff else source.baseline_established
+                            True if decision.apply_diff else current_source.baseline_established
                         ),
                         "consecutive_suspect_runs": transition.next_consecutive_suspect,
                         "last_run_at": finished_at,
                         "last_healthy_at": (
                             finished_at
                             if transition.next_state == "healthy"
-                            else source.last_healthy_at
+                            else current_source.last_healthy_at
                         ),
                         "last_healthy_bundle_id": (
                             bundle.bundle_id
                             if transition.next_state == "healthy"
-                            else source.last_healthy_bundle_id
+                            else current_source.last_healthy_bundle_id
                         ),
-                        "updated_at": max(finished_at, source.created_at, source.updated_at),
+                        "updated_at": max(
+                            finished_at,
+                            current_source.created_at,
+                            current_source.updated_at,
+                        ),
                     }
                 )
                 SourceRepository.update(conn, updated_source)
@@ -699,7 +822,7 @@ class SourceRunOrchestrator:
                 )
                 final_run = RunRow(
                     run_id=run_id,
-                    source_id=source.source_id,
+                    source_id=current_source.source_id,
                     spec_version=spec.version,
                     status=run_status,
                     started_at=started_at,
@@ -728,7 +851,7 @@ class SourceRunOrchestrator:
 
             # Post-commit SSE: extract.completed, diff.computed,
             # optional health.changed, and run.finished.
-            self._event_publisher.publish(
+            self._safe_publish(
                 make_extract_completed_event(
                     source.source_id,
                     run_id,
@@ -739,7 +862,7 @@ class SourceRunOrchestrator:
                     now=finished_at,
                 )
             )
-            self._event_publisher.publish(
+            self._safe_publish(
                 make_diff_computed_event(
                     source.source_id,
                     run_id,
@@ -754,7 +877,7 @@ class SourceRunOrchestrator:
                 )
             )
             if stage5.transition.state_changed:
-                self._event_publisher.publish(
+                self._safe_publish(
                     make_health_changed_event(
                         source.source_id,
                         run_id,
@@ -766,7 +889,7 @@ class SourceRunOrchestrator:
                         now=finished_at,
                     )
                 )
-            self._event_publisher.publish(
+            self._safe_publish(
                 make_run_finished_event(
                     source.source_id,
                     run_id,
@@ -844,27 +967,20 @@ class SourceRunOrchestrator:
             return
 
         # Publish strictly AFTER interrupted status is committed in SQLite.
-        try:
-            self._event_publisher.publish(
-                make_run_finished_event(
-                    source.source_id,
-                    run_id,
-                    status="interrupted",
-                    records_extracted=0,
-                    changes_detected=0,
-                    health_state=current_source.health_state,
-                    is_stale=current_source.is_stale,
-                    duration_ms=duration_ms,
-                    radar_id=self._radar_id,
-                    now=finished_at,
-                )
-            )
-        except Exception:
-            logger.exception(
-                "Failed to publish interrupted run.finished event for run %s (source %s)",
-                run_id,
+        self._safe_publish(
+            make_run_finished_event(
                 source.source_id,
+                run_id,
+                status="interrupted",
+                records_extracted=0,
+                changes_detected=0,
+                health_state=current_source.health_state,
+                is_stale=current_source.is_stale,
+                duration_ms=duration_ms,
+                radar_id=self._radar_id,
+                now=finished_at,
             )
+        )
 
     async def _best_effort_prune(
         self,
@@ -879,13 +995,29 @@ class SourceRunOrchestrator:
             else frozenset()
         )
         try:
-            await self._db.run(
-                lambda conn: self._snapshot_store.prune_source(
+
+            def _prune_db_tx(conn: sqlite3.Connection) -> tuple[list[str], frozenset[str]]:
+                pruned_ids = self._snapshot_store.prune_source_db(
                     conn,
                     source_id,
                     now=now,
                     protected_bundle_ids=protected,
                 )
+                remaining_ids = {
+                    row.bundle_id for row in SnapshotRepository.list_for_source(conn, source_id)
+                }
+                current_source = SourceRepository.get(conn, source_id)
+                if current_source is not None and current_source.last_healthy_bundle_id is not None:
+                    remaining_ids.add(current_source.last_healthy_bundle_id)
+                remaining_ids.update(protected)
+                return pruned_ids, frozenset(remaining_ids)
+
+            pruned_bundle_ids, remaining_bundle_ids = await self._db.run(_prune_db_tx)
+            await asyncio.to_thread(
+                self._snapshot_store.cleanup_pruned_and_orphan_files,
+                source_id,
+                pruned_bundle_ids,
+                remaining_bundle_ids,
             )
         except Exception:
             logger.warning(

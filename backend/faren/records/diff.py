@@ -76,11 +76,13 @@ def compute_record_diff(
     - On a baseline run (``baseline_established=False``), all validated records become ``active``
       with ``first_seen = last_seen = now_utc`` and zero change events are emitted.
     - On subsequent runs (``baseline_established=True``):
-      - Active records present again preserve ``first_seen``, update ``last_seen = now_utc``,
+      - Active records present again preserve ``first_seen``, update
+        ``last_seen = max(now_utc, prev.last_seen)`` (monotonic across backwards NTP clock steps),
         and emit ``kind="changed"`` only when at least one ``track_changes=True`` schema field
         changed; untracked fields update silently.
       - New keys emit ``kind="new"``; previously ``gone`` keys returning to active preserve
-        their original ``first_seen`` while updating ``last_seen = now_utc`` and ``data``.
+        their original ``first_seen`` while updating ``last_seen = max(now_utc, prev.last_seen)``
+        and ``data``.
       - Missing active keys transition to ``status="gone"`` preserving original ``first_seen``
         and ``last_seen``, emitting ``kind="gone"`` only when ``alert_on_gone=True``.
       - Already-``gone`` keys remaining absent are preserved unchanged with zero events.
@@ -154,18 +156,14 @@ def compute_record_diff(
             curr_data = current_map[key]
             if key in prior_active:
                 prev = prior_active[key]
-                if now_utc < prev.first_seen:
-                    raise ValueError(
-                        f"now ({now_utc.isoformat()}) cannot be earlier than prior first_seen "
-                        f"({prev.first_seen.isoformat()}) for record_key {key!r}"
-                    )
+                effective_now = max(now_utc, prev.last_seen)
                 next_records.append(
                     Record(
                         record_key=key,
                         data=copy.deepcopy(curr_data),
                         status="active",
                         first_seen=prev.first_seen,
-                        last_seen=now_utc,
+                        last_seen=effective_now,
                     )
                 )
                 changed_fields = [
@@ -192,18 +190,16 @@ def compute_record_diff(
             else:
                 prev_gone = prior_all.get(key)
                 first_seen = prev_gone.first_seen if prev_gone is not None else now_utc
-                if now_utc < first_seen:
-                    raise ValueError(
-                        f"now ({now_utc.isoformat()}) cannot be earlier than prior first_seen "
-                        f"({first_seen.isoformat()}) for record_key {key!r}"
-                    )
+                effective_now = (
+                    max(now_utc, prev_gone.last_seen) if prev_gone is not None else now_utc
+                )
                 next_records.append(
                     Record(
                         record_key=key,
                         data=copy.deepcopy(curr_data),
                         status="active",
                         first_seen=first_seen,
-                        last_seen=now_utc,
+                        last_seen=effective_now,
                     )
                 )
                 new_keys.append(key)

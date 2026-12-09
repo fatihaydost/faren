@@ -75,6 +75,7 @@ def create_sources_router() -> APIRouter:
                         f"Active SourceSpec (version {source.active_spec_version}) not found "
                         f"for source {source.source_id!r}",
                     )
+                latest_run = RunRepository.latest_for_source(conn, source.source_id)
                 summaries.append(
                     SourceSummaryDTO(
                         source_id=source.source_id,
@@ -89,6 +90,7 @@ def create_sources_router() -> APIRouter:
                         active_record_count=active_counts.get(source.source_id, 0),
                         last_run_at=source.last_run_at,
                         last_healthy_at=source.last_healthy_at,
+                        last_run_status=latest_run.status if latest_run is not None else None,
                     )
                 )
             return summaries

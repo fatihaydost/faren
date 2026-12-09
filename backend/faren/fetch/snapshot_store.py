@@ -297,7 +297,7 @@ class SnapshotStore:
             raise ValueError(f"Snapshot bundle path {bundle_dir} is not a directory")
         shutil.rmtree(bundle_dir)
 
-    def prune_source(
+    def prune_source_db(
         self,
         conn: sqlite3.Connection,
         source_id: str,
@@ -306,20 +306,20 @@ class SnapshotStore:
         protected_bundle_ids: AbstractSet[str] = frozenset(),
         max_age_days: int = DEFAULT_RETENTION_DAYS,
         min_keep_count: int = DEFAULT_MIN_KEEP_SNAPSHOTS,
-    ) -> tuple[list[str], list[str]]:
-        """Prune expired snapshots in DB + disk and sweep orphan bundle directories.
+    ) -> list[str]:
+        """Delete expired snapshot rows in SQLite only (never unlinks files on disk).
 
         Executes inside the caller-owned SQLite transaction (never commits or rolls back).
         Always protects ``source.last_healthy_bundle_id`` in addition to ``pinned`` rows and
         caller-supplied ``protected_bundle_ids``.
 
-        Returns ``(pruned_db_bundle_ids, swept_orphan_dir_ids)``.
+        Returns the list of pruned ``bundle_id`` values whose files may be unlinked strictly
+        AFTER the owning SQLite transaction commits.
         """
         safe_source = _validate_safe_segment(source_id, "source_id")
         now_utc = validate_utc_datetime(now)
         _validate_non_negative_int(max_age_days, "max_age_days")
         _validate_non_negative_int(min_keep_count, "min_keep_count")
-        source_dir = self._source_dir(safe_source)
 
         rows: list[SnapshotRow] = SnapshotRepository.list_for_source(conn, safe_source)
         source_row = SourceRepository.get(conn, safe_source)
@@ -343,18 +343,35 @@ class SnapshotStore:
             max_age_days=max_age_days,
             min_keep_count=min_keep_count,
         )
-        pruned_db_bundle_ids = [item.bundle_id for item in to_prune]
-
-        for bundle_id in pruned_db_bundle_ids:
-            self._bundle_dir(safe_source, bundle_id)
+        pruned_db_bundle_ids = [
+            _validate_safe_segment(item.bundle_id, "bundle_id") for item in to_prune
+        ]
 
         if pruned_db_bundle_ids:
             SnapshotRepository.delete_many(conn, pruned_db_bundle_ids)
-            for bundle_id in pruned_db_bundle_ids:
-                self.delete_bundle_files(safe_source, bundle_id)
 
-        retained_db_ids = {row.bundle_id for row in rows} - set(pruned_db_bundle_ids)
-        keep_on_disk_ids = retained_db_ids | effective_protected
+        return pruned_db_bundle_ids
+
+    def cleanup_pruned_and_orphan_files(
+        self,
+        source_id: str,
+        pruned_bundle_ids: Sequence[str],
+        remaining_bundle_ids: AbstractSet[str],
+    ) -> list[str]:
+        """Delete pruned bundle directories and sweep untracked orphan directories on disk.
+
+        Intended to run strictly AFTER the owning ``prune_source_db`` SQLite transaction commits
+        so a rolled-back DB transaction never leaves dangling snapshot rows pointing to deleted
+        files. Returns ``swept_orphan_dir_ids``.
+        """
+        safe_source = _validate_safe_segment(source_id, "source_id")
+        source_dir = self._source_dir(safe_source)
+
+        for bundle_id in pruned_bundle_ids:
+            self._bundle_dir(safe_source, bundle_id)
+
+        for bundle_id in pruned_bundle_ids:
+            self.delete_bundle_files(safe_source, bundle_id)
 
         swept_orphan_dir_ids: list[str] = []
         if source_dir.exists():
@@ -366,7 +383,7 @@ class SnapshotStore:
             for entry in sorted(source_dir.iterdir(), key=lambda path: path.name):
                 if entry.is_symlink() or not entry.is_dir():
                     continue
-                if entry.name in keep_on_disk_ids:
+                if entry.name in remaining_bundle_ids:
                     continue
                 resolved_entry = entry.resolve()
                 if resolved_entry == source_root or not resolved_entry.is_relative_to(source_root):
@@ -374,6 +391,50 @@ class SnapshotStore:
                 shutil.rmtree(resolved_entry)
                 swept_orphan_dir_ids.append(entry.name)
 
+        return swept_orphan_dir_ids
+
+    def prune_source(
+        self,
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        now: datetime,
+        protected_bundle_ids: AbstractSet[str] = frozenset(),
+        max_age_days: int = DEFAULT_RETENTION_DAYS,
+        min_keep_count: int = DEFAULT_MIN_KEEP_SNAPSHOTS,
+    ) -> tuple[list[str], list[str]]:
+        """Prune expired snapshots in DB + disk and sweep orphan bundle directories.
+
+        Executes inside the caller-owned SQLite transaction (never commits or rolls back).
+        Always protects ``source.last_healthy_bundle_id`` in addition to ``pinned`` rows and
+        caller-supplied ``protected_bundle_ids``.
+
+        Returns ``(pruned_db_bundle_ids, swept_orphan_dir_ids)``.
+        """
+        safe_source = _validate_safe_segment(source_id, "source_id")
+        self._source_dir(safe_source)
+
+        pruned_db_bundle_ids = self.prune_source_db(
+            conn,
+            safe_source,
+            now=now,
+            protected_bundle_ids=protected_bundle_ids,
+            max_age_days=max_age_days,
+            min_keep_count=min_keep_count,
+        )
+
+        remaining_rows = SnapshotRepository.list_for_source(conn, safe_source)
+        source_row = SourceRepository.get(conn, safe_source)
+        keep_on_disk_ids: set[str] = {row.bundle_id for row in remaining_rows}
+        keep_on_disk_ids.update(protected_bundle_ids)
+        if source_row is not None and source_row.last_healthy_bundle_id is not None:
+            keep_on_disk_ids.add(source_row.last_healthy_bundle_id)
+
+        swept_orphan_dir_ids = self.cleanup_pruned_and_orphan_files(
+            safe_source,
+            pruned_db_bundle_ids,
+            keep_on_disk_ids,
+        )
         return pruned_db_bundle_ids, swept_orphan_dir_ids
 
 

@@ -228,6 +228,11 @@ def create_app(
             active_bus: EventBus | None = getattr(fastapi_app.state, "event_bus", None)
             if active_bus is not None:
                 active_bus.close_all()
+            active_runner: BuiltinExtractorRunner | None = getattr(
+                fastapi_app.state, "sandbox_runner", None
+            )
+            if active_runner is not None:
+                active_runner.close(wait=False)
             fastapi_app.state.orchestrator = None
             fastapi_app.state.sandbox_runner = None
             fastapi_app.state.fetcher = None

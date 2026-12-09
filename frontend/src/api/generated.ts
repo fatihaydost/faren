@@ -427,8 +427,11 @@ export interface components {
         HealthResponse: {
             /** Db Journal Mode */
             db_journal_mode: string;
-            /** Dev Loopback Allow */
-            dev_loopback_allow?: string[];
+            /**
+             * Dev Loopback Allow
+             * @default []
+             */
+            dev_loopback_allow: string[];
             /** Schema Version */
             schema_version: string | null;
             /**
@@ -717,6 +720,8 @@ export interface components {
             last_healthy_at?: string | null;
             /** Last Run At */
             last_run_at?: string | null;
+            /** Last Run Status */
+            last_run_status?: ("running" | "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted") | null;
             /** Name */
             name: string;
             /** Seed Url */

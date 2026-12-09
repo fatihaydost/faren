@@ -688,17 +688,40 @@ def test_now_validation_offset_normalization_duplicate_keys_and_isolation() -> N
             baseline_established=True,
         )
 
-    # Clock earlier than prior first_seen raises ValueError cleanly.
-    with pytest.raises(ValueError, match="first_seen"):
-        compute_record_diff(
-            previous_records=[rec_a],
-            current_validated=[_announcement("SCH-2026-01")],
-            schema=schema,
-            source_id="src_demo",
-            run_id="run_02",
-            now=t0 - timedelta(seconds=1),
-            baseline_established=True,
-        )
+    # Clock earlier than prior first_seen clamps last_seen monotonically instead of raising.
+    backwards_active = compute_record_diff(
+        previous_records=[rec_a],
+        current_validated=[_announcement("SCH-2026-01", stipend=1900)],
+        schema=schema,
+        source_id="src_demo",
+        run_id="run_02_backwards",
+        now=t0 - timedelta(seconds=1),
+        baseline_established=True,
+    )
+    assert backwards_active.changed_keys == ["SCH-2026-01"]
+    assert backwards_active.next_records[0].first_seen == t0
+    assert backwards_active.next_records[0].last_seen == t0
+    assert backwards_active.next_records[0].data["stipend"] == 1900
+
+    # Clock between first_seen and last_seen also clamps last_seen to prior last_seen.
+    rec_later = Record(
+        record_key="SCH-2026-01",
+        data=_announcement("SCH-2026-01")[1],
+        status="active",
+        first_seen=t0,
+        last_seen=t0 + timedelta(minutes=10),
+    )
+    mid_backwards = compute_record_diff(
+        previous_records=[rec_later],
+        current_validated=[_announcement("SCH-2026-01")],
+        schema=schema,
+        source_id="src_demo",
+        run_id="run_02_mid_backwards",
+        now=t0 + timedelta(minutes=5),
+        baseline_established=True,
+    )
+    assert mid_backwards.next_records[0].first_seen == t0
+    assert mid_backwards.next_records[0].last_seen == t0 + timedelta(minutes=10)
 
     # Offset-aware datetime normalizes to UTC and output payloads are isolated from caller dicts.
     input_key, input_data = _announcement("SCH-2026-01", stipend=2200)
@@ -788,17 +811,22 @@ def test_all_prior_gone_reappearance_and_all_untracked_schema() -> None:
         ),
     ]
 
-    # Reappearing gone record with now < prior first_seen raises ValueError.
-    with pytest.raises(ValueError, match="first_seen"):
-        compute_record_diff(
-            previous_records=prior_gone,
-            current_validated=[("A-1", {"id": "A-1", "views": 15})],
-            schema=all_untracked_schema,
-            source_id="src_untracked",
-            run_id="run_bad_clock",
-            now=t0 - timedelta(seconds=1),
-            baseline_established=True,
-        )
+    # Reappearing gone record with now < prior first_seen clamps last_seen cleanly (no ValueError).
+    backwards_reappear = compute_record_diff(
+        previous_records=prior_gone,
+        current_validated=[("A-1", {"id": "A-1", "views": 15})],
+        schema=all_untracked_schema,
+        source_id="src_untracked",
+        run_id="run_bad_clock",
+        now=t0 - timedelta(seconds=1),
+        baseline_established=True,
+    )
+    backwards_by_key = {r.record_key: r for r in backwards_reappear.next_records}
+    assert backwards_reappear.new_keys == ["A-1"]
+    assert backwards_by_key["A-1"].status == "active"
+    assert backwards_by_key["A-1"].first_seen == t0
+    assert backwards_by_key["A-1"].last_seen == t0
+    assert backwards_by_key["A-1"].data["views"] == 15
 
     # A-1 reappears, A-3 is brand new, A-2 stays gone.
     res = compute_record_diff(

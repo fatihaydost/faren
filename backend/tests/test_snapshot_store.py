@@ -601,6 +601,86 @@ def test_prune_source_db_and_disk_retention_auto_protects_last_healthy_and_respe
         conn.close()
 
 
+def test_prune_source_db_and_cleanup_files_enforce_commit_before_unlink(
+    tmp_path: Path,
+) -> None:
+    """prune_source_db never unlinks disk files before commit; rollback preserves disk + DB."""
+    store_root = tmp_path / "snapshots"
+    store = SnapshotStore(store_root)
+    db_path = tmp_path / "prune_split.db"
+    conn = open_connection(db_path)
+
+    try:
+        run_migrations(conn)
+        SourceRepository.insert(
+            conn,
+            _make_source_row("src_split", last_healthy_bundle_id="b_000"),
+        )
+        base_old = _NOW - timedelta(days=45)
+        for idx in range(4):
+            bid = f"b_{idx:03d}"
+            bundle = store.save_bundle(
+                "src_split",
+                [_make_fetched_doc(f"doc-{idx}".encode())],
+                fetched_at=base_old + timedelta(seconds=idx),
+                bundle_id=bid,
+            )
+            SnapshotRepository.insert(conn, bundle, pinned=(bid == "b_001"))
+        conn.commit()
+
+        orphan_dir = store_root / "src_split" / "orphan_untracked"
+        orphan_dir.mkdir()
+        (orphan_dir / "doc_000.bin").write_bytes(b"orphan")
+
+        # Phase 1: DB delete ONLY inside transaction, then rollback -> ZERO files deleted!
+        pruned_before_rollback = store.prune_source_db(
+            conn,
+            "src_split",
+            now=_NOW,
+            min_keep_count=1,
+        )
+        assert pruned_before_rollback == ["b_002"]
+        assert (store_root / "src_split" / "b_002" / "doc_000.bin").is_file()
+        assert orphan_dir.is_dir()
+        conn.rollback()
+
+        # After rollback, b_002 is still present in BOTH DB and disk.
+        assert SnapshotRepository.get(conn, "b_002") is not None
+        assert (store_root / "src_split" / "b_002" / "doc_000.bin").is_file()
+
+        # Phase 2: DB delete + COMMIT, then post-commit filesystem cleanup.
+        pruned_ids = store.prune_source_db(
+            conn,
+            "src_split",
+            now=_NOW,
+            min_keep_count=1,
+        )
+        assert pruned_ids == ["b_002"]
+        remaining_ids = {
+            row.bundle_id for row in SnapshotRepository.list_for_source(conn, "src_split")
+        }
+        assert remaining_ids == {"b_000", "b_001", "b_003"}
+        # Still untouched on disk until post-commit cleanup runs!
+        assert (store_root / "src_split" / "b_002" / "doc_000.bin").is_file()
+        conn.commit()
+
+        swept_orphans = store.cleanup_pruned_and_orphan_files(
+            "src_split",
+            pruned_ids,
+            remaining_ids,
+        )
+        assert swept_orphans == ["orphan_untracked"]
+        assert not (store_root / "src_split" / "b_002").exists()
+        assert not orphan_dir.exists()
+        assert {p.name for p in (store_root / "src_split").iterdir()} == {
+            "b_000",
+            "b_001",
+            "b_003",
+        }
+    finally:
+        conn.close()
+
+
 def test_snapshot_store_exports_and_import_boundaries() -> None:
     """faren.fetch re-exports SnapshotStore symbols and forbids API/LLM imports."""
     assert DEFAULT_RETENTION_DAYS is ModuleDefaultRetentionDays

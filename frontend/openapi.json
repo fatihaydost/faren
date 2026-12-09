@@ -628,6 +628,7 @@
             "type": "string"
           },
           "dev_loopback_allow": {
+            "default": [],
             "items": {
               "type": "string"
             },
@@ -1337,6 +1338,26 @@
               }
             ],
             "title": "Last Run At"
+          },
+          "last_run_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "running",
+                  "ok",
+                  "fetch_error",
+                  "extract_error",
+                  "quarantined",
+                  "needs_attention",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run Status"
           },
           "name": {
             "minLength": 1,

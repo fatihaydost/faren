@@ -718,15 +718,16 @@ def test_m1_api_dtos_freeze_and_validate_contracts() -> None:
         active_record_count=5,
         last_run_at=ts,
         last_healthy_at=ts,
+        last_run_status="running",
     )
     detail = SourceDetailDTO(
         **summary.model_dump(),
         record_schema=schema,
         record_key=["id"],
-        last_run_status="running",
         last_error_message=None,
     )
     assert isinstance(detail, SourceSummaryDTO)
+    assert summary.last_run_status == "running"
     assert detail.last_run_status == "running"
     with pytest.raises(ValidationError):
         SourceSummaryDTO.model_validate({**summary.model_dump(), "active_spec_version": True})

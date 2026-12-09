@@ -45,7 +45,7 @@ class HealthResponse(BaseModel):
     version: str
     db_journal_mode: str
     schema_version: str | None
-    dev_loopback_allow: list[str] = Field(default_factory=list)
+    dev_loopback_allow: list[str] = Field(default=[])
 
 
 class SourceSummaryDTO(BaseModel):
@@ -65,6 +65,7 @@ class SourceSummaryDTO(BaseModel):
     active_record_count: int = Field(..., ge=0)
     last_run_at: UtcDatetime | None = None
     last_healthy_at: UtcDatetime | None = None
+    last_run_status: RunRowStatus | None = None
 
     @field_validator("source_id", "name", "seed_url")
     @classmethod
@@ -87,7 +88,6 @@ class SourceDetailDTO(SourceSummaryDTO):
 
     record_schema: RecordSchema
     record_key: list[str] = Field(..., min_length=1)
-    last_run_status: RunRowStatus | None = None
     last_error_message: str | None = None
 
     @field_validator("record_key")

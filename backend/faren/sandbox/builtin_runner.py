@@ -8,6 +8,7 @@ performs dynamic imports, code parsing, or arbitrary code execution.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import inspect
 import json
@@ -16,6 +17,8 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -32,6 +35,7 @@ from faren.sources.models import BuiltinExtractorRef, SnapshotBundle
 
 BUILTIN_ID_PATTERN: str = r"^[a-z][a-z0-9_-]{0,63}$"
 DEFAULT_MAX_STDERR_TAIL_CHARS: int = 4_096
+DEFAULT_MAX_WORKERS: int = 4
 
 _BUILTIN_ID_FULLMATCH_PATTERN: str = r"[a-z][a-z0-9_-]{0,63}"
 _TIMEOUT_EXIT_CODE: int = 137
@@ -211,6 +215,7 @@ class BuiltinExtractorRunner:
         reader_factory: SnapshotReaderFactory,
         *,
         max_stderr_tail_chars: int = DEFAULT_MAX_STDERR_TAIL_CHARS,
+        max_workers: int = DEFAULT_MAX_WORKERS,
         clock: Callable[[], float] | None = None,
     ) -> None:
         if not isinstance(registry, BuiltinExtractorRegistry):
@@ -225,6 +230,8 @@ class BuiltinExtractorRunner:
             or max_stderr_tail_chars < 1
         ):
             raise SandboxConfigurationError("max_stderr_tail_chars must be a positive integer")
+        if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
+            raise SandboxConfigurationError("max_workers must be a positive integer")
         if clock is not None and not callable(clock):
             raise SandboxConfigurationError("clock must be callable or None")
 
@@ -232,6 +239,24 @@ class BuiltinExtractorRunner:
         self._reader_factory = reader_factory
         self._max_stderr_tail_chars = max_stderr_tail_chars
         self._clock: Callable[[], float] = clock if clock is not None else time.perf_counter
+        self._executor = ThreadPoolExecutor(
+            max_workers=max_workers,
+            thread_name_prefix="faren-builtin",
+        )
+        self._closed = False
+
+    def close(self, *, wait: bool = False) -> None:
+        """Shut down the dedicated built-in extractor thread pool idempotently."""
+        if self._closed:
+            return
+        self._closed = True
+        self._executor.shutdown(wait=wait, cancel_futures=not wait)
+
+    def __del__(self) -> None:
+        executor = getattr(self, "_executor", None)
+        if executor is not None and not getattr(self, "_closed", True):
+            with suppress(Exception):
+                executor.shutdown(wait=False, cancel_futures=True)
 
     async def run(self, request: SandboxRequest) -> SandboxRunResult:
         """Execute a registered built-in extractor against a read-only ``SnapshotReader``."""
@@ -290,9 +315,11 @@ class BuiltinExtractorRunner:
                     return _SyncOutcome(raw_output=None, error_tb=None)
             return _SyncOutcome(raw_output=raw, error_tb=None)
 
+        loop = asyncio.get_running_loop()
+        ctx = contextvars.copy_context()
         try:
             outcome = await asyncio.wait_for(
-                asyncio.to_thread(_run_sync),
+                loop.run_in_executor(self._executor, ctx.run, _run_sync),
                 timeout=request.timeout_s,
             )
         except TimeoutError:
@@ -361,6 +388,7 @@ class BuiltinExtractorRunner:
 __all__ = [
     "BUILTIN_ID_PATTERN",
     "DEFAULT_MAX_STDERR_TAIL_CHARS",
+    "DEFAULT_MAX_WORKERS",
     "BuiltinExtractorFn",
     "BuiltinExtractorRegistry",
     "BuiltinExtractorRunner",

@@ -31,6 +31,7 @@ from faren.__main__ import (
 from faren.api.app import create_app
 from faren.fetch.ssrf import FetchPolicy
 from faren.sources.builtin_extractors import build_fixture_announcements_spec
+from faren.sources.models import MAX_SUMMARY_LENGTH, SourceSpec
 from faren.storage.db import Database, resolve_default_db_path
 from faren.storage.repositories import SourceRepository, SourceRow, SourceSpecRepository
 from faren.testing.fixture_app import create_fixture_app
@@ -110,24 +111,57 @@ def build_demo_fetch_policy(*, host: str, port: int, fixture_port: int) -> Fetch
 
 
 async def seed_demo_source(db: Database, *, fixture_base_url: str) -> str:
-    """Idempotently seed ``src_scholarships_demo`` and its active ``SourceSpec`` v1.
+    """Idempotently seed ``src_scholarships_demo`` and keep its fixture seed URL in sync.
 
     Inserts the demo source (``graduation_state='scripted'``, ``health_state='healthy'``)
     and active ``SourceSpec`` v1 inside a single ``await db.run(...)`` transaction if
-    absent. When already present, leaves existing persisted state untouched and returns
-    ``DEMO_SOURCE_ID``.
+    absent. When already present with the same fixture seed URL, leaves existing persisted
+    state untouched. When invoked with a different ``--fixture-port`` / base URL, appends a
+    new immutable ``SourceSpec`` version (``vN+1``, ``author='manual'``) and advances
+    ``active_spec_version`` while preserving prior spec versions and all runtime state.
     """
     seed_url = f"{fixture_base_url.rstrip('/')}/announcements"
     spec = build_fixture_announcements_spec(seed_url)
 
-    def _seed_tx(conn: sqlite3.Connection) -> tuple[bool, str | None]:
+    def _seed_tx(conn: sqlite3.Connection) -> tuple[str, str | None, int]:
         existing = SourceRepository.get(conn, DEMO_SOURCE_ID)
         if existing is not None:
             active_spec = SourceSpecRepository.get_active(conn, DEMO_SOURCE_ID)
             existing_seed_url = (
                 active_spec.fetch_plan.seed_urls[0] if active_spec is not None else None
             )
-            return False, existing_seed_url
+            if active_spec is not None and existing_seed_url == seed_url:
+                return "unchanged", existing_seed_url, existing.active_spec_version
+
+            now = datetime.now(UTC)
+            existing_specs = SourceSpecRepository.list_for_source(conn, DEMO_SOURCE_ID)
+            next_version = (
+                max((row.version for row in existing_specs), default=existing.active_spec_version)
+                + 1
+            )
+            base_spec = active_spec if active_spec is not None else spec
+            summary_text = f"Updated demo fixture seed URL to {seed_url}"[:MAX_SUMMARY_LENGTH]
+            next_spec = SourceSpec.model_validate(
+                base_spec.model_copy(
+                    update={
+                        "version": next_version,
+                        "fetch_plan": base_spec.fetch_plan.model_copy(
+                            update={"seed_urls": [seed_url]}
+                        ),
+                        "author": "manual",
+                        "summary": summary_text,
+                    }
+                ).model_dump()
+            )
+            SourceSpecRepository.insert(conn, DEMO_SOURCE_ID, next_spec, created_at=now)
+            updated_source = existing.model_copy(
+                update={
+                    "active_spec_version": next_version,
+                    "updated_at": max(now, existing.created_at, existing.updated_at),
+                }
+            )
+            SourceRepository.update(conn, updated_source)
+            return "updated", existing_seed_url, next_version
 
         now = datetime.now(UTC)
         source = SourceRow(
@@ -143,16 +177,17 @@ async def seed_demo_source(db: Database, *, fixture_base_url: str) -> str:
         )
         SourceRepository.insert(conn, source)
         SourceSpecRepository.insert(conn, DEMO_SOURCE_ID, spec, created_at=now)
-        return True, seed_url
+        return "created", seed_url, 1
 
-    created, existing_seed_url = await db.run(_seed_tx)
-    if not created and existing_seed_url is not None and existing_seed_url != seed_url:
+    action, previous_seed_url, active_version = await db.run(_seed_tx)
+    if action == "updated":
         logger.warning(
-            "Demo source %s already exists with seed URL %s (current fixture is %s); "
-            "keeping existing spec untouched.",
+            "Demo source %s fixture seed URL changed (%s -> %s); appended immutable "
+            "SourceSpec v%d and updated active_spec_version.",
             DEMO_SOURCE_ID,
-            existing_seed_url,
+            previous_seed_url,
             seed_url,
+            active_version,
         )
     return DEMO_SOURCE_ID
 

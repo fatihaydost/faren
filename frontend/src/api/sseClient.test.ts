@@ -23,6 +23,7 @@ import {
 type HealthResponse = components["schemas"]["HealthResponse"];
 type RecordsListResponse = components["schemas"]["RecordsListResponse"];
 type ChangeEventsListResponse = components["schemas"]["ChangeEventsListResponse"];
+type SourceSummaryDTO = components["schemas"]["SourceSummaryDTO"];
 type SourceDetailDTO = components["schemas"]["SourceDetailDTO"];
 type RunTriggerResponse = components["schemas"]["RunTriggerResponse"];
 
@@ -344,12 +345,16 @@ describe("parseSSEEvent", () => {
       total_count: 0,
       next_cursor: "cur-1",
     };
+    const sampleSummaryStatus: SourceSummaryDTO["last_run_status"] = "fetch_error";
     const sampleDetailStatus: SourceDetailDTO["last_run_status"] = "running";
     const sampleTriggerStatus: RunTriggerResponse["status"] = "interrupted";
+    const sampleDevAllow: HealthResponse["dev_loopback_allow"] = [];
     expect(sampleRecordsPage.next_cursor).toBeNull();
     expect(sampleChangesPage.next_cursor).toBe("cur-1");
+    expect(sampleSummaryStatus).toBe("fetch_error");
     expect(sampleDetailStatus).toBe("running");
     expect(sampleTriggerStatus).toBe("interrupted");
+    expect(sampleDevAllow).toEqual([]);
 
     // Runtime parseSSEEvent rejects diff.computed missing new_count
     expect(

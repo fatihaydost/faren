@@ -690,3 +690,79 @@ async def test_builtin_runner_config_validation_clock_cancellation_and_reexports
     finally:
         release.set()
     assert finished.wait(timeout=2.0)
+    cancel_runner.close(wait=True)
+
+
+async def test_builtin_runner_uses_dedicated_bounded_executor_isolated_from_default_loop_pool(
+    sample_bundle_with_reader: SampleBundleFixture,
+) -> None:
+    """BuiltinExtractorRunner executes on dedicated faren-builtin threads without starving DNS."""
+    observed_names: list[str] = []
+    started_count = 0
+    started_lock = threading.Lock()
+    all_started = threading.Event()
+    release_all = threading.Event()
+
+    def thread_name_extractor(
+        reader: SnapshotReader,
+        log: BuiltinLogCallback,
+    ) -> list[dict[str, Any]]:
+        _ = (reader, log)
+        observed_names.append(threading.current_thread().name)
+        return [{"thread": threading.current_thread().name}]
+
+    def stalled_extractor(
+        reader: SnapshotReader,
+        log: BuiltinLogCallback,
+    ) -> list[dict[str, Any]]:
+        nonlocal started_count
+        _ = (reader, log)
+        observed_names.append(threading.current_thread().name)
+        with started_lock:
+            started_count += 1
+            if started_count == 4:
+                all_started.set()
+        release_all.wait(timeout=5.0)
+        return [{"ok": True}]
+
+    registry = BuiltinExtractorRegistry(
+        {"inspect_thread": thread_name_extractor, "stalled": stalled_extractor}
+    )
+    runner = BuiltinExtractorRunner(registry, sample_bundle_with_reader.reader_factory)
+    try:
+        res = await runner.run(
+            _make_request("builtin", "inspect_thread", sample_bundle_with_reader.bundle)
+        )
+        assert res.status == "ok"
+        assert observed_names
+        assert observed_names[0].startswith("faren-builtin")
+
+        # Saturate all 4 dedicated builtin workers; default asyncio executor stays responsive.
+        stalled_tasks = [
+            asyncio.create_task(
+                runner.run(
+                    SandboxRequest(
+                        run_id=f"run_stall_{idx}",
+                        extractor=BuiltinExtractorRef(builtin_id="stalled"),
+                        snapshot=sample_bundle_with_reader.bundle,
+                        timeout_s=5.0,
+                    )
+                )
+            )
+            for idx in range(4)
+        ]
+        try:
+            assert await asyncio.to_thread(all_started.wait, 2.0)
+            # Default loop executor (used by getaddrinfo / asyncio.to_thread) is NOT starved.
+            default_thread_name = await asyncio.wait_for(
+                asyncio.to_thread(lambda: threading.current_thread().name),
+                timeout=1.0,
+            )
+            assert not default_thread_name.startswith("faren-builtin")
+        finally:
+            release_all.set()
+            results = await asyncio.gather(*stalled_tasks)
+        assert all(r.status == "ok" for r in results)
+        assert all(name.startswith("faren-builtin") for name in observed_names)
+    finally:
+        runner.close(wait=True)

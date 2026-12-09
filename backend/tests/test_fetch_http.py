@@ -767,6 +767,55 @@ async def test_fetch_plan_static_http_feed_url_template_and_next_link_pagination
     assert evil_exc.value.code == "ssrf_blocked"
 
 
+async def test_next_link_html_parsing_runs_off_event_loop_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NextLinkPagination offloads BeautifulSoup parsing via asyncio.to_thread."""
+    import threading
+
+    import faren.fetch.http_fetcher as http_fetcher_module
+
+    event_loop_thread_id = threading.get_ident()
+    extract_thread_ids: list[int] = []
+    real_extract = http_fetcher_module._extract_next_link
+
+    def _spy_extract(doc: FetchedDocument, selector: str) -> str | None:
+        extract_thread_ids.append(threading.get_ident())
+        return real_extract(doc, selector)
+
+    monkeypatch.setattr(http_fetcher_module, "_extract_next_link", _spy_extract)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/p1":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                content=b'<html><body><a class="next" href="/p2">Next</a></body></html>',
+            )
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html"},
+            content=b"<html><body><p>Last</p></body></html>",
+        )
+
+    fetcher = Tier1HttpFetcher(
+        policy=FetchPolicy(),
+        resolver=_MappingResolver({"site.example.test": ["93.184.216.34"]}),
+        transport=httpx.MockTransport(handler),
+    )
+    docs = await fetcher.fetch_plan(
+        FetchPlan(
+            seed_urls=["https://site.example.test/p1"],
+            tier="static_http",
+            pagination=NextLinkPagination(selector="a.next"),
+            max_pages=3,
+        )
+    )
+    assert [d.url for d in docs] == ["https://site.example.test/p1", "https://site.example.test/p2"]
+    assert len(extract_thread_ids) == 2
+    assert all(tid != event_loop_thread_id for tid in extract_thread_ids)
+
+
 def test_fetch_module_exports_and_import_boundaries() -> None:
     """faren.fetch re-exports Tier 1 HTTP symbols and forbids API/LLM imports."""
     assert FetchError is ModuleFetchError

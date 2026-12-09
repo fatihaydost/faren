@@ -229,9 +229,11 @@ async def test_all_get_endpoints_are_strictly_read_only_and_cursor_paginated(
         assert summaries[0].active_record_count == 3
         assert summaries[0].is_stale is True
         assert summaries[0].consecutive_suspect_runs == 2
+        assert summaries[0].last_run_status == "extract_error"
         assert summaries[1].seed_url == "http://127.0.0.1:8765/beta"
         assert summaries[1].active_record_count == 0
         assert summaries[1].is_stale is False
+        assert summaries[1].last_run_status is None
 
         # 3. GET /api/sources/{source_id}
         detail_alpha_resp = await client.get("/api/sources/src_alpha")
@@ -627,6 +629,16 @@ async def test_post_run_returns_404_for_unknown_and_409_for_concurrent_run(
         assert fetch_err_payload.health_state == "suspect"
         assert fetch_err_payload.is_stale is True
 
+        # GET /api/sources exposes last_run_status == "fetch_error" on summary cards too
+        list_after_fe_resp = await client.get("/api/sources")
+        assert list_after_fe_resp.status_code == 200
+        summaries_after_fe = [
+            SourceSummaryDTO.model_validate(item) for item in list_after_fe_resp.json()
+        ]
+        assert len(summaries_after_fe) == 1
+        assert summaries_after_fe[0].source_id == "src_live"
+        assert summaries_after_fe[0].last_run_status == "fetch_error"
+
 
 async def test_lifespan_wires_production_stack_with_forbidden_llm_and_snapshot_dir(
     tmp_path: Path,
@@ -688,3 +700,10 @@ async def test_lifespan_wires_production_stack_with_forbidden_llm_and_snapshot_d
         assert detail.last_run_status == "fetch_error"
         assert detail.last_error_message is not None
         assert "ssrf_blocked" in detail.last_error_message
+
+        list_resp = await client.get("/api/sources")
+        assert list_resp.status_code == 200
+        list_summaries = [SourceSummaryDTO.model_validate(item) for item in list_resp.json()]
+        assert len(list_summaries) == 1
+        assert list_summaries[0].source_id == "src_ssrf"
+        assert list_summaries[0].last_run_status == "fetch_error"
