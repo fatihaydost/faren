@@ -1,7 +1,14 @@
-"""Faren LLMRouter contracts and deterministic guards (zero real network/SDK imports in M0)."""
+"""Faren LLMRouter contracts, engine, FakeLLM transport, and guards (zero SDK imports in M0)."""
 
 from __future__ import annotations
 
+from faren.llm.fake import (
+    FakeInvocation,
+    FakeLLM,
+    FakeScriptedStep,
+    FakeStep,
+    FakeStepHandler,
+)
 from faren.llm.guards import (
     CircuitBreaker,
     TokenBudgetTracker,
@@ -34,6 +41,17 @@ from faren.llm.models import (
     RouterConfig,
     RouterResult,
 )
+from faren.llm.router import (
+    LLMRouter,
+    LLMTransport,
+    RawLLMOutcome,
+    TransportConnectionError,
+    TransportError,
+    TransportProviderError,
+    TransportRateLimitError,
+    TransportStatusError,
+    TransportTimeoutError,
+)
 
 __all__ = [
     "DEFAULT_CALL_DEADLINE_S",
@@ -49,17 +67,31 @@ __all__ = [
     "BudgetExceededError",
     "CircuitBreaker",
     "CircuitBreakerConfig",
+    "FakeInvocation",
+    "FakeLLM",
+    "FakeScriptedStep",
+    "FakeStep",
+    "FakeStepHandler",
     "LLMChainExhaustedError",
+    "LLMRouter",
     "LLMRouterError",
+    "LLMTransport",
     "LLMTruncationError",
     "LLMValidationError",
     "ModelTarget",
     "ProviderKind",
+    "RawLLMOutcome",
     "ResponseFormatMode",
     "RoleName",
     "RouterConfig",
     "RouterResult",
     "TokenBudgetTracker",
+    "TransportConnectionError",
+    "TransportError",
+    "TransportProviderError",
+    "TransportRateLimitError",
+    "TransportStatusError",
+    "TransportTimeoutError",
     "estimate_messages_tokens",
     "extract_json_payload",
     "is_truncated_reason",
