@@ -1,6 +1,6 @@
-# Faren — Architecture Specification (v1.3)
+# Faren — Architecture Specification (Approved v1.3)
 
-- **Status:** v1.3 (M1 pre-plan delta A1–A7 over Approved v1.2 — Fable 5.2 + Opus 5.5)
+- **Status:** Approved v1.3 (Fable 5.2 `APPROVE` + Opus 5.5 M1 checklist A1–A7 + Fable R1–R4 refinements)
 - **Date:** 2026-12-09
 - **Repository:** `github.com/fatihaydost/faren` (private, MIT — independent implementation, zero code reuse from `stonith404/umpteenth`)
 - **Local Workspace:** `<repo-root>`
@@ -161,8 +161,8 @@ exploring ──(user approves preview + schema/key lock)──► probation ─
     └───────────────────────────(manual pin_to_agent / re-explore)────────────────────────────┘
 ```
 - **Unified `probation` replaces overlapping `assisted`/`probation`:**
-  - During **Explore**, the Explorer Agent fetches a snapshot, proposes `SourceSpec v1` (`FetchPlan`, `RecordSchema`, `record_key`, `Expectations`, `extractor_code`), and runs it inside the sandbox. The user approves the preview table, locking `RecordSchema` and `record_key`.
-  - **Replay Verification (fast graduation):** Against the approved preview + an independent code-free LLM extraction sample on stored snapshots, Faren replays `extractor_code` deterministically. Passing schema validity, key overlap (`>= 0.6`), and tolerant field match enters **`probation`** (default `N = 2` live/replay runs with canary sample checks), then promotes to **`scripted`** (`$0.00`, 0 agent turns). UI shows exact progress (e.g., `Probation 1/2`).
+  - During **Explore**, the Explorer Agent fetches a snapshot, proposes `SourceSpec v1` (`FetchPlan`, `RecordSchema`, `record_key`, `Expectations`, `extractor: ExtractorCode`), and runs it inside the sandbox. The user approves the preview table, locking `RecordSchema` and `record_key`.
+  - **Replay Verification (fast graduation):** Against the approved preview + an independent code-free LLM extraction sample on stored snapshots, Faren replays `extractor` (`ExtractorCode.source`) deterministically. Passing schema validity, key overlap (`>= 0.6`), and tolerant field match enters **`probation`** (default `N = 2` live/replay runs with canary sample checks), then promotes to **`scripted`** (`$0.00`, 0 agent turns). UI shows exact progress (e.g., `Probation 1/2`).
 
 **Axis 2 — Health (`source.health_state`):**
 ```text
