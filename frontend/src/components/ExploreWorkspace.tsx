@@ -102,6 +102,119 @@ function sanitizeSingleLineMessage(
   return `${codePoints.slice(0, maxLength - 1).join("")}…`;
 }
 
+function truncateCodePoints(text: string, maxLength: number): string {
+  const codePoints = Array.from(text);
+  if (codePoints.length <= maxLength) {
+    return text;
+  }
+  return `${codePoints.slice(0, maxLength - 1).join("")}…`;
+}
+
+function replaceArchitectureTermsTr(text: string): string {
+  return text
+    .replace(/\bschema\s+lock\b/gi, "şema kilidi")
+    .replace(/\bprobation\b/gi, "doğrulama")
+    .replace(/\bcanary\b/gi, "bağımsız doğrulama")
+    .replace(/\bexplorer\b/gi, "sayfa inceleme");
+}
+
+function localizeDiagnosticMessageTr(
+  message: string | null | undefined,
+  maxLength: number,
+): string | null {
+  const sanitized = sanitizeSingleLineMessage(message, maxLength * 2);
+  if (sanitized === null) {
+    return null;
+  }
+
+  const canaryMismatch = /^canary_mismatch:\s*(.*)$/i.exec(sanitized);
+  if (canaryMismatch !== null) {
+    const rest = replaceArchitectureTermsTr((canaryMismatch[1] ?? "").trim());
+    return truncateCodePoints(
+      rest.length > 0
+        ? `Bağımsız doğrulama uyuşmadı: ${rest}`
+        : "Bağımsız doğrulama uyuşmadı.",
+      maxLength,
+    );
+  }
+
+  const canaryFallbackUnavailable =
+    /^canary unavailable after fallback:\s*(.*)$/i.exec(sanitized);
+  if (canaryFallbackUnavailable !== null) {
+    const rest = replaceArchitectureTermsTr(
+      (canaryFallbackUnavailable[1] ?? "").trim(),
+    );
+    return truncateCodePoints(
+      rest.length > 0
+        ? `Bağımsız doğrulama yedek modelle de tamamlanamadı: ${rest}`
+        : "Bağımsız doğrulama yedek modelle de tamamlanamadı.",
+      maxLength,
+    );
+  }
+
+  const canaryUnavailable = /^canary unavailable:\s*(.*)$/i.exec(sanitized);
+  if (canaryUnavailable !== null) {
+    const rest = replaceArchitectureTermsTr(
+      (canaryUnavailable[1] ?? "").trim(),
+    );
+    return truncateCodePoints(
+      rest.length > 0
+        ? `Bağımsız doğrulama geçici olarak kullanılamıyor: ${rest}`
+        : "Bağımsız doğrulama geçici olarak kullanılamıyor.",
+      maxLength,
+    );
+  }
+
+  if (/^canary llm is not configured$/i.test(sanitized)) {
+    return truncateCodePoints(
+      "Bağımsız doğrulama için dil modeli yapılandırılmamış.",
+      maxLength,
+    );
+  }
+
+  const turnLimit =
+    /^explorer session reached maximum turn limit \((\d+) turns?\)/i.exec(
+      sanitized,
+    );
+  if (turnLimit !== null) {
+    return truncateCodePoints(
+      `Sayfa incelemesi en fazla ${turnLimit[1]} tur sınırına ulaştı.`,
+      maxLength,
+    );
+  }
+
+  if (/^explorer session exceeded total token budget/i.test(sanitized)) {
+    return truncateCodePoints(
+      "Sayfa incelemesi token bütçesi sınırını aştı.",
+      maxLength,
+    );
+  }
+
+  const deadlineLimit =
+    /^explorer session exceeded wall-clock deadline \((\d+)s\)/i.exec(
+      sanitized,
+    );
+  if (deadlineLimit !== null) {
+    return truncateCodePoints(
+      `Sayfa incelemesi süre sınırını (${deadlineLimit[1]} sn) aştı.`,
+      maxLength,
+    );
+  }
+
+  const gaveUp = /^explorer gave up:\s*(.*)$/i.exec(sanitized);
+  if (gaveUp !== null) {
+    const rest = replaceArchitectureTermsTr((gaveUp[1] ?? "").trim());
+    return truncateCodePoints(
+      rest.length > 0
+        ? `Sayfa incelemesi tamamlanamadı: ${rest}`
+        : "Sayfa incelemesi tamamlanamadı.",
+      maxLength,
+    );
+  }
+
+  return truncateCodePoints(replaceArchitectureTermsTr(sanitized), maxLength);
+}
+
 function invokeCallbackSafely(result: void | Promise<unknown>): void {
   if (result !== undefined && typeof result.then === "function") {
     void result.catch(() => undefined);
@@ -1103,13 +1216,13 @@ export function ExploreWorkspace({
       schemaFieldMap.set(field.name, field);
     }
 
-    const sanitizedFailureDetail = sanitizeSingleLineMessage(
+    const sanitizedFailureDetail = localizeDiagnosticMessageTr(
       latestFailure.detail,
       MAX_ERROR_DETAIL_LENGTH,
     );
     const subsequentFailureReason =
       session?.state === "failed"
-        ? sanitizeSingleLineMessage(
+        ? localizeDiagnosticMessageTr(
             session.failure_reason,
             MAX_ERROR_DETAIL_LENGTH,
           )
@@ -1297,7 +1410,7 @@ export function ExploreWorkspace({
   const recoveryState = isRejected ? "rejected" : "failed";
   const sanitizedFailureReason =
     session?.state === "failed"
-      ? sanitizeSingleLineMessage(
+      ? localizeDiagnosticMessageTr(
           session.failure_reason,
           MAX_ERROR_DETAIL_LENGTH,
         )

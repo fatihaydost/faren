@@ -1623,4 +1623,68 @@ describe("ExploreWorkspace — Sub-state D (Bağımsız doğrulama başarısızl
     fireEvent.submit(container.querySelector("form.explore-feedback-form")!);
     expect(onReExplore).not.toHaveBeenCalled();
   });
+
+  it("localizes real backend Explorer and Canary failure strings into Turkish without leaking English architecture jargon (D1 / W2)", () => {
+    const backendFailureReasons = [
+      {
+        raw: "Explorer session reached maximum turn limit (8 turns) without completing a validated proposal",
+        expected: "Sayfa incelemesi en fazla 8 tur sınırına ulaştı.",
+      },
+      {
+        raw: "Explorer session exceeded total token budget (120500 > 120000)",
+        expected: "Sayfa incelemesi token bütçesi sınırını aştı.",
+      },
+      {
+        raw: "Explorer session exceeded wall-clock deadline (180s)",
+        expected: "Sayfa incelemesi süre sınırını (180 sn) aştı.",
+      },
+      {
+        raw: "Explorer gave up: Sayfa JavaScript gerektiriyor",
+        expected: "Sayfa incelemesi tamamlanamadı: Sayfa JavaScript gerektiriyor",
+      },
+    ];
+
+    for (const item of backendFailureReasons) {
+      const { container, unmount } = render(
+        <ExploreWorkspace
+          detail={makeDetail({ active_spec_version: null, latest_explore_state: "failed" })}
+          session={makeSession({
+            state: "failed",
+            failure_reason: item.raw,
+          })}
+          onApprove={vi.fn()}
+          onReject={vi.fn()}
+          onReExplore={vi.fn()}
+          now={FIXED_NOW}
+        />,
+      );
+      assertNoForbiddenEnglishTerms(container);
+      expect(container).toHaveTextContent(item.expected);
+      unmount();
+    }
+
+    // Sub-state D: raw backend "canary_mismatch: ..." + subsequent failed "Explorer gave up: ..."
+    const { container } = render(
+      <ExploreWorkspace
+        detail={makeDetail({
+          active_spec_version: 1,
+          schema_locked: true,
+          latest_probation_failure: makeFailureVerification({
+            detail: "canary_mismatch: Confirmed overlap 0.25 below threshold 0.60",
+          }),
+        })}
+        session={makeSession({
+          state: "failed",
+          failure_reason: "Explorer session reached maximum turn limit (8 turns)",
+        })}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onReExplore={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+    assertNoForbiddenEnglishTerms(container);
+    expect(container).toHaveTextContent("Bağımsız doğrulama uyuşmadı:");
+    expect(container).toHaveTextContent("Sayfa incelemesi en fazla 8 tur sınırına ulaştı.");
+  });
 });

@@ -5,6 +5,7 @@
 - **Result:** **PASS** (full autonomous graduation in 4 live `:free` LLM calls, 0 retries, 0 truncations, 0 paid models, 0 leftover containers, `$0.00` steady-state verified under `ForbiddenLLM`)
 - **Target Fixture:** Local Faren scholarship fixture server (`faren.testing.fixture_app`, modes `v1` -> `v1b` -> `v1` -> `v2`)
 - **Source / Session IDs (ephemeral run):** `src_01M9GTBN1ZB550F4GASEDH3Q7J` / `exp_01M9GTBN1ZB550F4GASEDH3Q7K`
+- **Raw Machine Evidence (secret-free):** [`docs/evals/M2-live.results.json`](M2-live.results.json)
 
 ---
 

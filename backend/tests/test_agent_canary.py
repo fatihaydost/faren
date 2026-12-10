@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
+import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
@@ -2367,3 +2369,61 @@ def test_canary_turkish_dates_dashed_dates_ambiguous_key_and_bool_guard() -> Non
     )
     assert passed_key is True
     assert overlap_key == pytest.approx(1.0)
+
+
+async def test_canary_dom_cleaning_offloads_to_thread_without_blocking_event_loop() -> None:
+    """I1 regression: Canary primary snapshot read/decode/clean runs off the event-loop thread."""
+    cards = "".join(
+        f'<article class="card" data-id="SCH-{i:04d}">'
+        f'<a href="/announcements/SCH-{i:04d}">Scholarship Grant {i:04d}</a>'
+        f'<time datetime="2026-10-15">2026-10-15</time><span>2200</span></article>'
+        for i in range(3000)
+    )
+    large_html = f"<!DOCTYPE html><html><body><main>{cards}</main></body></html>"
+    bundle, base_reader = _make_bundle_and_reader(large_html)
+
+    loop_thread_id = threading.get_ident()
+    read_threads: list[int] = []
+    done = asyncio.Event()
+
+    class _TrackingReader:
+        bundle = base_reader.bundle
+
+        def read_bytes(self, doc: SnapshotDoc) -> bytes:
+            read_threads.append(threading.get_ident())
+            return base_reader.read_bytes(doc)
+
+        def read_text(self, doc: SnapshotDoc, encoding: str = "utf-8") -> str:
+            return base_reader.read_text(doc, encoding=encoding)
+
+    t1 = _make_target("canary-nonblock", model="fake/canary")
+    fake = FakeLLM(responses={"canary-nonblock": [_canary_outcome([])]})
+    verifier = CanaryVerifier(LLMRouter(RouterConfig(chains={"canary": [t1]}), fake))
+
+    async def _run_verify() -> CanaryVerificationResult:
+        try:
+            return await verifier.verify(
+                source_id=bundle.source_id,
+                bundle=bundle,
+                reader=_TrackingReader(),  # type: ignore[arg-type]
+                schema=_scholarship_schema(),
+                record_key=["id"],
+                extractor_records=[],
+                budget_key="source:src_large_nonblock",
+            )
+        finally:
+            done.set()
+
+    ticks = 0
+
+    async def _heartbeat() -> None:
+        nonlocal ticks
+        while not done.is_set():
+            ticks += 1
+            await asyncio.sleep(0.005)
+
+    result, _ = await asyncio.gather(_run_verify(), _heartbeat())
+    assert result.outcome == "inconclusive"
+    assert len(read_threads) == 1
+    assert read_threads[0] != loop_thread_id
+    assert ticks >= 3

@@ -880,6 +880,22 @@ async def inspect_snapshot(
         raise
 
 
+def load_and_clean_primary_document(
+    reader: SnapshotReader,
+    *,
+    max_chars: int = MAX_INITIAL_DOM_CHARS,
+) -> CleanedDomResult:
+    """Read, decode, and clean the primary snapshot document (blocking; call via ``to_thread``)."""
+    primary_doc = reader.bundle.documents[0]
+    raw_bytes = reader.read_bytes(primary_doc)
+    raw_html = decode_snapshot_bytes(raw_bytes, content_type=primary_doc.content_type)
+    return clean_html_for_agent(
+        raw_html,
+        base_url=primary_doc.url,
+        max_chars=max_chars,
+    )
+
+
 __all__ = [
     "INSPECT_TIMEOUT_S",
     "MAX_INITIAL_DOM_CHARS",
@@ -894,6 +910,7 @@ __all__ = [
     "decode_snapshot_bytes",
     "escape_untrusted_delimiters",
     "inspect_snapshot",
+    "load_and_clean_primary_document",
     "select_primary_content_subtree",
     "wrap_untrusted_snapshot",
 ]

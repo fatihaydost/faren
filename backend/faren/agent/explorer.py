@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -21,10 +22,9 @@ from faren.agent.dom_inspector import (
     UNTRUSTED_END,
     UNTRUSTED_START,
     CleanedDomResult,
-    clean_html_for_agent,
-    decode_snapshot_bytes,
     escape_untrusted_delimiters,
     inspect_snapshot,
+    load_and_clean_primary_document,
     wrap_untrusted_snapshot,
 )
 from faren.agent.expectations import build_clamped_fetch_plan, clamp_explorer_expectations
@@ -1054,12 +1054,9 @@ class ExplorerAgent:
             )
 
         start_time = self._clock()
-        primary_doc = reader.bundle.documents[0]
-        raw_bytes = reader.read_bytes(primary_doc)
-        raw_html = decode_snapshot_bytes(raw_bytes, content_type=primary_doc.content_type)
-        cleaned_dom = clean_html_for_agent(
-            raw_html,
-            base_url=primary_doc.url,
+        cleaned_dom = await asyncio.to_thread(
+            load_and_clean_primary_document,
+            reader,
             max_chars=MAX_INITIAL_DOM_CHARS,
         )
 

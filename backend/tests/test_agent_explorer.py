@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
@@ -1890,3 +1891,61 @@ def extract(reader, log):
     )
     with pytest.raises(LiteralMemorizationError):
         check_literal_memorization(overflow_join_code, small_two, max_literal_chars=1000)
+
+
+async def test_explorer_dom_cleaning_offloads_to_thread_without_blocking_event_loop() -> None:
+    """I1 regression: primary snapshot read/decode/clean runs off the event-loop thread."""
+    # ~600 KB synthetic HTML listing so BeautifulSoup/lxml takes measurable CPU time.
+    cards = "".join(
+        f'<article class="card" data-id="SCH-{i:04d}">'
+        f'<a href="/grants/{i:04d}">Scholarship Grant {i:04d}</a>'
+        f'<time datetime="2026-10-15">2026-10-15</time></article>'
+        for i in range(3000)
+    )
+    large_html = f"<!DOCTYPE html><html><body><main>{cards}</main></body></html>"
+    bundle, base_reader = _make_bundle_and_reader(large_html)
+
+    loop_thread_id = threading.get_ident()
+    read_threads: list[int] = []
+    cleaning_done = asyncio.Event()
+
+    class _TrackingReader:
+        bundle = base_reader.bundle
+
+        def read_bytes(self, doc: SnapshotDoc) -> bytes:
+            read_threads.append(threading.get_ident())
+            return base_reader.read_bytes(doc)
+
+        def read_text(self, doc: SnapshotDoc, encoding: str = "utf-8") -> str:
+            return base_reader.read_text(doc, encoding=encoding)
+
+    llm = _ScriptedLLM([GiveUpAction(reason="Stopping after initial DOM clean")])
+
+    async def _run_explore() -> Any:
+        try:
+            return await ExplorerAgent(
+                llm=llm,
+                sandbox_runner=_StubSandboxRunner([]),
+            ).explore(
+                source_id=bundle.source_id,
+                seed_url="https://scholarships.example.org/list",
+                bundle=bundle,
+                reader=_TrackingReader(),  # type: ignore[arg-type]
+                budget_key="src_large_nonblock",
+            )
+        finally:
+            cleaning_done.set()
+
+    ticks = 0
+
+    async def _heartbeat() -> None:
+        nonlocal ticks
+        while not cleaning_done.is_set():
+            ticks += 1
+            await asyncio.sleep(0.005)
+
+    outcome, _ = await asyncio.gather(_run_explore(), _heartbeat())
+    assert outcome.state == "failed"
+    assert len(read_threads) == 1
+    assert read_threads[0] != loop_thread_id
+    assert ticks >= 3
