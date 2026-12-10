@@ -10,8 +10,8 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
-from faren.records.models import is_valid_http_url
 from faren.time import UtcDatetime, validate_utc_datetime
+from faren.urls import is_valid_http_url
 
 MAX_FETCH_BACKOFF_EXP: int = 5
 MIN_SCHEDULE_INTERVAL_S: int = 60

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import ast
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -71,7 +75,7 @@ def test_strip_url_like_text_removes_all_schemes_and_normalizes_whitespace() -> 
         "www.evil.example/login (www.other.example/p) onaylandı.\r\n\x00"
     )
     cleaned = strip_url_like_text(text)
-    assert cleaned == "Yeni ilan: ve ( onaylandı."
+    assert cleaned == "Yeni ilan: ve onaylandı."
     for forbidden in (
         "http://",
         "https://",
@@ -97,10 +101,34 @@ def test_strip_url_like_text_removes_all_schemes_and_normalizes_whitespace() -> 
     assert strip_url_like_text("www.evil.example") == ""
     assert strip_url_like_text("   \n\t  ") == ""
 
-    # Control/zero-width chars & punctuation-prefixed www. cannot smuggle a URL past stripping.
+    # Control/zero-width/Cf chars & punctuation-prefixed www. cannot smuggle a URL past stripping.
     assert strip_url_like_text("http\x00s://evil.example/phish temiz") == "temiz"
     assert strip_url_like_text("http\u200bs://evil.example/phish temiz") == "temiz"
+    assert strip_url_like_text("http\u00ads://evil.example/phish temiz") == "temiz"
+    assert strip_url_like_text("w\u00adww.evil.example/phish temiz") == "temiz"
+    assert strip_url_like_text("http\u034fs://evil.example/phish temiz") == "temiz"
+    assert strip_url_like_text("http\u061cs://evil.example/phish temiz") == "temiz"
+    assert strip_url_like_text("http\u180es://evil.example/phish temiz") == "temiz"
+    assert strip_url_like_text("http\U000e0020s://evil.example/phish temiz") == "temiz"
     assert strip_url_like_text("Site:www.evil.example/x temiz") == "Site: temiz"
+
+    # Wrapped URLs collapse cleanly with zero orphan wrapper delimiters.
+    assert strip_url_like_text("(https://evil.example/only)") == ""
+    assert strip_url_like_text('"www.evil.example"') == ""
+    assert strip_url_like_text("'javascript:alert(1)'") == ""
+    assert strip_url_like_text("<https://evil.example/phish>") == ""
+    assert strip_url_like_text("[https://evil.example/phish]") == ""
+    assert strip_url_like_text("Burs (www.evil.com) açıldı.") == "Burs açıldı."
+    assert strip_url_like_text("Burs (https://evil.example/a) açıldı.") == "Burs açıldı."
+    assert strip_url_like_text("javascript:alert(1)") == ""
+
+    # Whitespace-smuggled javascript: payloads strip cleanly while keeping "data: 42" prose intact.
+    assert strip_url_like_text("javascript:\talert(1)") == ""
+    assert strip_url_like_text("javascript:\nalert(1)") == ""
+    assert strip_url_like_text("javascript: alert(1)") == ""
+    assert strip_url_like_text("'javascript: alert(1)'") == ""
+    assert strip_url_like_text("Burs (javascript: alert(1)) açıldı.") == "Burs açıldı."
+    assert strip_url_like_text("data: 42 kişi başvurdu") == "data: 42 kişi başvurdu"
 
 
 def test_strip_url_like_text_linear_time_on_100k_hostile_inputs() -> None:
@@ -108,6 +136,9 @@ def test_strip_url_like_text_linear_time_on_100k_hostile_inputs() -> None:
         "www." * 25_000,
         "http://" * 15_000,
         "javascript:" * 10_000,
+        "javascript:" + (" " * 100_000),
+        "(javascript: " * 10_000,
+        "\u00ad" * 100_000,
         "(" * 50_000 + "www.evil.example/x" + ")" * 50_000,
         "a" * 100_000,
         "a https://evil.example/" + ("x" * 100_000) + " b",
@@ -454,6 +485,16 @@ def test_render_web_alert_from_brief_severity_links_dedup_cap_secrets_and_probat
             reason="Güncellendi",
             url="https://example.edu.tr/private?token=TOP_SECRET_123",
         ),
+        # Percent-encoded secret in URL must also be dropped!
+        ItemScore(
+            source_id="src_1",
+            record_key="rec_pct_secret_url",
+            title="Kodlanmış Gizli URL Kaydı",
+            priority="medium",
+            score=0.6,
+            reason="Güncellendi",
+            url="https://example.edu.tr/private?token=TOP_SECRET%2F456",
+        ),
     ]
     for idx in range(1, 13):
         items.append(
@@ -481,7 +522,7 @@ def test_render_web_alert_from_brief_severity_links_dedup_cap_secrets_and_probat
         items=items,
         probation_badge="Doğrulama 1/2",
         created_at=_NOW,
-        secrets=("TOP_SECRET_123",),
+        secrets=("TOP_SECRET_123", "TOP_SECRET/456"),
     )
 
     assert alert.severity == "high"
@@ -493,6 +534,7 @@ def test_render_web_alert_from_brief_severity_links_dedup_cap_secrets_and_probat
     # Zero secrets and zero injected URLs anywhere in alert title, body, or links.
     serialized = alert.model_dump_json()
     assert "TOP_SECRET_123" not in serialized
+    assert "TOP_SECRET%2F456" not in serialized
     assert "sk-or-v1-secretkey1234567890" not in serialized
     assert "evil.example" not in serialized
     assert alert.links[0].url == "https://example.edu.tr/burs/high"
@@ -500,7 +542,7 @@ def test_render_web_alert_from_brief_severity_links_dedup_cap_secrets_and_probat
     assert "evil.example" not in alert.links[0].label
     assert all("private?token=" not in link.url for link in alert.links)
 
-    # Empty items default to severity="medium", and URL-only headline falls back cleanly.
+    # Empty items default to severity="medium", and wrapped URL-only headline falls back cleanly.
     bulk_alert = render_web_alert_from_brief(
         alert_id="alt_bulk",
         brief_id="brf_bulk",
@@ -509,18 +551,15 @@ def test_render_web_alert_from_brief_severity_links_dedup_cap_secrets_and_probat
         source_id="src_1",
         source_name="KBU Duyurular",
         run_id="run_2",
-        headline="https://evil.example/only-url",
-        summary="www.evil.example/only-url",
+        headline="(https://evil.example/only-url)",
+        summary='"www.evil.example/only-url"',
         items=[],
         created_at=_NOW,
     )
     assert bulk_alert.severity == "medium"
     assert bulk_alert.links == []
-    assert bulk_alert.title
-    assert bulk_alert.body
-    assert "evil.example" not in bulk_alert.title
-    assert "evil.example" not in bulk_alert.body
-    assert "KBU Duyurular" in bulk_alert.title
+    assert bulk_alert.title == "KBU Duyurular: Değişiklik özeti"
+    assert bulk_alert.body == "KBU Duyurular için doğrulanmış değişiklikler kaydedildi."
 
     # All-low items produce severity="low".
     low_alert = render_web_alert_from_brief(
@@ -548,6 +587,34 @@ def test_render_web_alert_from_brief_severity_links_dedup_cap_secrets_and_probat
     )
     assert low_alert.severity == "low"
     assert low_alert.links == []
+
+    # Benign percent-encoded URL without secrets is preserved cleanly.
+    benign_alert = render_web_alert_from_brief(
+        alert_id="alt_pct_ok",
+        brief_id="brf_pct_ok",
+        radar_id=None,
+        radar_name=None,
+        source_id="src_1",
+        source_name="KBU Duyurular",
+        run_id="run_4",
+        headline="KBU Duyurular: 1 yeni kayıt",
+        summary="Yeni duyuru eklendi.",
+        items=[
+            ItemScore(
+                source_id="src_1",
+                record_key="rec_pct_ok",
+                title="Bahar Bursu",
+                priority="medium",
+                score=0.65,
+                reason="Yeni kayıt eklendi",
+                url="https://example.edu.tr/burs/2026%20bahar",
+            )
+        ],
+        created_at=_NOW,
+        secrets=("TOP_SECRET_123", "TOP_SECRET/456"),
+    )
+    assert len(benign_alert.links) == 1
+    assert benign_alert.links[0].url == "https://example.edu.tr/burs/2026%20bahar"
 
     # Naive created_at is rejected.
     with pytest.raises(ValueError, match="timezone-aware"):
@@ -604,3 +671,44 @@ def test_task2_cross_contract_smoke_events_and_backoff() -> None:
     parsed = parse_sse_event(evt.model_dump_json())
     assert isinstance(parsed, AnalystCompletedEvent)
     assert parsed == evt
+
+
+def test_faren_urls_leaf_module_and_cold_subprocess_import_orders() -> None:
+    import faren.records as records_pkg
+    import faren.records.models as records_models
+    import faren.urls as urls_module
+
+    # Backwards-compatible re-exports point to the identical leaf function.
+    assert records_models.is_valid_http_url is urls_module.is_valid_http_url
+    assert records_pkg.is_valid_http_url is urls_module.is_valid_http_url
+
+    # faren.urls must have ZERO internal faren.* imports (pure leaf module).
+    urls_path = Path(urls_module.__file__ or "")
+    tree = ast.parse(urls_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("faren")
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            assert not node.module.startswith("faren")
+
+    # Cold subprocess imports across Task 2 + storage entrypoints must have zero circular errors.
+    import_statements = (
+        "import faren.urls",
+        "import faren.radar",
+        "import faren.radar.models",
+        "import faren.events",
+        "import faren.notify",
+        "import faren.records",
+        "import faren.storage.repositories",
+        "import faren.radar.models; import faren.records; import faren.notify",
+        "import faren.storage.repositories; import faren.events; import faren.notify",
+    )
+    for stmt in import_statements:
+        proc = subprocess.run(
+            [sys.executable, "-c", stmt],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"Cold import failed for {stmt!r}: {proc.stderr}"

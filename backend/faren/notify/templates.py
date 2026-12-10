@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import unquote
 
 from faren.llm.redaction import redact_secrets
 from faren.radar.models import (
@@ -16,8 +18,9 @@ from faren.radar.models import (
     ItemScore,
     WebAlert,
 )
-from faren.records.models import KEY_SEPARATOR, RecordSchema, is_valid_http_url
+from faren.records.models import KEY_SEPARATOR, RecordSchema
 from faren.time import validate_utc_datetime
+from faren.urls import is_valid_http_url
 
 MAX_RECORD_DISPLAY_TITLE_LENGTH: int = 140
 MAX_ALERT_LINKS: int = 10
@@ -33,12 +36,33 @@ _EVENT_SORT_RANK: dict[str, int] = {"new": 0, "changed": 1, "gone": 2}
 
 # Strictly linear-time regexes (zero nested quantifiers, zero ReDoS risk on 100k+ inputs).
 _LINE_BREAK_RE: re.Pattern[str] = re.compile(r"[\r\n\t\v\f\x85\u2028\u2029]+")
-_CONTROL_CHAR_RE: re.Pattern[str] = re.compile(
-    r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+"
-)
+_ASCII_CONTROL_CHAR_RE: re.Pattern[str] = re.compile(r"[\x00-\x1f\x7f]+")
+_EXTRA_INVISIBLE_CHARS: frozenset[str] = frozenset({"\u034f", "\u180e"})
 _URL_LIKE_RE: re.Pattern[str] = re.compile(
-    r"(?i)(?:(?:https?|ftp)://\S+|(?<![A-Za-z0-9_])(?:mailto|javascript|data):\S+|(?<![A-Za-z0-9_-])www\.\S+)"
+    r"(?i)[\(\[\{\"'\<]?+"
+    r"(?:"
+    r"(?:https?|ftp)://\S++"
+    r"|(?<![A-Za-z0-9_])(?:mailto|data):\S++"
+    r"|(?<![A-Za-z0-9_])javascript:[ \t]*+\S++"
+    r"|(?<![A-Za-z0-9_-])www\.\S++"
+    r")"
 )
+
+
+def _strip_invisible_and_control_chars(text: str) -> str:
+    """Drop C0/C1 control chars, all Unicode Cf format chars, and CGJ/MVS obfuscation chars."""
+    if text.isascii():
+        return _ASCII_CONTROL_CHAR_RE.sub("", text)
+    return "".join(
+        ch
+        for ch in text
+        if not (
+            ord(ch) < 0x20
+            or 0x7F <= ord(ch) <= 0x9F
+            or ch in _EXTRA_INVISIBLE_CHARS
+            or unicodedata.category(ch) == "Cf"
+        )
+    )
 
 
 def _truncate(text: str, max_length: int) -> str:
@@ -50,7 +74,7 @@ def _truncate(text: str, max_length: int) -> str:
 
 
 def strip_url_like_text(text: str) -> str:
-    """Strip URL-like substrings and control characters, returning normalized single-line text.
+    """Strip URL-like substrings and control/format characters, returning single-line text.
 
     Implements the single unambiguous C5 / n4 sanitization rule across LLM-authored and
     untrusted display strings in strictly linear time.
@@ -58,7 +82,7 @@ def strip_url_like_text(text: str) -> str:
     if not text:
         return ""
     cleaned = _LINE_BREAK_RE.sub(" ", text)
-    cleaned = _CONTROL_CHAR_RE.sub("", cleaned)
+    cleaned = _strip_invisible_and_control_chars(cleaned)
     cleaned = _URL_LIKE_RE.sub(" ", cleaned)
     return " ".join(cleaned.split())
 
@@ -77,7 +101,10 @@ def _clean_text(
 
 
 def _is_secret_free_url(url: str, secrets: Sequence[str] = ()) -> bool:
-    return redact_secrets(url, secrets) == url
+    if redact_secrets(url, secrets) != url:
+        return False
+    decoded = unquote(url)
+    return redact_secrets(decoded, secrets) == decoded
 
 
 def extract_verified_record_url(
