@@ -45,6 +45,7 @@ from faren.fetch.ssrf import (
     format_dev_loopback_allow,
     parse_dev_loopback_origins,
 )
+from faren.llm.budget_store import SqliteTokenBudgetStore
 from faren.sandbox.base import SandboxRunner
 from faren.sandbox.builtin_runner import BuiltinExtractorRunner
 from faren.sandbox.dispatcher import DispatchingSandboxRunner
@@ -269,6 +270,22 @@ def create_app(
                     swept_count,
                 )
 
+            llm_budget_store = SqliteTokenBudgetStore(db)
+            (
+                expired_budget_count,
+                pruned_budget_count,
+            ) = await llm_budget_store.expire_stale_reservations()
+            if expired_budget_count > 0:
+                logger.warning(
+                    "Expired %d stale 'reserved' llm_budget_ledger row(s) on startup",
+                    expired_budget_count,
+                )
+            if pruned_budget_count > 0:
+                logger.info(
+                    "Pruned %d old terminal llm_budget_ledger row(s) on startup",
+                    pruned_budget_count,
+                )
+
             snapshot_store = SnapshotStore(resolved_snapshot_dir)
             fetcher = Tier1HttpFetcher(policy=active_policy)
 
@@ -348,6 +365,7 @@ def create_app(
             )
 
             fastapi_app.state.db = db
+            fastapi_app.state.llm_budget_store = llm_budget_store
             fastapi_app.state.fetch_policy = active_policy
             fastapi_app.state.dev_loopback_allow = dev_allow_list
             fastapi_app.state.snapshot_store = snapshot_store
@@ -389,6 +407,7 @@ def create_app(
             fastapi_app.state.snapshot_store = None
             fastapi_app.state.fetch_policy = None
             fastapi_app.state.dev_loopback_allow = []
+            fastapi_app.state.llm_budget_store = None
             fastapi_app.state.db = None
             await db.close()
 
@@ -401,6 +420,7 @@ def create_app(
         redoc_url=None,
     )
     app.state.db = None
+    app.state.llm_budget_store = None
     app.state.db_path = db_path
     app.state.bind_port = valid_bind_port
     app.state.heartbeat_interval_s = heartbeat_interval_s

@@ -1,0 +1,47 @@
+{
+  "header": {
+    "schema_version": 1,
+    "recorded_at": "2026-12-10T05:44:27.767175Z",
+    "model": "meta/muse-ember-1.1:free",
+    "provider": "openrouter",
+    "command": "FAREN_RECORD_L2_CASSETTES=1 uv run pytest -m llm_live backend/tests/test_llm_cassettes_l2.py -v -rs"
+  },
+  "entries": [
+    {
+      "request_fingerprint": "1ebc81ddbc55c91dddf42e453463191f86c48023bddddf8c1fa1282f8331227f",
+      "normalized_request": {
+        "model": "meta/muse-ember-1.1:free",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are Faren's structured extraction engine. Return ONLY a single valid JSON object with exact keys: source_id (string), item_count (integer), status ('ok' or 'empty'), and top_title (string). Do not include any extra keys or surrounding prose."
+          },
+          {
+            "role": "user",
+            "content": "Extract the synthetic announcement summary verbatim from this fixture:\nsource_id: synthetic-notices-01\nitems:\n1. Spring Lab Safety Orientation\n2. Library Weekend Hours Update\nstatus: ok\nSet top_title to the exact title of item 1 and item_count to 2."
+          }
+        ],
+        "max_tokens": 1024,
+        "temperature": 0.0,
+        "response_format": {
+          "type": "json_object"
+        },
+        "extra_body": {
+          "reasoning": {
+            "effort": "low"
+          }
+        }
+      },
+      "response": {
+        "text": "{\"source_id\": \"synthetic-notices-01\", \"item_count\": 2, \"status\": \"ok\", \"top_title\": \"Spring Lab Safety Orientation\"}",
+        "finish_reason": "stop",
+        "prompt_tokens": 124,
+        "completion_tokens": 191,
+        "total_tokens": 315,
+        "reasoning_tokens": 147,
+        "provider_error": null
+      },
+      "error": null
+    }
+  ]
+}

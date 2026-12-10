@@ -18,6 +18,7 @@ ResponseFormatMode = Literal["json_object", "json_schema", "prompt_fenced"]
 AttemptStatus = Literal[
     "ok",
     "rate_limited",
+    "rate_limited_local",
     "server_error",
     "timeout",
     "connection_error",
