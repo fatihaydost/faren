@@ -1,6 +1,6 @@
-# Faren — Architecture Specification (Draft v1.4)
+# Faren — Architecture Specification (Approved v1.4)
 
-- **Status:** Draft v1.4 (pending Fable 5.2 delta confirmation; v1.3 approved; incorporates Opus 5.5 M2 checklist A1–A9 + Fable R1–R7 & n1–n7)
+- **Status:** Approved v1.4 (Fable 5.2 `APPROVE` technical gate on `d4ba96f` + Opus 5.5 M2 checklist A1–A9; owner product sign-off queued for morning review)
 - **Date:** 2026-12-10
 - **Repository:** `github.com/fatihaydost/faren` (private, MIT — independent implementation, zero code reuse from `stonith404/umpteenth`)
 - **Local Workspace:** `<repo-root>`
