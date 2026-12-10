@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useId, type ReactNode } from "react";
 
 import { formatTimestampTr } from "../lib/format";
 import {
@@ -212,6 +212,7 @@ export function RecordsToolbar({
   searchPlaceholder = DEFAULT_SEARCH_PLACEHOLDER,
   now,
 }: RecordsToolbarProps) {
+  const searchInputId = useId();
   const summaryAction = renderSummaryAction(latestRunDiffs, onOpenChanges, now);
 
   const showDetailedScopeCounts =
@@ -223,10 +224,12 @@ export function RecordsToolbar({
   return (
     <div className="toolbar">
       <div className="toolbar-controls">
-        <label className="search">
+        <label className="search" htmlFor={searchInputId}>
           <span className="sr-only">{searchPlaceholder}</span>
           <SearchIcon />
           <input
+            id={searchInputId}
+            name="records-search"
             type="search"
             className="search-input"
             value={query}

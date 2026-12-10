@@ -1086,6 +1086,9 @@ describe("RecordsToolbar", () => {
     // Back to Tümü + Turkish search
     fireEvent.click(screen.getByRole("button", { name: "Tümü 5" }));
     const searchbox = screen.getByRole("searchbox", { name: "Kayıt ara" });
+    expect(searchbox).toHaveAttribute("name", "records-search");
+    expect(searchbox.id).toBeTruthy();
+    expect(searchbox.closest("label")).toHaveAttribute("for", searchbox.id);
     fireEvent.change(searchbox, { target: { value: "dağıtık" } });
     expect(getRowKeys()).toEqual(["SCH-2026-04"]);
 
