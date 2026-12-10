@@ -244,19 +244,27 @@ def test_model_target_and_router_config_reject_invalid_bounds() -> None:
     assert len(exhausted.attempts) == 1
     assert exhausted.last_error == "all targets failed"
 
-    # C5 & M0 decoupling: faren.llm must NOT import faren.sources or real network SDKs.
+    # C5 & ADR-002 decoupling: faren.llm must NOT import faren.sources, anthropic, aiohttp,
+    # langchain, or urllib.request; only openai_transport.py may import the openai/httpx SDKs.
     llm_dir = Path(llm_models.__file__).parent
     assert Path(llm_guards.__file__).parent == llm_dir
-    forbidden_roots = {"openai", "anthropic", "httpx", "aiohttp"}
+    always_forbidden_roots = {"anthropic", "aiohttp", "langchain"}
+    sdk_transport_only_roots = {"openai", "httpx", "httpx2"}
+    sdk_transport_files = {"openai_transport.py"}
     for py_file in sorted(llm_dir.glob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        disallowed_roots = (
+            always_forbidden_roots
+            if py_file.name in sdk_transport_files
+            else always_forbidden_roots | sdk_transport_only_roots
+        )
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     assert not alias.name.startswith("faren.sources"), (
                         f"{py_file.name} imports {alias.name}"
                     )
-                    assert alias.name.split(".")[0] not in forbidden_roots, (
+                    assert alias.name.split(".")[0] not in disallowed_roots, (
                         f"{py_file.name} imports {alias.name}"
                     )
                     assert alias.name != "urllib.request"
@@ -264,7 +272,7 @@ def test_model_target_and_router_config_reject_invalid_bounds() -> None:
                 assert not node.module.startswith("faren.sources"), (
                     f"{py_file.name} imports from {node.module}"
                 )
-                assert node.module.split(".")[0] not in forbidden_roots, (
+                assert node.module.split(".")[0] not in disallowed_roots, (
                     f"{py_file.name} imports from {node.module}"
                 )
                 assert node.module != "urllib.request"
