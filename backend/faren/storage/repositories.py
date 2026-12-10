@@ -1764,11 +1764,14 @@ class RunRepository:
             conn.execute(
                 """
                 UPDATE sources
-                SET last_run_at = ?,
+                SET last_run_at = CASE
+                        WHEN last_run_at IS NULL OR last_run_at < ? THEN ?
+                        ELSE last_run_at
+                    END,
                     updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END
                 WHERE source_id = ?
                 """,
-                (ts_str, ts_str, ts_str, source_id),
+                (ts_str, ts_str, ts_str, ts_str, source_id),
             )
         return updated
 

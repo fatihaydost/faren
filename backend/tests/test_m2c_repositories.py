@@ -658,6 +658,18 @@ async def test_probation_fingerprints_are_scoped_by_spec_version(tmp_path: Path)
             assert latest_fail.verification_id == "pv_5"
             assert latest_fail.diff_table == diff_rows
             assert latest_fail.detail == "canary_mismatch: overlap 0.20 < 0.60"
+            assert (
+                ProbationVerificationRepository.latest_failure_for_source(
+                    conn, "src_1", spec_version=1
+                )
+                == latest_fail
+            )
+            assert (
+                ProbationVerificationRepository.latest_failure_for_source(
+                    conn, "src_1", spec_version=2
+                )
+                is None
+            )
             assert ProbationVerificationRepository.latest_failure_for_source(conn, "src_other") is (
                 None
             )
@@ -869,6 +881,19 @@ async def test_sweep_stale_running_aligns_source_last_run_at(tmp_path: Path) -> 
             )
             SourceRepository.insert(
                 conn,
+                _make_source(
+                    "src_future_last_run",
+                    last_run_at=future_updated,
+                    created_at=t0,
+                    updated_at=future_updated,
+                ),
+            )
+            SourceRepository.insert(
+                conn,
+                _make_source("src_null_last_run", last_run_at=None, created_at=t0, updated_at=t0),
+            )
+            SourceRepository.insert(
+                conn,
                 _make_source("src_untouched", last_run_at=t1, created_at=t0, updated_at=t1),
             )
             RunRepository.insert(
@@ -895,7 +920,7 @@ async def test_sweep_stale_running_aligns_source_last_run_at(tmp_path: Path) -> 
                     created_at=t1,
                 ),
             )
-            # Stale running runs on src_crashed and src_future_upd; none on src_untouched.
+            # Stale running runs on 4 sources; none on src_untouched.
             RunRepository.insert(
                 conn,
                 RunRow(
@@ -911,6 +936,26 @@ async def test_sweep_stale_running_aligns_source_last_run_at(tmp_path: Path) -> 
                 RunRow(
                     run_id="run_stale_future_upd",
                     source_id="src_future_upd",
+                    spec_version=1,
+                    status="running",
+                    started_at=t2,
+                ),
+            )
+            RunRepository.insert(
+                conn,
+                RunRow(
+                    run_id="run_stale_future_last_run",
+                    source_id="src_future_last_run",
+                    spec_version=1,
+                    status="running",
+                    started_at=t2,
+                ),
+            )
+            RunRepository.insert(
+                conn,
+                RunRow(
+                    run_id="run_stale_null_last_run",
+                    source_id="src_null_last_run",
                     spec_version=1,
                     status="running",
                     started_at=t2,
@@ -948,7 +993,7 @@ async def test_sweep_stale_running_aligns_source_last_run_at(tmp_path: Path) -> 
             )
 
             swept = RunRepository.sweep_stale_running(conn, finished_at=sweep_at)
-            assert swept == 2
+            assert swept == 4
 
             crashed_after = SourceRepository.get(conn, "src_crashed")
             assert crashed_after is not None
@@ -967,6 +1012,18 @@ async def test_sweep_stale_running_aligns_source_last_run_at(tmp_path: Path) -> 
             assert future_after is not None
             assert future_after.last_run_at == sweep_at
             assert future_after.updated_at == future_updated
+
+            # last_run_at monotonic guard: future last_run_at > sweep_at is preserved.
+            future_last_after = SourceRepository.get(conn, "src_future_last_run")
+            assert future_last_after is not None
+            assert future_last_after.last_run_at == future_updated
+            assert future_last_after.updated_at == future_updated
+
+            # NULL last_run_at advances cleanly to sweep_at.
+            null_last_after = SourceRepository.get(conn, "src_null_last_run")
+            assert null_last_after is not None
+            assert null_last_after.last_run_at == sweep_at
+            assert null_last_after.updated_at == sweep_at
 
             # Untouched source keeps original last_run_at and updated_at.
             untouched_after = SourceRepository.get(conn, "src_untouched")
