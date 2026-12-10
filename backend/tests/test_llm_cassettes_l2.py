@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
 
 import faren.llm as llm_pkg
 from faren.llm import (
+    FAREN_ALLOW_PAID_MODELS_ENV,
+    GLOBAL_BUDGET_KEY,
     CassetteEntry,
     CassetteFile,
     CassetteHeader,
@@ -26,7 +29,9 @@ from faren.llm import (
     OpenAICompatTransport,
     ProviderKind,
     RawLLMOutcome,
+    RoleName,
     RouterConfig,
+    SqliteTokenBudgetStore,
     TransportConnectionError,
     TransportError,
     TransportProviderError,
@@ -36,8 +41,11 @@ from faren.llm import (
     assert_cassette_json_safe,
     build_normalized_request,
     compute_request_fingerprint,
+    default_free_router_config,
     load_cassette,
+    load_openrouter_api_key,
 )
+from faren.storage.db import Database
 from tests.support.llm_stub_server import FaultInjectionLLMStub
 
 
@@ -968,3 +976,429 @@ async def test_cassette_router_failover_replay_and_non_transport_error_safety(
         response_format={"type": "json_object"},
     )
     assert second_copy.text == '{"title": "Secondary OK", "count": 3}'
+
+
+# ---------------------------------------------------------------------------
+# Task 8: Real OpenRouter :free L2 Cassettes (@pytest.mark.llm_live) &
+# Offline CI Replay + Security Audit Suite (A8, B2, b6, b7, Opus #16)
+# ---------------------------------------------------------------------------
+
+L2_CASSETTES_DIR: Path = Path(__file__).resolve().parent / "l2_cassettes"
+STRUCTURED_SIMPLE_JSON_CASSETTE: Path = L2_CASSETTES_DIR / "structured_simple_json.json"
+STRUCTURED_FENCED_JSON_CASSETTE: Path = L2_CASSETTES_DIR / "structured_fenced_json.json"
+EXPECTED_L2_CASSETTE_FILES: frozenset[str] = frozenset(
+    {
+        STRUCTURED_SIMPLE_JSON_CASSETTE.name,
+        STRUCTURED_FENCED_JSON_CASSETTE.name,
+    }
+)
+
+FAREN_RECORD_L2_CASSETTES_ENV: str = "FAREN_RECORD_L2_CASSETTES"
+L2_RECORD_GLOBAL_DAILY_TOKEN_BUDGET: int = 200_000
+L2_RECORD_SOURCE_DAILY_TOKEN_BUDGET: int = 50_000
+L2_RECORD_MAX_TOKENS: int = 1024
+L2_RECORD_TEMPERATURE: float = 0.0
+L2_RECORD_COMMAND: str = (
+    "FAREN_RECORD_L2_CASSETTES=1 uv run pytest -m llm_live "
+    "backend/tests/test_llm_cassettes_l2.py -v -rs"
+)
+
+
+class _L2NoticeSummary(BaseModel):
+    """Synthetic Faren structured extraction schema for L2 OpenRouter :free cassettes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: str
+    item_count: int
+    status: Literal["ok", "empty"]
+    top_title: str
+
+
+L2_SIMPLE_JSON_MESSAGES: list[dict[str, str]] = [
+    {
+        "role": "system",
+        "content": (
+            "You are Faren's structured extraction engine. Return ONLY a single valid JSON object "
+            "with exact keys: source_id (string), item_count (integer), status ('ok' or 'empty'), "
+            "and top_title (string). Do not include any extra keys or surrounding prose."
+        ),
+    },
+    {
+        "role": "user",
+        "content": (
+            "Extract the synthetic announcement summary verbatim from this fixture:\n"
+            "source_id: synthetic-notices-01\n"
+            "items:\n"
+            "1. Spring Lab Safety Orientation\n"
+            "2. Library Weekend Hours Update\n"
+            "status: ok\n"
+            "Set top_title to the exact title of item 1 and item_count to 2."
+        ),
+    },
+]
+EXPECTED_L2_SIMPLE_REPLY = _L2NoticeSummary(
+    source_id="synthetic-notices-01",
+    item_count=2,
+    status="ok",
+    top_title="Spring Lab Safety Orientation",
+)
+
+L2_FENCED_JSON_MESSAGES: list[dict[str, str]] = [
+    {
+        "role": "system",
+        "content": (
+            "You are Faren's structured extraction engine. Extract the requested fields verbatim "
+            "from the synthetic fixture."
+        ),
+    },
+    {
+        "role": "user",
+        "content": (
+            "Extract the synthetic changelog summary verbatim from this fixture:\n"
+            "source_id: synthetic-releases-02\n"
+            "items:\n"
+            "1. Router Free Tier Guard\n"
+            "2. SQLite Budget Ledger\n"
+            "3. Offline Cassette Replay\n"
+            "status: ok\n"
+            "Set top_title to the exact title of item 1 and item_count to 3."
+        ),
+    },
+]
+EXPECTED_L2_FENCED_REPLY = _L2NoticeSummary(
+    source_id="synthetic-releases-02",
+    item_count=3,
+    status="ok",
+    top_title="Router Free Tier Guard",
+)
+
+
+def _build_l2_simple_json_config(*, api_key: str) -> RouterConfig:
+    """Build default OpenRouter :free router config for structured json_object calls."""
+    return default_free_router_config(api_key=api_key)
+
+
+def _build_l2_fenced_json_config(*, api_key: str) -> RouterConfig:
+    """Build default OpenRouter :free router config with supports_structured_output=False."""
+    base_cfg = default_free_router_config(api_key=api_key)
+    fenced_chains: dict[RoleName, list[ModelTarget]] = {
+        role: [target.model_copy(update={"supports_structured_output": False}) for target in chain]
+        for role, chain in base_cfg.chains.items()
+    }
+    return RouterConfig(chains=fenced_chains)
+
+
+def _require_live_recording_env() -> str:
+    """Enforce explicit record opt-in, active :free guard, and API key (zero-skip b6)."""
+    if os.environ.get(FAREN_RECORD_L2_CASSETTES_ENV) != "1":
+        pytest.fail("Set FAREN_RECORD_L2_CASSETTES=1 to record live L2 cassettes")
+
+    if os.environ.get(FAREN_ALLOW_PAID_MODELS_ENV) == "1":
+        pytest.fail(
+            f"Refusing live L2 cassette recording while {FAREN_ALLOW_PAID_MODELS_ENV}=1 is set; "
+            "unset it so the :free paid-model billing guard remains active"
+        )
+
+    api_key = load_openrouter_api_key()
+    if not api_key:
+        pytest.fail(
+            "OpenRouter API key not found via load_openrouter_api_key(); "
+            "configure OPENROUTER_API_KEY in ~/.config/faren/.env or environment"
+        )
+    return api_key
+
+
+def _assert_cassette_file_exists(cassette_path: Path) -> None:
+    assert cassette_path.is_file(), f"Missing recorded L2 cassette: {cassette_path}"
+
+
+def _assert_recorded_cassette_clean(cassette_path: Path, *, api_key: str) -> None:
+    _assert_cassette_file_exists(cassette_path)
+    raw_json = cassette_path.read_text(encoding="utf-8")
+    assert api_key not in raw_json
+    assert "sk-or-" not in raw_json.lower()
+    assert "authorization" not in raw_json.lower()
+    assert_cassette_json_safe(raw_json, secrets=(api_key,))
+
+
+@pytest.fixture(scope="module")
+def _l2_live_budget_db_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Shared SQLite budget ledger DB across all live recording tests in a pytest session."""
+    return tmp_path_factory.mktemp("l2_live_budget") / "budget.db"
+
+
+@pytest.mark.llm_live
+async def test_llm_live_record_structured_simple_json_cassette(
+    _l2_live_budget_db_path: Path,
+) -> None:
+    """Record real OpenRouter :free json_object structured output into L2 cassette."""
+    api_key = _require_live_recording_env()
+    db = Database(_l2_live_budget_db_path)
+    await db.initialize()
+    try:
+        budget_store = SqliteTokenBudgetStore(db)
+        config = _build_l2_simple_json_config(api_key=api_key)
+        async with OpenAICompatTransport() as http_transport:
+            recorder = CassetteTransport(
+                STRUCTURED_SIMPLE_JSON_CASSETTE,
+                mode="record",
+                inner_transport=http_transport,
+                command=L2_RECORD_COMMAND,
+                extra_secrets=(api_key,),
+            )
+            router = LLMRouter(
+                config,
+                transport=recorder,
+                budget_store=budget_store,
+                global_daily_token_budget=L2_RECORD_GLOBAL_DAILY_TOKEN_BUDGET,
+                env={},
+            )
+            result = await router.complete_structured(
+                role="analyst",
+                budget_key="source:l2_record_simple_json",
+                daily_token_budget=L2_RECORD_SOURCE_DAILY_TOKEN_BUDGET,
+                messages=L2_SIMPLE_JSON_MESSAGES,
+                response_model=_L2NoticeSummary,
+                max_tokens=L2_RECORD_MAX_TOKENS,
+                temperature=L2_RECORD_TEMPERATURE,
+            )
+
+        assert result.parsed == EXPECTED_L2_SIMPLE_REPLY
+        assert result.used_fenced_fallback is False
+        assert result.provider == "openrouter"
+        assert result.model.endswith(":free")
+        assert result.total_tokens > 0
+        assert result.total_tokens < 15_000
+        source_total = await budget_store.daily_total("source", "source:l2_record_simple_json")
+        assert source_total == result.total_tokens
+        global_total = await budget_store.daily_total("global", GLOBAL_BUDGET_KEY)
+        assert global_total <= L2_RECORD_GLOBAL_DAILY_TOKEN_BUDGET
+    finally:
+        await db.close()
+
+    _assert_recorded_cassette_clean(STRUCTURED_SIMPLE_JSON_CASSETTE, api_key=api_key)
+
+
+@pytest.mark.llm_live
+async def test_llm_live_record_structured_fenced_json_cassette(
+    _l2_live_budget_db_path: Path,
+) -> None:
+    """Record real OpenRouter :free fenced-JSON fallback output into L2 cassette."""
+    api_key = _require_live_recording_env()
+    db = Database(_l2_live_budget_db_path)
+    await db.initialize()
+    try:
+        budget_store = SqliteTokenBudgetStore(db)
+        config = _build_l2_fenced_json_config(api_key=api_key)
+        async with OpenAICompatTransport() as http_transport:
+            recorder = CassetteTransport(
+                STRUCTURED_FENCED_JSON_CASSETTE,
+                mode="record",
+                inner_transport=http_transport,
+                command=L2_RECORD_COMMAND,
+                extra_secrets=(api_key,),
+            )
+            router = LLMRouter(
+                config,
+                transport=recorder,
+                budget_store=budget_store,
+                global_daily_token_budget=L2_RECORD_GLOBAL_DAILY_TOKEN_BUDGET,
+                env={},
+            )
+            result = await router.complete_structured(
+                role="canary",
+                budget_key="source:l2_record_fenced_json",
+                daily_token_budget=L2_RECORD_SOURCE_DAILY_TOKEN_BUDGET,
+                messages=L2_FENCED_JSON_MESSAGES,
+                response_model=_L2NoticeSummary,
+                max_tokens=L2_RECORD_MAX_TOKENS,
+                temperature=L2_RECORD_TEMPERATURE,
+            )
+
+        assert result.parsed == EXPECTED_L2_FENCED_REPLY
+        assert result.used_fenced_fallback is True
+        assert "```" in result.raw_text
+        assert result.provider == "openrouter"
+        assert result.model.endswith(":free")
+        assert result.total_tokens > 0
+        assert result.total_tokens < 15_000
+        source_total = await budget_store.daily_total("source", "source:l2_record_fenced_json")
+        assert source_total == result.total_tokens
+        global_total = await budget_store.daily_total("global", GLOBAL_BUDGET_KEY)
+        assert global_total <= L2_RECORD_GLOBAL_DAILY_TOKEN_BUDGET
+    finally:
+        await db.close()
+
+    _assert_recorded_cassette_clean(STRUCTURED_FENCED_JSON_CASSETTE, api_key=api_key)
+
+
+def test_llm_live_recorder_guard_fails_without_env_and_blocks_paid_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live recorder guard fails explicitly (never skips) without env or with paid override."""
+    monkeypatch.delenv(FAREN_RECORD_L2_CASSETTES_ENV, raising=False)
+    monkeypatch.delenv(FAREN_ALLOW_PAID_MODELS_ENV, raising=False)
+    with pytest.raises(
+        pytest.fail.Exception,
+        match=r"Set FAREN_RECORD_L2_CASSETTES=1 to record live L2 cassettes",
+    ):
+        _require_live_recording_env()
+
+    monkeypatch.setenv(FAREN_RECORD_L2_CASSETTES_ENV, "0")
+    with pytest.raises(
+        pytest.fail.Exception,
+        match=r"Set FAREN_RECORD_L2_CASSETTES=1 to record live L2 cassettes",
+    ):
+        _require_live_recording_env()
+
+    monkeypatch.setenv(FAREN_RECORD_L2_CASSETTES_ENV, "1")
+    monkeypatch.setenv(FAREN_ALLOW_PAID_MODELS_ENV, "1")
+    with pytest.raises(pytest.fail.Exception, match=FAREN_ALLOW_PAID_MODELS_ENV):
+        _require_live_recording_env()
+
+
+async def test_l2_offline_replay_structured_simple_json(tmp_path: Path) -> None:
+    """Replay recorded OpenRouter :free structured JSON cassette fully offline (zero network)."""
+    _assert_cassette_file_exists(STRUCTURED_SIMPLE_JSON_CASSETTE)
+
+    db = Database(tmp_path / "l2_replay_simple.db")
+    await db.initialize()
+    try:
+        budget_store = SqliteTokenBudgetStore(db)
+        replayer = CassetteTransport(
+            STRUCTURED_SIMPLE_JSON_CASSETTE,
+            mode="replay",
+            inner_transport=None,
+        )
+        router = LLMRouter(
+            _build_l2_simple_json_config(api_key=""),
+            transport=replayer,
+            budget_store=budget_store,
+            global_daily_token_budget=L2_RECORD_GLOBAL_DAILY_TOKEN_BUDGET,
+            env={},
+        )
+        result = await router.complete_structured(
+            role="analyst",
+            budget_key="source:l2_offline_simple_json",
+            daily_token_budget=L2_RECORD_SOURCE_DAILY_TOKEN_BUDGET,
+            messages=L2_SIMPLE_JSON_MESSAGES,
+            response_model=_L2NoticeSummary,
+            max_tokens=L2_RECORD_MAX_TOKENS,
+            temperature=L2_RECORD_TEMPERATURE,
+        )
+
+        assert result.parsed == EXPECTED_L2_SIMPLE_REPLY
+        assert result.used_fenced_fallback is False
+        assert result.provider == "openrouter"
+        assert result.model.endswith(":free")
+        assert result.prompt_tokens > 0
+        assert result.completion_tokens > 0
+        assert result.total_tokens > 0
+        assert (
+            await budget_store.daily_total("source", "source:l2_offline_simple_json")
+            == result.total_tokens
+        )
+        assert await budget_store.daily_total("global", GLOBAL_BUDGET_KEY) == result.total_tokens
+        assert replayer.cassette is not None
+        assert replayer.cassette.header.model == result.model
+        assert all(
+            entry.normalized_request.get("response_format") == {"type": "json_object"}
+            for entry in replayer.cassette.entries
+        )
+    finally:
+        await db.close()
+
+
+async def test_l2_offline_replay_structured_fenced_json(tmp_path: Path) -> None:
+    """Replay recorded OpenRouter :free fenced-JSON cassette fully offline (zero network)."""
+    _assert_cassette_file_exists(STRUCTURED_FENCED_JSON_CASSETTE)
+
+    db = Database(tmp_path / "l2_replay_fenced.db")
+    await db.initialize()
+    try:
+        budget_store = SqliteTokenBudgetStore(db)
+        replayer = CassetteTransport(
+            STRUCTURED_FENCED_JSON_CASSETTE,
+            mode="replay",
+            inner_transport=None,
+        )
+        router = LLMRouter(
+            _build_l2_fenced_json_config(api_key=""),
+            transport=replayer,
+            budget_store=budget_store,
+            global_daily_token_budget=L2_RECORD_GLOBAL_DAILY_TOKEN_BUDGET,
+            env={},
+        )
+        result = await router.complete_structured(
+            role="canary",
+            budget_key="source:l2_offline_fenced_json",
+            daily_token_budget=L2_RECORD_SOURCE_DAILY_TOKEN_BUDGET,
+            messages=L2_FENCED_JSON_MESSAGES,
+            response_model=_L2NoticeSummary,
+            max_tokens=L2_RECORD_MAX_TOKENS,
+            temperature=L2_RECORD_TEMPERATURE,
+        )
+
+        assert result.parsed == EXPECTED_L2_FENCED_REPLY
+        assert result.used_fenced_fallback is True
+        assert "```" in result.raw_text
+        assert result.provider == "openrouter"
+        assert result.model.endswith(":free")
+        assert result.prompt_tokens > 0
+        assert result.completion_tokens > 0
+        assert result.total_tokens > 0
+        assert (
+            await budget_store.daily_total("source", "source:l2_offline_fenced_json")
+            == result.total_tokens
+        )
+        assert await budget_store.daily_total("global", GLOBAL_BUDGET_KEY) == result.total_tokens
+        assert replayer.cassette is not None
+        assert replayer.cassette.header.model == result.model
+        assert all(
+            entry.normalized_request.get("response_format") is None
+            for entry in replayer.cassette.entries
+        )
+    finally:
+        await db.close()
+
+
+def test_l2_cassettes_directory_security_and_header_audit() -> None:
+    """Audit every cassette under backend/tests/l2_cassettes/ for schema, :free, and zero keys."""
+    assert L2_CASSETTES_DIR.is_dir(), f"Missing L2 cassettes directory: {L2_CASSETTES_DIR}"
+    cassette_paths = sorted(L2_CASSETTES_DIR.glob("*.json"))
+    discovered_names = {path.name for path in cassette_paths}
+    missing = EXPECTED_L2_CASSETTE_FILES - discovered_names
+    assert not missing, f"Missing expected L2 cassette file(s): {sorted(missing)}"
+
+    for cassette_path in cassette_paths:
+        raw_text = cassette_path.read_text(encoding="utf-8")
+        assert "authorization" not in raw_text.lower(), (
+            f"Forbidden 'authorization' string found in cassette {cassette_path.name}"
+        )
+        assert "sk-or-" not in raw_text.lower(), (
+            f"Forbidden 'sk-or-' API key prefix found in cassette {cassette_path.name}"
+        )
+        assert_cassette_json_safe(raw_text)
+
+        cassette = load_cassette(cassette_path)
+        assert isinstance(cassette, CassetteFile)
+        assert cassette.header.schema_version == 1
+        assert cassette.header.recorded_at.tzinfo == UTC
+        assert cassette.header.model.strip()
+        assert cassette.header.model.endswith(":free"), (
+            f"Cassette {cassette_path.name} header.model is not :free: {cassette.header.model!r}"
+        )
+        assert cassette.header.provider == "openrouter"
+        assert cassette.header.command.strip()
+        assert len(cassette.entries) >= 1
+
+        for entry in cassette.entries:
+            entry_model = entry.normalized_request.get("model")
+            assert isinstance(entry_model, str) and entry_model.endswith(":free"), (
+                f"Cassette {cassette_path.name} entry model is not :free: {entry_model!r}"
+            )
+            expected_fp = compute_request_fingerprint(entry.normalized_request)
+            assert entry.request_fingerprint == expected_fp, (
+                f"Cassette {cassette_path.name} fingerprint mismatch (possible manual edit)"
+            )

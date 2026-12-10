@@ -1,0 +1,45 @@
+{
+  "header": {
+    "schema_version": 1,
+    "recorded_at": "2026-12-10T05:44:28.629126Z",
+    "model": "nvidia/nemotron-3.5-super-vl:free",
+    "provider": "openrouter",
+    "command": "FAREN_RECORD_L2_CASSETTES=1 uv run pytest -m llm_live backend/tests/test_llm_cassettes_l2.py -v -rs"
+  },
+  "entries": [
+    {
+      "request_fingerprint": "9c8c2ab11fecc9e1a87528b318177265255010526f918b506c4db0e5c71d23bb",
+      "normalized_request": {
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are Faren's structured extraction engine. Extract the requested fields verbatim from the synthetic fixture.\n\nRespond with a single valid JSON object inside a ```json ... ``` fenced block that strictly conforms to this JSON Schema (no extra keys):\n{\"additionalProperties\": false, \"description\": \"Synthetic Faren structured extraction schema for L2 OpenRouter :free cassettes.\", \"properties\": {\"item_count\": {\"title\": \"Item Count\", \"type\": \"integer\"}, \"source_id\": {\"title\": \"Source Id\", \"type\": \"string\"}, \"status\": {\"enum\": [\"ok\", \"empty\"], \"title\": \"Status\", \"type\": \"string\"}, \"top_title\": {\"title\": \"Top Title\", \"type\": \"string\"}}, \"required\": [\"source_id\", \"item_count\", \"status\", \"top_title\"], \"title\": \"_L2NoticeSummary\", \"type\": \"object\"}"
+          },
+          {
+            "role": "user",
+            "content": "Extract the synthetic changelog summary verbatim from this fixture:\nsource_id: synthetic-releases-02\nitems:\n1. Router Free Tier Guard\n2. SQLite Budget Ledger\n3. Offline Cassette Replay\nstatus: ok\nSet top_title to the exact title of item 1 and item_count to 3."
+          }
+        ],
+        "max_tokens": 1024,
+        "temperature": 0.0,
+        "response_format": null,
+        "extra_body": {
+          "reasoning": {
+            "enabled": false
+          }
+        }
+      },
+      "response": {
+        "text": "```json\n{\n  \"source_id\": \"synthetic-releases-02\",\n  \"item_count\": 3,\n  \"status\": \"ok\",\n  \"top_title\": \"Router Free Tier Guard\"\n}\n```",
+        "finish_reason": "stop",
+        "prompt_tokens": 275,
+        "completion_tokens": 47,
+        "total_tokens": 322,
+        "reasoning_tokens": 0,
+        "provider_error": null
+      },
+      "error": null
+    }
+  ]
+}
