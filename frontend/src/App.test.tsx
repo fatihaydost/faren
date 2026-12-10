@@ -2785,6 +2785,19 @@ describe("Static CSS & Component Hygiene Audit", () => {
     expect(css).toMatch(
       /\.tbl\s+tbody\s+tr\.row--new\s+td:first-child::before[\s\S]*background-color\s*:\s*var\(--mark\)/,
     );
+    // 7. Danger quiet button outranks `.btn.quiet` specificity (0,3,0 vs 0,2,0) — no bare `.explore-btn-danger`
+    expect(css).toMatch(
+      /\.btn\.quiet\.explore-btn-danger\s*\{[^}]*color\s*:\s*var\(--danger\)/,
+    );
+    expect(css).toMatch(
+      /\.btn\.quiet\.explore-btn-danger:hover:not\(:disabled\)\s*\{[^}]*background-color\s*:\s*var\(--banner-danger-bg\)/,
+    );
+    expect(css).not.toMatch(/(?:^|[\s,}])\.explore-btn-danger\b/);
+    // 8. Untracked schema field row preserves AA contrast (mutes field name only, never row opacity)
+    expect(css).toMatch(
+      /\.explore-field-item--untracked\s+\.explore-field-name\s*\{[^}]*color\s*:\s*var\(--muted\)/,
+    );
+    expect(css).not.toMatch(/\.explore-field-item--untracked\s*\{[^}]*opacity\s*:/);
 
     // --mark MUST NEVER be assigned to normal text color (only icons .i / svg or non-text properties)
     const ruleRegex = /([^{}]+)\{([^{}]+)\}/g;

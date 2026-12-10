@@ -743,13 +743,36 @@ describe("AppShell", () => {
     expect(mobileAddBtn).not.toBeNull();
     expect(mobileAddBtn).toHaveTextContent("Kaynak ekle");
     expect(mobileAddBtn?.querySelector("svg.i")).not.toBeNull();
+    expect(mobileAddBtn).not.toHaveAttribute("aria-current");
 
     fireEvent.click(mobileAddBtn!);
     expect(onStartCreate).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(switchBtn).toHaveAttribute("aria-expanded", "false");
+    expect(document.activeElement).toBe(switchBtn);
+
+    // Active create mode reflects aria-current="page" on mobile .mbar-add too
+    rerender(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+        isCreatingSource={true}
+        onStartCreate={onStartCreate}
+      >
+        <div>Create form</div>
+      </AppShell>,
+    );
+    fireEvent.click(container.querySelector<HTMLButtonElement>(".mbar button.switch")!);
+    const activeMobileAdd = container.querySelector<HTMLButtonElement>(
+      ".mbar-add-wrap button.mbar-add",
+    );
+    expect(activeMobileAdd).toHaveAttribute("aria-current", "page");
+    fireEvent.keyDown(document, { key: "Escape" });
 
     // Empty sources still renders .mbar-add-wrap cleanly alongside empty region
+    // and supports ArrowDown/ArrowUp opening + focusing .mbar-add
     rerender(
       <AppShell
         sources={[]}
@@ -762,15 +785,24 @@ describe("AppShell", () => {
         <div>Empty</div>
       </AppShell>,
     );
-    fireEvent.click(container.querySelector<HTMLButtonElement>(".mbar button.switch")!);
+    const emptySwitchBtn = container.querySelector<HTMLButtonElement>(".mbar button.switch")!;
+    fireEvent.keyDown(emptySwitchBtn, { key: "ArrowDown" });
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(screen.getByRole("region", { name: "İzlenen kaynaklar" })).toHaveTextContent(
       "Henüz kaynak yok",
     );
     const emptyMobileAdd = container.querySelector<HTMLButtonElement>(".mbar-add-wrap button.mbar-add");
     expect(emptyMobileAdd).not.toBeNull();
+    expect(document.activeElement).toBe(emptyMobileAdd);
+
+    // ArrowUp while already open moves focus back from trigger to .mbar-add
+    emptySwitchBtn.focus();
+    fireEvent.keyDown(emptySwitchBtn, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(emptyMobileAdd);
+
     fireEvent.click(emptyMobileAdd!);
     expect(onStartCreate).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(emptySwitchBtn);
   });
 
   it("displays M2c graduation and sandbox_unavailable secondary line priorities in sidebar and mobile switcher", () => {

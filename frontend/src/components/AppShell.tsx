@@ -244,8 +244,10 @@ export function AppShell({
 
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const switchButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const pendingFocusIndexRef = useRef<number | null>(null);
+  const pendingFocusAddRef = useRef<boolean>(false);
 
   const activeSource =
     selectedSourceId !== null
@@ -256,6 +258,8 @@ export function AppShell({
   const connectionClassName = getConnectionClassName(sseStatus);
 
   const closeSwitcher = useCallback((restoreFocus: boolean): void => {
+    pendingFocusIndexRef.current = null;
+    pendingFocusAddRef.current = false;
     setIsSwitcherOpen(false);
     if (restoreFocus) {
       switchButtonRef.current?.focus();
@@ -271,6 +275,9 @@ export function AppShell({
       const targetIndex = pendingFocusIndexRef.current;
       pendingFocusIndexRef.current = null;
       optionRefs.current[targetIndex]?.focus();
+    } else if (pendingFocusAddRef.current) {
+      pendingFocusAddRef.current = false;
+      addButtonRef.current?.focus();
     }
 
     const handleKeyDown = (event: globalThis.KeyboardEvent): void => {
@@ -314,7 +321,7 @@ export function AppShell({
 
   const handleMobileStartCreate = useCallback((): void => {
     onStartCreate?.();
-    closeSwitcher(false);
+    closeSwitcher(true);
   }, [onStartCreate, closeSwitcher]);
 
   const handleSwitchKeyDown = useCallback(
@@ -323,6 +330,16 @@ export function AppShell({
         return;
       }
       if (sources.length === 0) {
+        if (onStartCreate === undefined) {
+          return;
+        }
+        event.preventDefault();
+        if (isSwitcherOpen) {
+          addButtonRef.current?.focus();
+          return;
+        }
+        pendingFocusAddRef.current = true;
+        setIsSwitcherOpen(true);
         return;
       }
       event.preventDefault();
@@ -345,7 +362,7 @@ export function AppShell({
       pendingFocusIndexRef.current = targetIndex;
       setIsSwitcherOpen(true);
     },
-    [isSwitcherOpen, sources, selectedSourceId],
+    [isSwitcherOpen, sources, selectedSourceId, onStartCreate],
   );
 
   const handleListboxKeyDown = useCallback(
@@ -565,10 +582,12 @@ export function AppShell({
                   {onStartCreate !== undefined ? (
                     <div className="mbar-add-wrap">
                       <button
+                        ref={addButtonRef}
                         type="button"
                         className={
                           isCreatingSource ? "mbar-add is-active" : "mbar-add"
                         }
+                        aria-current={isCreatingSource ? "page" : undefined}
                         onClick={handleMobileStartCreate}
                       >
                         <PlusIcon />

@@ -1761,12 +1761,12 @@
   margin-top: 4px;
 }
 
-.explore-btn-danger {
+.btn.quiet.explore-btn-danger {
   color: var(--danger);
   border-color: var(--banner-danger-border);
 }
 
-.explore-btn-danger:hover:not(:disabled) {
+.btn.quiet.explore-btn-danger:hover:not(:disabled) {
   background-color: var(--banner-danger-bg);
   border-color: var(--danger);
 }
@@ -2041,14 +2041,14 @@
   font-size: 13.5px;
 }
 
-.explore-field-item--untracked {
-  opacity: 0.78;
-}
-
 .explore-field-name {
   margin-right: 4px;
   font-weight: 600;
   color: var(--text);
+}
+
+.explore-field-item--untracked .explore-field-name {
+  color: var(--muted);
 }
 
 .explore-tag {
