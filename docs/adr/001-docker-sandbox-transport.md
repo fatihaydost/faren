@@ -207,3 +207,42 @@ Before accepting `--no-sandbox` in M4, run a **30-minute probe with Playwright's
 - **Global Concurrency Semaphore:** Instantiate one shared `asyncio.Semaphore(2)` in app state for `DockerSandboxRunner` (and `asyncio.Semaphore(1)` in M4 for `faren-browser`).
 - **Startup Orphan Reaper:** On FastAPI startup lifespan, run `docker rm -f` for any stale container matching `--filter label=faren.sandbox=1` (recovers cleanly from hard host power loss or `SIGKILL`).
 - **L3 Test Suite (`@pytest.mark.docker`, `0 skipped` required for M2 exit):** Port all 6 negative security tests + `RLIMIT_FSIZE` bypass test + **`stdout-flood` negative test (R1)** + `704 MiB` `--memory-swap=512m` regression test + sandboxed `pdfplumber` test + semaphore test + zero-orphan assertion into `backend/tests/l3_docker/`.
+
+---
+
+## 8. Amendment 1 (Pre-M2a Runtime Hardening & ABI Alignment — 2026-12-10)
+
+Added before M2a execution (closing Fable plan review `A-R1`, `A-R2`, `A-R3` and `n2`) without rewriting historical Spike 1 measurements:
+
+1. **Updated Mandatory Runtime Flag Set (supersedes §3 block verbatim for M2a golden tests):**
+   ```text
+   docker run
+     --pull=never
+     --name faren-sb-<run_id>
+     --label faren.sandbox=1
+     --label faren.sandbox.instance=<instance_id>
+     --log-driver=none
+     --network=none
+     --cap-drop=ALL
+     --security-opt=no-new-privileges
+     --read-only
+     --tmpfs /tmp:rw,noexec,nosuid,size=64m
+     --user 10001:10001
+     --memory=512m
+     --memory-swap=512m
+     --cpus=1
+     --pids-limit=64
+     --ulimit fsize=10485760:10485760
+     -v <run_dir>/in:/in:ro
+     -v <run_dir>/output.json:/out/output.json:rw
+     -v <run_dir>/logs.jsonl:/out/logs.jsonl:rw
+     <verified_image_id>
+   ```
+   - `--pull=never` enforces the spec's zero auto-pull invariant at the Docker CLI boundary.
+   - `--label faren.sandbox.instance=<sha256(resolved_run_base_dir)[:12]>` scopes orphan reaping strictly to the current Faren data directory / test instance so concurrent L3 tests or separate instances on the same host never kill each other's containers.
+   - `<verified_image_id>` MUST be the local immutable `sha256:<64-hex>` Image ID resolved via `docker image inspect --format '{{.Id}}'` (and matched against optional `FAREN_SANDBOX_IMAGE_DIGEST`), never a mutable tag.
+2. **State-Based Error Classification & Bounded Helper Timeouts:**
+   - Container exit classification MUST inspect `{{json .State}}` (`Status`, `ExitCode`, `OOMKilled`, `Error`) rather than relying blindly on `docker run` CLI exit codes (`125`/`126`/`127`). Missing container, `Status == "created"`, non-empty `State.Error`, or failed inspect classifies as `SandboxStatus = "sandbox_unavailable"` (never extraction drift).
+   - Every auxiliary `docker` CLI call (`image inspect`, `inspect`, `ps`, `kill`, `rm -f`) MUST carry a fixed host timeout (default `10s`) so a wedged Docker daemon never hangs app startup, `reap_orphans()`, or `finally` cleanup.
+3. **Unified Extractor ABI Pointer (supersedes §7 `read_snapshot/emit` wording):**
+   - Per `ADR-002 Amendment 1` and `docs/spec/architecture.md` v1.4 §3.2, all runners (`BuiltinExtractorRunner`, `LocalTestRunner`, `DockerSandboxRunner`) share the single duck-typed `def extract(reader, log) -> list[dict]` entrypoint; the baked-in container harness (`/opt/faren/harness.py`) owns writing `/out/output.json` and `/out/logs.jsonl`.

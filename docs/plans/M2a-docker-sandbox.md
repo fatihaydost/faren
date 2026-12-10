@@ -15,7 +15,10 @@
 - **Scope boundary (`A9`):** M2a adds **zero** SQLite migrations, **zero** `pyproject.toml` runtime dependency changes, and **zero** OpenAPI (`frontend/openapi.json`) or frontend (`frontend/`) edits.
 - **Unified ABI (`A1`, `R2`, ADR-002 Amendment 1):** Synchronous top-level `def extract(reader, log) -> list[dict[str, Any]]` accepting exact 2 positional parameters (`len(posonlyargs) + len(args) == 2`, `vararg is None`, zero required keyword-only parameters without defaults).
 - **Zero host dynamic execution (`R2`):** Host production code under `backend/faren/` (excluding `faren/testing/` and container-only non-package assets under `backend/faren/sandbox/image/`) MUST contain zero `exec(`, `eval(`, `compile(`, or `importlib` calls and MUST NEVER import `faren.sandbox.image`.
-- **Mandatory Docker flag set (`ADR-001` §3):** `--name faren-sb-<run_id>`, `--label faren.sandbox=1`, `--label faren.sandbox.instance=<id>`, `--log-driver=none`, `--network=none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--user 10001:10001`, `--memory=512m`, `--memory-swap=512m`, `--cpus=1`, `--pids-limit=64`, `--ulimit fsize=10485760:10485760`, `-v <run_dir>/in:/in:ro`, `-v <run_dir>/output.json:/out/output.json:rw`, `-v <run_dir>/logs.jsonl:/out/logs.jsonl:rw`, NO `--rm`, NO `docker.sock`, launched by **verified local Image ID** (`sha256:...`).
+- **Mandatory Docker flag set (`ADR-001 Amendment 1`):** `--pull=never`, `--name faren-sb-<run_id>`, `--label faren.sandbox=1`, `--label faren.sandbox.instance=<id>`, `--log-driver=none`, `--network=none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--user 10001:10001`, `--memory=512m`, `--memory-swap=512m`, `--cpus=1`, `--pids-limit=64`, `--ulimit fsize=10485760:10485760`, `-v <run_dir>/in:/in:ro`, `-v <run_dir>/output.json:/out/output.json:rw`, `-v <run_dir>/logs.jsonl:/out/logs.jsonl:rw`, NO `--rm`, NO `docker.sock`, launched by **verified local Image ID** (`sha256:...`).
+- **Docker CLI safety (`A-R1`, `A-R3`):** Every auxiliary `docker` CLI call (`image inspect`, `inspect`, `ps`, `kill`, `rm -f`) enforces a fixed timeout (`default 10s`); container exit classification inspects `{{json .State}}` (`Status`, `ExitCode`, `OOMKilled`, `Error`) so CLI `125`/`126`/`127` / daemon failures map to `sandbox_unavailable`, never `extractor_error`.
+- **Platform lock scope (`a5`):** `backend/faren/sandbox/image/requirements.lock` targets Linux `x86_64` (matching our local host and GitHub `ubuntu-latest`); ARM64 builds require regenerating the lock for `aarch64-unknown-linux-gnu`.
+- **Non-Docker test isolation (`A-R3`):** `backend/tests/conftest.py` installs an autouse fixture blocking access to the real `docker` binary for all tests NOT marked `@pytest.mark.docker`, guaranteeing `pytest -m "not docker and not llm_live"` produces identical results whether Docker is installed/running or absent.
 - **Run-dir permissions (`ADR-001` R2):** `run_dir` `0700`, `run_dir/in` `0755`, files under `run_dir/in` `0644`, `run_dir/output.json` and `run_dir/logs.jsonl` `0666` inside `0700` `run_dir`.
 - **Verification discipline:** `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy --strict backend`, `uv run pytest -m "not docker and not llm_live" -rs` (`0 skipped`), `uv run pytest -m docker -v -rs` (`0 skipped`). Zero AI attribution trailers in commit messages.
 
@@ -57,7 +60,7 @@
 - [ ] **Step 3: Implement AST 2-arg gate, `sandbox_unavailable`, and `harness.py`**
   - Add `"sandbox_unavailable"` to `SandboxStatus` in `backend/faren/sandbox/base.py`.
   - Tighten `validate_extractor_ast` in `backend/faren/sources/patch.py` to require exact 2 positional parameters, `vararg is None`, and all keyword-only parameters having defaults (`all(d is not None for d in extract_fn.args.kw_defaults)`). Update existing valid test fixtures in `backend/tests/test_sources_patch.py` to `def extract(reader, log):`.
-  - Implement `backend/faren/sandbox/image/harness.py` with zero third-party/host imports (stdlib only: `argparse`, `dataclasses`, `datetime`, `json`, `os`, `pathlib`, `posixpath`, `sys`, `traceback`). Ensure `reader.bundle` exposes `bundle_id`, `source_id`, `fetched_at` (parsed UTC `datetime` matching host `SnapshotBundle.fetched_at`), and `documents` (each with `url`, `content_type`, `status_code`, `sha256`, `raw_bytes_path`, `captured_xhr`). Enforce relative normalized POSIX path check + `O_NOFOLLOW` containment inside `<in_dir>/files/`. Flush `logs.jsonl` line-by-line so logs emitted before an exception survive crashes. Serialize `output.json` with `allow_nan=False`.
+  - Implement `backend/faren/sandbox/image/harness.py` with zero third-party/host imports (stdlib only: `argparse`, `dataclasses`, `datetime`, `json`, `os`, `pathlib`, `posixpath`, `sys`, `traceback`), fully annotated so both `ruff check .` and `mypy --strict backend` pass cleanly on standalone scripts under `backend/faren/sandbox/image/` (`a6`; note: `sandbox/image/` has no `__init__.py` and `mypy` checks standalone files cleanly with `explicit_package_bases = true` — verify with `uv run mypy --strict backend`!). Ensure `reader.bundle` exposes `bundle_id`, `source_id`, `fetched_at` (parsed UTC `datetime` matching host `SnapshotBundle.fetched_at`), and `documents` (each with `url`, `content_type`, `status_code`, `sha256`, `raw_bytes_path`, `captured_xhr`). Enforce relative normalized POSIX path check + `O_NOFOLLOW` containment inside `<in_dir>/files/`. Flush `logs.jsonl` line-by-line so logs emitted before an exception survive crashes. Serialize `output.json` with `allow_nan=False`.
 
 - [ ] **Step 4: Run tests and full static checks**
   Run: `uv run pytest backend/tests/test_sources_patch.py backend/tests/test_sandbox_harness.py -v -rs && uv run mypy --strict backend && uv run ruff check .`
@@ -91,8 +94,8 @@
 
 - [ ] **Step 1: Write failing L1 tests for license allowlist logic, Dockerfile invariants, and CLI arg parsing**
   - Create `backend/tests/test_sandbox_image_builder.py`:
-    - `test_license_allowlist_rejects_unknown_and_copyleft_packages`: unlisted package (`pymupdf`) fails even if metadata is empty; GPL/AGPL entry fails; all allowlisted MIT/BSD/Apache-2.0/PSF-2.0 packages pass.
-    - `test_dockerfile_pins_base_digest_uses_require_hashes_and_nonroot_uid`: asserts `Dockerfile` contains `FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016`, `--require-hashes`, `license_audit.py`, `chmod 0555 /out`, `USER 10001:10001`, `ENTRYPOINT ["python3", "/opt/faren/harness.py"]`.
+    - `test_license_allowlist_rejects_unknown_and_copyleft_packages`: unlisted package (`pymupdf`) fails even if metadata is empty; GPL/AGPL entry fails; approved permissive licenses (`MIT`, `MIT-0`, `MIT-CMU`, `HPND`, `BSD-2-Clause`, `BSD-3-Clause`, `Apache-2.0`, `PSF-2.0`, and `OR`/`/` combinations thereof per `a3`) pass for allowlisted packages.
+    - `test_dockerfile_pins_base_digest_uses_require_hashes_and_nonroot_uid`: asserts `Dockerfile` matches regex `r"^FROM python:3\.12-slim@sha256:[0-9a-f]{64}$"` (`a2` — verifies digest-pinned form rather than hardcoding a single mutable digest in tests), `--require-hashes`, `license_audit.py`, `chmod 0555 /out`, `USER 10001:10001`, `ENTRYPOINT ["python3", "/opt/faren/harness.py"]`.
     - `test_cli_parses_sandbox_build_subcommand`: `parse_args(["sandbox", "build", "--tag", "faren-sandbox:test", "--no-cache"])` returns `command="sandbox"`, `sandbox_command="build"`, `tag="faren-sandbox:test"`, `no_cache=True`.
 
 - [ ] **Step 2: Run tests to verify failure**
@@ -128,9 +131,9 @@
   - `validate_image_id(image_id: str) -> str` (requires `^sha256:[0-9a-f]{64}$`).
   - `build_docker_argv(*, container_name: str, verified_image_id: str, run_dir: Path, config: DockerSandboxConfig) -> list[str]` (pure function).
 
-- [ ] **Step 1: Write failing golden test asserting EVERY mandatory `ADR-001` §3 flag verbatim**
+- [ ] **Step 1: Write failing golden test asserting EVERY mandatory `ADR-001 Amendment 1` flag verbatim**
   - Create `backend/tests/test_sandbox_docker_unit.py`:
-    - `test_build_docker_argv_matches_adr001_flags_verbatim`: asserts exact ordered flag list including `--name`, `--label faren.sandbox=1`, `--label faren.sandbox.instance=<id>`, `--log-driver=none`, `--network=none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--user 10001:10001`, `--memory=512m`, `--memory-swap=512m`, `--cpus=1`, `--pids-limit=64`, `--ulimit fsize=10485760:10485760`, `-v <run_dir>/in:/in:ro`, `-v <run_dir>/output.json:/out/output.json:rw`, `-v <run_dir>/logs.jsonl:/out/logs.jsonl:rw`, and final positional argument is `verified_image_id` (`sha256:...`); asserts `"--rm"` and `"docker.sock"` are NOT in argv.
+    - `test_build_docker_argv_matches_adr001_flags_verbatim`: asserts exact ordered flag list including `--pull=never`, `--name`, `--label faren.sandbox=1`, `--label faren.sandbox.instance=<id>`, `--log-driver=none`, `--network=none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--user 10001:10001`, `--memory=512m`, `--memory-swap=512m`, `--cpus=1`, `--pids-limit=64`, `--ulimit fsize=10485760:10485760`, `-v <run_dir>/in:/in:ro`, `-v <run_dir>/output.json:/out/output.json:rw`, `-v <run_dir>/logs.jsonl:/out/logs.jsonl:rw`, and final positional argument is `verified_image_id` (`sha256:...`); asserts `"--rm"` and `"docker.sock"` are NOT in argv.
     - `test_build_docker_argv_rejects_mutable_tag_or_invalid_container_name`: passing `"faren-sandbox:latest"` instead of `sha256:...` raises `ValueError`; invalid `container_name` raises `ValueError`.
     - `test_compute_instance_label_is_deterministic_and_distinct_per_base_dir`: two distinct directories yield distinct 12-char hex labels.
 
@@ -199,7 +202,7 @@
   - Add to `backend/tests/test_sandbox_docker_unit.py`:
     - `test_read_sandbox_outputs_happy_path_and_logs`: valid JSON list + valid JSONL logs -> `status="ok"`.
     - `test_read_sandbox_outputs_stat_oversized_before_read`: file size `max_output_bytes + 1` returns `status="oversized_output"`, `records=[]`; exact `max_output_bytes` returns `"ok"`.
-    - `test_read_sandbox_outputs_rejects_hostile_json_payloads`: (a) deeply nested JSON (`"[" * 2000 + "]" * 2000`, `RecursionError`), (b) giant integer string (`10**5000`, `sys.set_int_max_str_digits` `ValueError`), (c) `NaN`/`Infinity`, (d) non-list JSON object, (e) list containing non-dict item, (f) `len(records) > max_records`, (g) truncated/invalid JSON, (h) invalid UTF-8 bytes, (i) empty `output.json` -> ALL return `status="validation_error"`, `records=[]`, non-empty `error_detail`.
+    - `test_read_sandbox_outputs_rejects_symlinks_non_regular_files_and_hostile_json_payloads`: (a) symlink at `output_path` or `logs_path` rejected via `O_NOFOLLOW` + regular-file `fstat` (`a4`); (b) deeply nested JSON (`"[" * 2000 + "]" * 2000`, `RecursionError`), (c) giant integer string (`10**5000`, `sys.set_int_max_str_digits` `ValueError`), (d) `NaN`/`Infinity`, (e) non-list JSON object, (f) list containing non-dict item, (g) `len(records) > max_records`, (h) truncated/invalid JSON, (i) invalid UTF-8 bytes, (j) empty `output.json` -> ALL return `status="validation_error"`, `records=[]`, non-empty `error_detail`.
     - `test_read_sandbox_outputs_tolerates_corrupt_or_oversized_logs_gracefully`: oversized/malformed lines in `logs.jsonl` are bounded/skipped without crashing host or rejecting valid records.
 
 - [ ] **Step 2: Run tests to verify failure**
@@ -207,7 +210,7 @@
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `read_sandbox_outputs` in `backend/faren/sandbox/run_dir.py`**
-  Check `output_path.stat().st_size > max_output_bytes` BEFORE reading bytes. Parse with `json.loads(..., parse_constant=_reject_non_finite)` catching `(UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError, MemoryError)` -> `validation_error`. Verify `isinstance(parsed, list)`, `len(parsed) <= max_records`, and every item is `dict` with `str` keys. Read `logs.jsonl` bounded to `max_log_bytes` and `max_log_entries`, parsing each valid line into `SandboxLogEntry`.
+  Open `output_path` with `os.open(..., os.O_RDONLY | os.O_NOFOLLOW)`, verify `stat.S_ISREG(os.fstat(fd).st_mode)`, check `st_size > max_output_bytes`, AND perform bounded read `f.read(max_output_bytes + 1)` (`a4` — eliminates TOCTOU growth after `fstat`!). Apply the same `O_NOFOLLOW` + `S_ISREG` + bounded read to `logs_path`. Parse with `json.loads(..., parse_constant=_reject_non_finite)` catching `(UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError, MemoryError)` -> `validation_error`. Verify `isinstance(parsed, list)`, `len(parsed) <= max_records`, and every item is `dict` with `str` keys. Read `logs.jsonl` bounded to `max_log_bytes` and `max_log_entries`, parsing each valid line into `SandboxLogEntry`.
 
 - [ ] **Step 4: Run tests**
   Run: `uv run pytest backend/tests/test_sandbox_docker_unit.py -v -rs && uv run mypy --strict backend`
@@ -228,21 +231,30 @@
 - Consumes: `DockerSandboxConfig`, `build_docker_argv` (Task 3); `prepare_run_dir`, `cleanup_run_dir`, `read_sandbox_outputs` (Tasks 4–5); `SandboxRunner`, `SandboxRequest`, `SandboxRunResult`, `SandboxConfigurationError`, `SnapshotReader` (`faren.sandbox.base`).
 - Produces:
   - `DockerSandboxRunner` implementing `SandboxRunner`:
-    - `__init__(self, config: DockerSandboxConfig, reader_factory: Callable[[SnapshotBundle], SnapshotReader], *, semaphore: asyncio.Semaphore | None = None, max_stderr_tail_chars: int = 4_096, clock: Callable[[], float] | None = None, exec_fn: ... | None = None)`
+    - `__init__(self, config: DockerSandboxConfig, reader_factory: Callable[[SnapshotBundle], SnapshotReader], *, semaphore: asyncio.Semaphore | None = None, cli_timeout_s: float = 10.0, max_stderr_tail_chars: int = 4_096, clock: Callable[[], float] | None = None, exec_fn: ... | None = None)`
     - `async def run(self, request: SandboxRequest) -> SandboxRunResult`
     - Rejects non-`ExtractorCode` with `SandboxConfigurationError`.
-    - Inspects image ID (`docker image inspect --format '{{.Id}}' <image_ref>`), enforces `config.expected_image_id` match (returns `status="sandbox_unavailable"` with clear `uv run faren sandbox build` message on missing image, daemon unreachable, or ID mismatch).
+    - Every auxiliary `docker` CLI call (`image inspect`, `inspect`, `ps`, `kill`, `rm -f`) enforces `cli_timeout_s` (kills stalled CLI subprocess on expiry — `A-R3`).
+    - Inspects image ID (`docker image inspect --format '{{.Id}}' <image_ref>`), enforces `config.expected_image_id` match (returns `status="sandbox_unavailable"` with clear `uv run faren sandbox build` message on missing image, daemon unreachable/timed-out, or ID mismatch).
     - Reads stdout/stderr pipes via bounded `read_bounded_stream(stream, max_bytes=config.max_stdio_bytes)` draining excess bytes without buffering them into RAM.
-    - Enforces `request.timeout_s` via `asyncio.wait_for`; on timeout issues `docker kill <name>` and returns `status="timeout"`, `exit_code=137`, `oom_killed=False`.
-    - On normal exit (EVEN `exit_code == 0`!), inspects `docker inspect --format '{{.State.OOMKilled}}' <name>` unconditionally; if `"true"`, returns `status="oom_killed"`, `oom_killed=True`, `records=[]` (Review Focus #1!). Otherwise maps `exit_code == 65` -> `validation_error` (preserving captured `logs.jsonl` and `stderr_tail`), `exit_code == 66` -> `oversized_output`, other non-zero exit -> `extractor_error`, and `exit_code == 0` -> host `read_sandbox_outputs(...)` (re-validating output size, JSON, and `max_records` independently of untrusted container exit code!).
-    - In `finally:`, ALWAYS removes active container tracking, runs `docker rm -f <name>` (ignoring already-gone), and calls `cleanup_run_dir(staged.run_dir)`.
+    - Enforces `request.timeout_s` **after** semaphore acquisition (`A-R4`) via `asyncio.wait_for`; on timeout issues bounded `docker kill <name>` (ignoring error if container was never created) AND terminates/waits the `docker run` client subprocess (`A-R4`), returning `status="timeout"`, `exit_code=137`, `oom_killed=False`.
+    - **State-based classification (`A-R1`):** On normal exit (EVEN `exit_code == 0`!), runs one bounded `docker inspect --format '{{json .State}}' <name>` extracting `Status`, `ExitCode`, `OOMKilled`, and `Error`:
+      - If `inspect` fails (e.g., `"No such container"` after CLI exit `125`/`126`/`127`), or `State.Status == "created"` (never started), or `State.Error` is non-empty -> `status="sandbox_unavailable"` (NEVER `extractor_error` / drift!).
+      - Else if `State.OOMKilled is True` (even when `State.ExitCode == 0`!) -> `status="oom_killed"`, `oom_killed=True`, `records=[]` (Review Focus #1!).
+      - Else if `State.ExitCode == 65` -> `validation_error` (preserving captured `logs.jsonl` and `stderr_tail`).
+      - Else if `State.ExitCode == 66` -> `oversized_output`.
+      - Else if `State.ExitCode != 0` -> `extractor_error`.
+      - Else (`State.ExitCode == 0`) -> host `read_sandbox_outputs(...)` (re-validating output size, `O_NOFOLLOW`, JSON, and `max_records` independently!).
+    - In `finally:`, ALWAYS removes active container tracking, runs bounded `asyncio.shield(_bounded_docker_rm(name, timeout=cli_timeout_s))` (never hangs indefinitely — `A-R3`!), and calls `cleanup_run_dir(staged.run_dir)`.
 
 - [ ] **Step 1: Write failing L1 unit tests (using fake `exec_fn` subprocess double — no real Docker yet) for every lifecycle branch**
   - Add to `backend/tests/test_sandbox_docker_unit.py`:
     - `test_docker_runner_rejects_builtin_extractor_ref`: raises `SandboxConfigurationError`.
     - `test_docker_runner_returns_sandbox_unavailable_when_daemon_down_or_image_missing_or_digest_mismatch`: all 3 return `status="sandbox_unavailable"`, `records=[]`, actionable `stderr_tail` mentioning `faren sandbox build` (for missing image) or digest mismatch; zero `docker run` executed.
-    - `test_docker_runner_checks_oom_killed_even_on_exit_zero`: fake container exits `0` AND writes valid output, fake `docker inspect` returns `"true"` -> runner returns `status="oom_killed"`, `oom_killed=True`, `records=[]`, and STILL runs `docker rm -f` + deletes `run_dir`.
-    - `test_docker_runner_timeout_kills_and_cleans_up`: fake container stalls past `timeout_s=0.05` -> runner invokes `docker kill`, `docker rm -f`, deletes `run_dir`, returns `status="timeout"`, `exit_code=137`, `oom_killed=False`.
+    - `test_docker_runner_classifies_cli_125_without_container_as_sandbox_unavailable_but_extractor_exit_125_as_extractor_error` (`A-R1`!).
+    - `test_docker_runner_bounds_stalled_helper_cli_calls_without_hanging` (`A-R3`: hanging `docker image inspect` or hanging `docker rm -f` aborts within `cli_timeout_s=0.05` and kills child process!).
+    - `test_docker_runner_checks_oom_killed_even_on_exit_zero`: fake container exits `0` AND writes valid output, fake `docker inspect` returns `{"Status":"exited","ExitCode":0,"OOMKilled":true,"Error":""}` -> runner returns `status="oom_killed"`, `oom_killed=True`, `records=[]`, and STILL runs `docker rm -f` + deletes `run_dir`.
+    - `test_docker_runner_timeout_kills_container_and_client_process_and_cleans_up`: fake container stalls past `timeout_s=0.05` -> runner invokes `docker kill`, terminates/reaps `docker run` client proc, invokes `docker rm -f`, deletes `run_dir`, returns `status="timeout"`, `exit_code=137`, `oom_killed=False`.
     - `test_docker_runner_caps_stdout_stderr_capture_at_max_stdio_bytes`: fake process streams 512 KiB to stdout/stderr -> runner returns bounded `stderr_tail` without retaining 512 KiB.
     - `test_docker_runner_launches_verified_image_id_not_tag`: asserts `docker run` argv receives exact `sha256:...` returned by `docker image inspect`.
 
@@ -275,10 +287,10 @@
   - `DockerSandboxRunner.reap_orphans(self) -> ReapReport(containers_removed: int, run_dirs_removed: int, docker_available: bool)` — queries `docker ps -aq --filter label=faren.sandbox=1 --filter label=faren.sandbox.instance=<instance_id>`, runs `docker rm -f` on returned IDs only, and deletes stale `run_dir` folders under `config.run_base_dir` not matching currently active runs. Never raises when Docker daemon is unreachable (`docker_available=False`).
   - `DockerSandboxRunner.close(self) -> None` (async) — runs `docker rm -f` for every container currently tracked in `self._active_containers` and cleans up their `run_dir`s.
 
-- [ ] **Step 1: Write failing L1 tests for concurrency cap, instance-scoped reaping, stale `run_dir` sweep, and shutdown cleanup**
+- [ ] **Step 1: Write failing L1 tests for concurrency cap, queued timeout safety, instance-scoped reaping, stale `run_dir` sweep, and shutdown cleanup**
   - Add to `backend/tests/test_sandbox_docker_unit.py`:
-    - `test_docker_runner_semaphore_limits_concurrent_runs_to_two`: 3 concurrent `run()` calls with fake `exec_fn` verify max simultaneous in-flight invocations `== 2`.
-    - `test_docker_runner_reap_orphans_is_scoped_by_instance_label_and_sweeps_stale_dirs`: verifies `docker ps` receives `--filter label=faren.sandbox=1 --filter label=faren.sandbox.instance=<id>`, removes returned orphan IDs and stale `run_base_dir/faren-sb-*` dirs, while leaving a second instance's label untouched; returns `docker_available=False` cleanly when daemon is down.
+    - `test_docker_runner_semaphore_limits_concurrent_runs_to_two_and_starts_timeout_after_acquire`: 3 concurrent `run(timeout_s=0.15)` calls where each fake run takes `0.10s` -> max simultaneous in-flight invocations `== 2`, staging occurs inside semaphore, AND the queued 3rd run still succeeds (`status="ok"`) instead of timing out while waiting in queue (`A-R4`!).
+    - `test_docker_runner_reap_orphans_is_scoped_by_instance_label_sweeps_stale_dirs_and_respects_cli_timeout`: verifies `docker ps` receives `--filter label=faren.sandbox=1 --filter label=faren.sandbox.instance=<id>`, removes returned orphan IDs and stale `run_base_dir/faren-sb-*` dirs, leaves a second instance's label untouched, and returns `docker_available=False` cleanly within `cli_timeout_s` when daemon is down or hangs (`A-R3`).
     - `test_docker_runner_close_force_removes_active_containers`: invokes `close()` while a container is active and verifies `docker rm -f <active_name>` is called.
 
 - [ ] **Step 2: Run tests to verify failure**
@@ -286,7 +298,7 @@
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `reap_orphans`, `close`, and semaphore wrapping in `backend/faren/sandbox/docker_runner.py`**
-  Ensure semaphore acquisition wraps the Docker execution (so staging/queueing stays bounded and `finally` releases the semaphore even on timeout/cancel). Track active container names + `run_dir`s in a dict guarded for async safety.
+  Acquire `self._semaphore` BEFORE `prepare_run_dir(...)` and BEFORE starting the `request.timeout_s` execution timer (`A-R4`) so queued runs neither copy snapshot files early nor burn their wall-clock execution budget while waiting. Ensure `finally` releases the semaphore even on timeout/cancel. Track active container names + `run_dir`s in a dict guarded for async safety.
 
 - [ ] **Step 4: Run tests**
   Run: `uv run pytest backend/tests/test_sandbox_docker_unit.py -v -rs && uv run mypy --strict backend`
@@ -304,6 +316,7 @@
 - Modify: `backend/faren/sandbox/__init__.py`
 - Modify: `backend/faren/sources/orchestrator.py`
 - Modify: `backend/faren/api/app.py`
+- Modify: `backend/tests/conftest.py` (autouse fixture blocking real `docker` binary for non-`@pytest.mark.docker` tests — `A-R3`!)
 - Test: `backend/tests/test_sandbox_dispatcher.py`
 
 **Interfaces:**
@@ -311,24 +324,25 @@
 - Produces:
   - `DispatchingSandboxRunner` in `backend/faren/sandbox/dispatcher.py` implementing `SandboxRunner`: routes `BuiltinExtractorRef -> builtin_runner` and `ExtractorCode -> code_runner` (raising `SandboxConfigurationError` if target runner is missing or mismatched); exposes `async def close(self) -> None`.
   - `SourceRunOrchestrator` handles `sandbox_result.status == "sandbox_unavailable"` without triggering extraction drift (`compute_next_health(..., outcome="fetch_error")`, `RunRow(status="interrupted", error_message="sandbox_unavailable: <sanitized>")`, emits `run.finished(status="interrupted", ...)` without `extract.completed`).
-  - `create_app(...)` wires app-wide `asyncio.Semaphore(2)`, `DockerSandboxRunner`, `DispatchingSandboxRunner`, runs startup `await docker_runner.reap_orphans()` (logging warning & continuing when Docker is unavailable), and closes runners in lifespan `finally:`. Accepts optional `docker_runner: SandboxRunner | None = None` / `sandbox_runner: SandboxRunner | None = None` for clean test injection without changing OpenAPI!
+  - `create_app(...)` resolves default sandbox `run_base_dir` strictly under the app's data directory (`resolved_db_path.parent / "sandbox-runs"`, falling back to `<default_data_dir>/sandbox-runs` for `:memory:` — `A-R3`), instantiates app-wide `asyncio.Semaphore(2)`, `DockerSandboxRunner` (honoring `FAREN_DOCKER_BIN` env override so non-Docker tests isolate cleanly!), and `DispatchingSandboxRunner`, runs bounded startup `await docker_runner.reap_orphans()` (logging warning & continuing when Docker is unavailable), and closes runners in lifespan `finally:`. Accepts optional `docker_runner: SandboxRunner | None = None` / `sandbox_runner: SandboxRunner | None = None` for clean test injection without changing OpenAPI!
+  - `backend/tests/conftest.py` adds an autouse fixture that sets `FAREN_DOCKER_BIN=/nonexistent/faren-docker-disabled-in-non-docker-tests` for every test WITHOUT `@pytest.mark.docker`, ensuring all L1/L4 tests never touch the host Docker daemon (`A-R3`).
 
 - [ ] **Step 1: Write failing tests for dispatcher routing, orchestrator `sandbox_unavailable` no-drift behavior, and FastAPI startup without Docker**
   - Create `backend/tests/test_sandbox_dispatcher.py`:
     - `test_dispatcher_routes_by_extractor_kind_and_rejects_missing_runner`: `BuiltinExtractorRef` goes ONLY to builtin runner; `ExtractorCode` goes ONLY to code runner; missing code runner raises `SandboxConfigurationError`.
     - `test_orchestrator_treats_sandbox_unavailable_as_interrupted_without_health_drift`: run a `code` source with a runner returning `SandboxRunResult(status="sandbox_unavailable", exit_code=-1, duration_s=0.01, stderr_tail="Cannot connect to Docker daemon")`; assert `RunResult.status == "interrupted"`, `"sandbox_unavailable"` in `RunResult.error_message`, source remains `health_state="healthy"`, `consecutive_suspect_runs == 0`, zero `incident` change events, zero `health.changed` SSE events, and `run.finished(status="interrupted")` emitted.
-    - `test_app_starts_and_runs_builtin_source_when_docker_unavailable`: launch `create_app` with a `DockerSandboxRunner` configured against a nonexistent `docker_bin="/nonexistent/docker-missing"`; verify `/api/health` returns `200`, startup succeeds without raising, a `builtin` source executes cleanly, and a `code` source finishes with `status="interrupted"` + `"sandbox_unavailable"` while staying `healthy`.
+    - `test_app_starts_and_runs_builtin_source_when_docker_unavailable`: launch `create_app` with `docker_bin="/nonexistent/docker-missing"`; verify `/api/health` returns `200`, startup succeeds without raising, `run_base_dir` lives under `tmp_path` (not shared global dir), a `builtin` source executes cleanly, and a `code` source finishes with `status="interrupted"` + `"sandbox_unavailable"` while staying `healthy`.
 
 - [ ] **Step 2: Run tests to verify failure**
   Run: `uv run pytest backend/tests/test_sandbox_dispatcher.py -v`
   Expected: FAIL.
 
-- [ ] **Step 3: Implement `DispatchingSandboxRunner`, orchestrator branch, exports, and `app.py` lifespan wiring**
+- [ ] **Step 3: Implement `DispatchingSandboxRunner`, orchestrator branch, exports, `app.py` lifespan wiring, and `conftest.py` non-docker isolation**
   Ensure ZERO changes to `frontend/openapi.json` or any API DTOs! Verify `export_openapi` produces zero git diff.
 
 - [ ] **Step 4: Run tests and verify zero OpenAPI drift**
-  Run: `uv run pytest backend/tests/test_sandbox_dispatcher.py backend/tests/test_orchestrator.py backend/tests/test_api_sources.py -v -rs && uv run python -m faren.api.export_openapi /tmp/m2a_openapi.json && diff -u frontend/openapi.json /tmp/m2a_openapi.json`
-  Expected: PASS, empty diff.
+  Run: `uv run pytest backend/tests/test_sandbox_dispatcher.py backend/tests/test_source_orchestrator.py backend/tests/test_api_sources.py -v -rs && uv run python -m faren.api.export_openapi /tmp/m2a_openapi.json && diff -u frontend/openapi.json /tmp/m2a_openapi.json`
+  Expected: PASS, empty diff. (`a1`: `test_source_orchestrator.py`!)
 
 - [ ] **Step 5: Commit**
   `git commit -m "feat(sandbox): add DispatchingSandboxRunner, sandbox_unavailable no-drift path, and lifespan wiring"`
@@ -345,7 +359,7 @@
 - Consumes: `BuiltinExtractorRunner`, `LocalTestRunner`, `DockerSandboxRunner` (Tasks 1–8).
 - Produces:
   - `@pytest.mark.docker` parametrized 3-runner contract test running the exact shared contract cases (happy path, raising extractor, stderr truncation, internal `TimeoutError`, path traversal, malformed/non-JSON/non-finite/huge-int output, `max_output_bytes` boundary, `max_records` boundary, wall-clock timeout, snapshot immutability) against `DockerSandboxRunner` alongside existing L1 `builtin` and `local_test` runners.
-  - `@pytest.mark.docker` single-file 3-runner parity test (`test_identical_extractor_file_matches_across_builtin_local_and_docker`) importing `extract` from `backend/tests/fixtures/shared_contract_extractor.py` for `BuiltinExtractorRunner` & `LocalTestRunner` and passing its raw `.read_text()` source to `DockerSandboxRunner`, asserting byte-identical `records` and `logs`!
+  - `@pytest.mark.docker` single-file 3-runner parity test (`test_identical_extractor_file_matches_across_builtin_local_and_docker`) importing `extract` from `backend/tests/fixtures/shared_contract_extractor.py` for `BuiltinExtractorRunner` & `LocalTestRunner` and passing its raw `.read_text()` source to `DockerSandboxRunner`, asserting identical `status`, `records`, and `logs` (`a7`: do NOT compare raw `stderr_tail` strings across host vs container paths!).
   - Updated host AST scan (`test_host_production_code_forbids_dynamic_exec_importlib_and_image_import`) scanning ALL `.py` files under `backend/faren/` (excluding `faren/testing/` and `faren/sandbox/image/`): asserts ZERO `exec`/`eval`/`compile`/`__import__`/`importlib` AND ZERO imports of `faren.sandbox.image` or `harness` anywhere in host production code.
 
 - [ ] **Step 1: Add the 3-runner parity fixture, `@pytest.mark.docker` contract test, and tightened host-wide AST test**
@@ -405,7 +419,7 @@
 - Produces: Dedicated `l3-docker` job in `.github/workflows/ci.yml` on `ubuntu-latest` that checks out the repo, sets up `uv` + Python 3.12, syncs `--frozen --dev`, builds the sandbox image via `uv run faren sandbox build --tag faren-sandbox:latest`, and runs `uv run pytest -m docker -v -rs` (zero-skip gate enforced by `conftest.py`).
 
 - [ ] **Step 1: Add `l3-docker` job to `.github/workflows/ci.yml`**
-  Use Docker Buildx/local cache if helpful, ensuring `uv run faren sandbox build --tag faren-sandbox:latest` runs cleanly on `ubuntu-latest` and lists every executed L3 test in CI logs (`-v -rs`).
+  Set `timeout-minutes: 15` (`a8`), use Docker Buildx/local cache if helpful, ensure `uv run faren sandbox build --tag faren-sandbox:latest` runs cleanly on `ubuntu-latest`, and run `uv run pytest -m docker -v -rs` so every executed L3 test is listed visibly in CI logs. Also verify `pytest -m "not docker and not llm_live" -rs` passes cleanly with `FAREN_DOCKER_BIN=/nonexistent/docker` (same result with or without Docker installed — `A-R3`).
 
 - [ ] **Step 2: Run full local verification suite (matching all 4 CI jobs)**
   Run:
