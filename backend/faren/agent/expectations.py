@@ -57,6 +57,15 @@ def clamp_explorer_expectations(
         raise TypeError(
             f"allow_empty_confirmed must be a bool, got {type(allow_empty_confirmed).__name__}"
         )
+    if not isinstance(sample_records, Sequence) or isinstance(
+        sample_records, (str, bytes, bytearray)
+    ):
+        raise TypeError(
+            f"sample_records must be a sequence of mappings, got {type(sample_records).__name__}"
+        )
+    for idx, record in enumerate(sample_records):
+        if not isinstance(record, Mapping):
+            raise TypeError(f"sample_records[{idx}] must be a mapping, got {type(record).__name__}")
 
     can_be_empty = proposed.can_be_empty if allow_empty_confirmed else False
     max_churn_ratio = min(proposed.max_churn_ratio, MAX_EXPLORER_CHURN_RATIO)
@@ -77,11 +86,9 @@ def clamp_explorer_expectations(
     else:
         min_records = min(max(proposed.min_records, 0), sample_count)
 
-    clamped_samples: list[dict[str, Any]] = []
-    for record in sample_records[:MAX_EXPECTATIONS_SAMPLE_RECORDS]:
-        if not isinstance(record, Mapping):
-            raise TypeError(f"Each sample record must be a mapping, got {type(record).__name__}")
-        clamped_samples.append(copy.deepcopy(dict(record)))
+    clamped_samples: list[dict[str, Any]] = [
+        copy.deepcopy(dict(record)) for record in sample_records[:MAX_EXPECTATIONS_SAMPLE_RECORDS]
+    ]
 
     return Expectations(
         min_records=min_records,

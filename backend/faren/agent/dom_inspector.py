@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import math
 import re
+import threading
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup, Comment, ProcessingInstruction, Tag
+from bs4 import (
+    BeautifulSoup,
+    Comment,
+    Declaration,
+    Doctype,
+    NavigableString,
+    ProcessingInstruction,
+    Tag,
+)
 from soupsieve import SelectorSyntaxError
 
 from faren.errors import ModelCorrectableError
@@ -21,6 +31,7 @@ from faren.sandbox.base import SnapshotReader
 MAX_INITIAL_DOM_CHARS: int = 12_000
 MAX_INSPECT_SELECTOR_CHARS: int = 256
 MAX_INSPECT_OUTPUT_CHARS: int = 4_000
+MAX_INSPECT_SERIALIZE_CHARS: int = 250_000
 INSPECT_TIMEOUT_S: float = 2.0
 UNTRUSTED_START: str = "<<<UNTRUSTED_SNAPSHOT_DATA>>>"
 UNTRUSTED_END: str = "<<<END_UNTRUSTED_SNAPSHOT_DATA>>>"
@@ -28,10 +39,24 @@ UNTRUSTED_END: str = "<<<END_UNTRUSTED_SNAPSHOT_DATA>>>"
 _ESCAPED_DELIMITER_TOKEN: str = "[ESCAPED_DELIMITER]"
 _TRUNCATION_MARKER: str = "\n<!-- truncated -->"
 
-# Strictly linear-time fixed-literal pattern (no backtracking quantifiers, zero ReDoS risk).
+# Bounded-quantifier O(N) pattern (zero unbounded backtracking / ReDoS):
+# - Matches raw <<<...>>>, HTML entity &lt;&lt;&lt;...&gt;&gt;&gt;, lxml-mangled <...> / </...>,
+#   whitespace/hyphen separator variants, and bare UNTRUSTED_SNAPSHOT_DATA tokens.
+# - Minimum match length is 21 chars ("UNTRUSTEDSNAPSHOTDATA"), strictly greater than
+#   len("[ESCAPED_DELIMITER]") == 19, so escaping never expands text length and is idempotent.
 _UNTRUSTED_DELIMITER_RE: re.Pattern[str] = re.compile(
-    r"<<<(?:END_)?UNTRUSTED_SNAPSHOT_DATA>>>",
+    r"(?:(?:<<<|&lt;&lt;&lt;|</?)\s{0,8})?"
+    r"(?:END[\s_-]{0,8})?"
+    r"UNTRUSTED[\s_-]{0,8}SNAPSHOT[\s_-]{0,8}DATA"
+    r"(?:\s{0,8}(?:>>>|&gt;&gt;&gt;|>))?",
     re.IGNORECASE,
+)
+
+_NON_TEXT_STRINGS: tuple[type[NavigableString], ...] = (
+    Comment,
+    ProcessingInstruction,
+    Doctype,
+    Declaration,
 )
 
 _STRIPPED_TAGS: tuple[str, ...] = (
@@ -149,6 +174,18 @@ _NON_RECORD_CHILD_TAGS: frozenset[str] = frozenset(
 )
 
 
+class _InspectCancelledError(Exception):
+    """Internal sentinel raised when an in-flight inspect worker thread is cancelled."""
+
+
+@dataclass(slots=True)
+class _SubtreeStats:
+    text_len: int
+    descendant_tags: int
+    has_descendant_href: bool
+    has_self_or_descendant_href: bool
+
+
 @dataclass(frozen=True, slots=True)
 class CleanedDomResult:
     """Cleaned primary-subtree HTML and extracted grounding metadata for Explorer and Canary.
@@ -179,10 +216,10 @@ class InspectResult:
 def escape_untrusted_delimiters(text: str) -> str:
     """Neutralize untrusted snapshot delimiter breakout attempts in linear time.
 
-    Replaces any case-insensitive occurrence of ``UNTRUSTED_START`` or ``UNTRUSTED_END``
-    with a bracketed sentinel containing characters absent from both delimiters, so nested
-    and overlapping constructions cannot reconstruct a delimiter and repeated calls are
-    strictly idempotent.
+    Replaces case-insensitive raw, whitespace/separator-mutated, HTML-entity-encoded, and
+    tag-mangled delimiter variants with a bracketed sentinel strictly shorter than the
+    shortest match, so nested/overlapping constructions cannot reconstruct a delimiter,
+    output never grows, and repeated calls are strictly idempotent.
     """
     return _UNTRUSTED_DELIMITER_RE.sub(_ESCAPED_DELIMITER_TOKEN, text)
 
@@ -190,6 +227,11 @@ def escape_untrusted_delimiters(text: str) -> str:
 def wrap_untrusted_snapshot(text: str) -> str:
     """Wrap untrusted snapshot text in explicit escaped delimiters."""
     return f"{UNTRUSTED_START}\n{escape_untrusted_delimiters(text)}\n{UNTRUSTED_END}"
+
+
+def _check_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise _InspectCancelledError()
 
 
 def _extract_charset(content_type: str | None) -> str | None:
@@ -259,28 +301,46 @@ def _normalized_text(tag: Tag) -> str:
     return " ".join(tag.get_text(separator=" ", strip=True).split())
 
 
-def _has_meaningful_content(tag: Tag, *, include_self_attrs: bool = True) -> bool:
-    if _normalized_text(tag):
+def _has_meaningful_content(
+    tag: Tag,
+    *,
+    include_self_attrs: bool = True,
+    cancel_event: threading.Event | None = None,
+) -> bool:
+    if include_self_attrs and _attr_value_to_str(tag.attrs.get("href")):
         return True
-    candidates = _iter_subtree_tags(tag) if include_self_attrs else iter(tag.find_all(True))
-    for candidate in candidates:
-        href_val = _attr_value_to_str(candidate.attrs.get("href"))
-        if href_val:
+    for node in tag.descendants:
+        _check_cancelled(cancel_event)
+        if isinstance(node, NavigableString) and not isinstance(node, _NON_TEXT_STRINGS):
+            if str(node).strip():
+                return True
+        elif isinstance(node, Tag) and _attr_value_to_str(node.attrs.get("href")):
             return True
     return False
 
 
-def _strip_noise_tags_and_comments(soup: BeautifulSoup) -> None:
+def _strip_noise_tags_and_comments(
+    soup: BeautifulSoup,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> None:
     for node in list(
         soup.find_all(string=lambda text: isinstance(text, (Comment, ProcessingInstruction)))
     ):
+        _check_cancelled(cancel_event)
         node.extract()
     for tag in list(soup.find_all(_STRIPPED_TAGS)):
+        _check_cancelled(cancel_event)
         tag.decompose()
 
 
-def _strip_non_semantic_attrs(root: Tag) -> None:
+def _strip_non_semantic_attrs(
+    root: Tag,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> None:
     for tag in _iter_subtree_tags(root):
+        _check_cancelled(cancel_event)
         kept = {
             attr_name: attr_val
             for attr_name, attr_val in tag.attrs.items()
@@ -303,8 +363,152 @@ def _truncate_with_marker(text: str, max_chars: int) -> tuple[str, bool]:
     return f"{text[:prefix_budget].rstrip()}{_TRUNCATION_MARKER}", True
 
 
+def _format_opening_tag(tag: Tag) -> str:
+    parts = [f"<{tag.name}"]
+    for attr_name, raw_val in tag.attrs.items():
+        if raw_val is None:
+            parts.append(f" {attr_name}")
+            continue
+        if isinstance(raw_val, (list, tuple)):
+            val_str = " ".join(str(item) for item in raw_val)
+        else:
+            val_str = str(raw_val)
+        escaped_val = html_lib.escape(val_str, quote=True)
+        parts.append(f' {attr_name}="{escaped_val}"')
+    parts.append("/>" if tag.is_empty_element else ">")
+    return "".join(parts)
+
+
+def _render_tag_bounded(
+    root: Tag,
+    *,
+    max_chars: int,
+    cancel_event: threading.Event | None = None,
+) -> tuple[str, bool]:
+    """Iteratively serialize ``root`` to compact HTML, stopping once ``max_chars`` is reached."""
+    if max_chars <= 0:
+        return "", True
+
+    stack: list[tuple[bool, Tag | NavigableString | str]] = []
+    if root.name == "[document]":
+        for child in reversed(list(root.children)):
+            if isinstance(child, (Tag, NavigableString)):
+                stack.append((True, child))
+    else:
+        stack.append((True, root))
+
+    chunks: list[str] = []
+    total_chars = 0
+    last_ended_nl = True
+
+    def _append(piece: str) -> bool:
+        nonlocal total_chars, last_ended_nl
+        chunks.append(piece)
+        total_chars += len(piece)
+        last_ended_nl = piece.endswith("\n")
+        return total_chars >= max_chars
+
+    while stack:
+        _check_cancelled(cancel_event)
+        is_node, item = stack.pop()
+
+        if not is_node:
+            assert isinstance(item, str)
+            if _append(f"</{item}>"):
+                return "".join(chunks), True
+            continue
+
+        if isinstance(item, Tag):
+            if _append(_format_opening_tag(item)):
+                return "".join(chunks), True
+            if not item.is_empty_element:
+                stack.append((False, item.name))
+                for child in reversed(list(item.children)):
+                    if isinstance(child, (Tag, NavigableString)):
+                        stack.append((True, child))
+            continue
+
+        if isinstance(item, NavigableString) and not isinstance(item, _NON_TEXT_STRINGS):
+            raw_text = str(item)
+            if not raw_text:
+                continue
+            if not raw_text.strip():
+                if "\n" in raw_text:
+                    if chunks and not last_ended_nl and _append("\n"):
+                        return "".join(chunks), True
+                elif chunks and not last_ended_nl and _append(" "):
+                    return "".join(chunks), True
+                continue
+
+            escaped = html_lib.escape(raw_text, quote=False)
+            if "\n" in escaped:
+                leading_ws_len = len(escaped) - len(escaped.lstrip())
+                trailing_ws_start = len(escaped.rstrip())
+                had_leading_nl = "\n" in escaped[:leading_ws_len]
+                had_trailing_nl = "\n" in escaped[trailing_ws_start:]
+                inner_lines = [line.strip() for line in escaped.splitlines() if line.strip()]
+                piece = "\n".join(inner_lines)
+                if had_leading_nl and chunks and not last_ended_nl:
+                    piece = "\n" + piece
+                if had_trailing_nl:
+                    piece = piece + "\n"
+            else:
+                piece = escaped.lstrip() if last_ended_nl else escaped
+
+            if piece and _append(piece):
+                return "".join(chunks), True
+
+    return "".join(chunks).strip("\n"), False
+
+
+def _render_matches_bounded(
+    matches: list[Tag],
+    *,
+    max_chars: int,
+    cancel_event: threading.Event | None = None,
+) -> tuple[str, bool]:
+    """Incrementally serialize matched tags up to ``max_chars``, preventing nested amplification."""
+    if max_chars <= 0:
+        return "", True
+
+    chunks: list[str] = []
+    total_chars = 0
+
+    for tag in matches:
+        _check_cancelled(cancel_event)
+        remaining = max_chars - total_chars
+        if remaining <= 0:
+            return "".join(chunks), True
+
+        added_sep = False
+        if chunks:
+            chunks.append("\n")
+            total_chars += 1
+            remaining -= 1
+            added_sep = True
+            if remaining <= 0:
+                return "".join(chunks), True
+
+        piece, hit_limit = _render_tag_bounded(
+            tag,
+            max_chars=remaining,
+            cancel_event=cancel_event,
+        )
+        if piece:
+            chunks.append(piece)
+            total_chars += len(piece)
+        elif added_sep:
+            chunks.pop()
+            total_chars -= 1
+
+        if hit_limit or total_chars >= max_chars:
+            return "".join(chunks), True
+
+    return "".join(chunks), False
+
+
 def select_primary_content_subtree(soup: BeautifulSoup) -> Tag:
-    """Select the primary content subtree of ``soup`` following C10 priority rules.
+    """Select the primary content subtree of ``soup`` in O(N) time following C10 priority rules.
 
     Priority order:
     1. Non-empty ``<main>`` or ``[role="main"]`` (case-insensitive); ties prefer richer text
@@ -316,53 +520,81 @@ def select_primary_content_subtree(soup: BeautifulSoup) -> Tag:
     3. ``<body>`` if present.
     4. ``soup`` itself.
     """
+    direct_root_tags = [child for child in soup.children if isinstance(child, Tag)]
+
+    # Single iterative pre-order walk (skipping <head>) to avoid recursion and gather tree order.
+    ordered: list[tuple[Tag, int, bool, list[Tag]]] = []
+    walk_stack: list[tuple[Tag, int, bool]] = []
+    for child in reversed(direct_root_tags):
+        walk_stack.append((child, 0, False))
+
+    while walk_stack:
+        tag, depth, in_landmark = walk_stack.pop()
+        tag_name = tag.name.lower()
+        if tag_name == "head":
+            continue
+        node_in_landmark = in_landmark or _is_landmark(tag)
+        child_tags = [
+            child
+            for child in tag.children
+            if isinstance(child, Tag) and child.name.lower() != "head"
+        ]
+        ordered.append((tag, depth, node_in_landmark, child_tags))
+        for child in reversed(child_tags):
+            walk_stack.append((child, depth + 1, node_in_landmark))
+
+    # Bottom-up O(N) memoization of normalized text length, descendant count, and href presence.
+    stats_by_id: dict[int, _SubtreeStats] = {}
+    for tag, _depth, _in_landmark, _child_tags in reversed(ordered):
+        chunk_lens: list[int] = []
+        descendant_tags = 0
+        has_descendant_href = False
+
+        for node in tag.children:
+            if isinstance(node, Tag):
+                child_stats = stats_by_id.get(id(node))
+                if child_stats is None:
+                    continue
+                descendant_tags += 1 + child_stats.descendant_tags
+                if child_stats.has_self_or_descendant_href:
+                    has_descendant_href = True
+                if child_stats.text_len > 0:
+                    chunk_lens.append(child_stats.text_len)
+            elif isinstance(node, NavigableString) and not isinstance(node, _NON_TEXT_STRINGS):
+                tokens = str(node).split()
+                if tokens:
+                    chunk_lens.append(sum(len(tok) for tok in tokens) + len(tokens) - 1)
+
+        text_len = sum(chunk_lens) + max(0, len(chunk_lens) - 1) if chunk_lens else 0
+        self_href = bool(_attr_value_to_str(tag.attrs.get("href")))
+        stats_by_id[id(tag)] = _SubtreeStats(
+            text_len=text_len,
+            descendant_tags=descendant_tags,
+            has_descendant_href=has_descendant_href,
+            has_self_or_descendant_href=self_href or has_descendant_href,
+        )
+
     best_main: Tag | None = None
     best_main_score: tuple[int, int] = (-1, -1)
-
-    stack: list[tuple[Tag, int, bool]] = []
-    direct_root_tags = [child for child in soup.children if isinstance(child, Tag)]
-    for child in reversed(direct_root_tags):
-        stack.append((child, 0, False))
-
-    while stack:
-        tag, depth, in_head = stack.pop()
+    for tag, _depth, _in_landmark, _child_tags in ordered:
         tag_name = tag.name.lower()
-        next_in_head = in_head or tag_name == "head"
-        if next_in_head:
-            continue
-
-        if (tag_name == "main" or "main" in _tag_roles(tag)) and _has_meaningful_content(
-            tag, include_self_attrs=False
-        ):
-            score = (len(_normalized_text(tag)), sum(1 for _ in tag.find_all(True)))
-            if score > best_main_score:
-                best_main_score = score
-                best_main = tag
-
-        child_tags = [child for child in tag.children if isinstance(child, Tag)]
-        for child in reversed(child_tags):
-            stack.append((child, depth + 1, next_in_head))
+        if tag_name == "main" or "main" in _tag_roles(tag):
+            st = stats_by_id[id(tag)]
+            if st.text_len > 0 or st.has_descendant_href:
+                score = (st.text_len, st.descendant_tags)
+                if score > best_main_score:
+                    best_main_score = score
+                    best_main = tag
 
     if best_main is not None:
         return best_main
 
     best_container: Tag | None = None
     best_container_score: tuple[int, int, int] = (-1, -1, -1)
-
-    walk_stack: list[tuple[Tag, int]] = []
-    for child in reversed(direct_root_tags):
-        walk_stack.append((child, 0))
-
-    while walk_stack:
-        tag, depth = walk_stack.pop()
-        if _is_landmark(tag):
+    for tag, depth, in_landmark, child_tags in ordered:
+        if in_landmark:
             continue
-
         tag_name = tag.name.lower()
-        child_tags = [child for child in tag.children if isinstance(child, Tag)]
-        for child in reversed(child_tags):
-            walk_stack.append((child, depth + 1))
-
         if tag_name in _NON_CONTAINER_TAGS:
             continue
 
@@ -371,13 +603,13 @@ def select_primary_content_subtree(soup: BeautifulSoup) -> Tag:
             child_name = child.name.lower()
             if child_name in _NON_RECORD_CHILD_TAGS or _is_landmark(child):
                 continue
-            if _has_meaningful_content(child):
+            child_st = stats_by_id[id(child)]
+            if child_st.text_len > 0 or child_st.has_self_or_descendant_href:
                 same_tag_counts[child_name] += 1
 
         max_repeat = max(same_tag_counts.values(), default=0)
         if max_repeat >= 3:
-            text_len = len(_normalized_text(tag))
-            container_score = (max_repeat, depth, text_len)
+            container_score = (max_repeat, depth, stats_by_id[id(tag)].text_len)
             if container_score > best_container_score:
                 best_container_score = container_score
                 best_container = tag
@@ -412,7 +644,10 @@ def _collect_hrefs_and_attributes(
                 seen_attrs.add(normalized_val)
                 attribute_values.append(normalized_val)
             if attr_name.lower() == "href":
-                resolved = urljoin(base_url, normalized_val)
+                try:
+                    resolved = urljoin(base_url, normalized_val)
+                except ValueError:
+                    continue
                 if is_valid_http_url(resolved) and resolved not in seen_hrefs:
                     seen_hrefs.add(resolved)
                     resolved_hrefs.append(resolved)
@@ -520,6 +755,11 @@ def _validate_inspect_inputs(
             raise ModelCorrectableError(
                 f"text_range must satisfy 0 <= start <= end, got ({start}, {end})"
             )
+        if start > MAX_INSPECT_SERIALIZE_CHARS:
+            raise ModelCorrectableError(
+                f"text_range start {start} exceeds maximum inspectable offset of "
+                f"{MAX_INSPECT_SERIALIZE_CHARS}"
+            )
         validated_range = (start, end)
 
     return validated_selector, validated_range, doc_index, float(timeout_s)
@@ -531,32 +771,60 @@ def _sync_inspect_snapshot(
     selector: str | None,
     text_range: tuple[int, int] | None,
     doc_index: int,
+    cancel_event: threading.Event | None = None,
 ) -> InspectResult:
+    _check_cancelled(cancel_event)
     doc = reader.bundle.documents[doc_index]
     raw_bytes = reader.read_bytes(doc)
+    _check_cancelled(cancel_event)
     html_text = decode_snapshot_bytes(raw_bytes, content_type=doc.content_type)
+    _check_cancelled(cancel_event)
 
     soup = BeautifulSoup(html_text, "lxml")
-    _strip_noise_tags_and_comments(soup)
-    _strip_non_semantic_attrs(soup)
+    _check_cancelled(cancel_event)
+    _strip_noise_tags_and_comments(soup, cancel_event=cancel_event)
+    _strip_non_semantic_attrs(soup, cancel_event=cancel_event)
+
+    if text_range is None:
+        serialize_limit = MAX_INSPECT_OUTPUT_CHARS + 1
+    else:
+        start, end = text_range
+        serialize_limit = min(end, start + MAX_INSPECT_OUTPUT_CHARS + 1)
 
     match_count: int | None
     if selector is not None:
+        _check_cancelled(cancel_event)
         try:
             matches = soup.select(selector)
         except (SelectorSyntaxError, ValueError, NotImplementedError) as exc:
             raise ModelCorrectableError(f"Invalid CSS selector {selector!r}: {exc}") from exc
         match_count = len(matches)
-        rendered = "\n".join(
-            chunk for chunk in (_compact_html(str(tag)) for tag in matches) if chunk
-        )
+        if serialize_limit == 0:
+            rendered = ""
+        else:
+            rendered, _ = _render_matches_bounded(
+                matches,
+                max_chars=serialize_limit,
+                cancel_event=cancel_event,
+            )
     else:
         match_count = None
-        target: Tag = (
-            soup.body if soup.body is not None and _has_meaningful_content(soup.body) else soup
-        )
-        rendered = _compact_html(str(target))
+        if serialize_limit == 0:
+            rendered = ""
+        else:
+            target: Tag = (
+                soup.body
+                if soup.body is not None
+                and _has_meaningful_content(soup.body, cancel_event=cancel_event)
+                else soup
+            )
+            rendered, _ = _render_tag_bounded(
+                target,
+                max_chars=serialize_limit,
+                cancel_event=cancel_event,
+            )
 
+    _check_cancelled(cancel_event)
     raw_snippet = rendered[text_range[0] : text_range[1]] if text_range is not None else rendered
     raw_chars = len(raw_snippet)
     capped_snippet, truncated = _truncate_with_marker(raw_snippet, MAX_INSPECT_OUTPUT_CHARS)
@@ -589,6 +857,7 @@ async def inspect_snapshot(
         )
     )
 
+    cancel_event = threading.Event()
     try:
         return await asyncio.wait_for(
             asyncio.to_thread(
@@ -597,13 +866,18 @@ async def inspect_snapshot(
                 selector=validated_selector,
                 text_range=validated_range,
                 doc_index=validated_doc_index,
+                cancel_event=cancel_event,
             ),
             timeout=validated_timeout,
         )
     except TimeoutError as exc:
+        cancel_event.set()
         raise ModelCorrectableError(
             f"Snapshot inspect timed out after {validated_timeout:.2f}s"
         ) from exc
+    except BaseException:
+        cancel_event.set()
+        raise
 
 
 __all__ = [
@@ -611,6 +885,7 @@ __all__ = [
     "MAX_INITIAL_DOM_CHARS",
     "MAX_INSPECT_OUTPUT_CHARS",
     "MAX_INSPECT_SELECTOR_CHARS",
+    "MAX_INSPECT_SERIALIZE_CHARS",
     "UNTRUSTED_END",
     "UNTRUSTED_START",
     "CleanedDomResult",
