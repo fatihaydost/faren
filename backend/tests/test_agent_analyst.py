@@ -47,6 +47,7 @@ from faren.agent import (
     AnalystService,
     select_actionable_events,
 )
+from faren.agent.analyst import _serialize_untrusted_context, _truncate_redacted_text
 from faren.events import AnalystCompletedEvent, SSEEvent
 from faren.llm.fake import FakeLLM, FakeScriptedStep
 from faren.llm.models import (
@@ -2097,5 +2098,293 @@ async def test_real_llm_router_bulk_skip_url_rejection_503_fallback_and_composit
         assert res_503.status == "fallback_host"
         assert res_503.llm_calls == 2
         assert res_503.total_tokens > 0
+    finally:
+        await db.close()
+
+
+async def test_forbidden_llm_assertion_error_propagates_after_sleep_in_wait_idle_and_close(
+    tmp_path: Path,
+) -> None:
+    """C6 regression: background AssertionError is NEVER dropped after sleep or during close()."""
+    db = Database(tmp_path / "c6_background_errors.db")
+    await db.initialize()
+    try:
+
+        def _seed_pending(conn: sqlite3.Connection, idx: int) -> str:
+            sid = f"src_c6_{idx}"
+            rid = f"run_c6_{idx}"
+            SourceRepository.insert(conn, _make_source(sid, name=f"Kaynak {idx}"))
+            SourceSpecRepository.insert(conn, sid, _make_spec(), created_at=_T0)
+            RunRepository.insert(conn, _make_run(rid, sid))
+            rec = Record(
+                record_key=f"rec_{idx}",
+                data={"id": f"rec_{idx}", "title": f"İlan {idx}"},
+                status="active",
+                first_seen=_T1,
+                last_seen=_T1,
+            )
+            RecordRepository.insert(conn, sid, rec)
+            evt = _make_event(
+                f"evt_c6_{idx}",
+                source_id=sid,
+                run_id=rid,
+                record_key=f"rec_{idx}",
+                kind="new",
+                after=rec.data,
+            )
+            ChangeEventRepository.insert(conn, evt)
+            helper = AnalystService(db=db, llm=None, now_fn=lambda: _T1)
+            brief = helper.create_pending_brief_in_tx(
+                conn,
+                radar_id=None,
+                source_id=sid,
+                run_id=rid,
+                events=[evt],
+            )
+            assert brief is not None
+            return brief.brief_id
+
+        # (a) Task fails BEFORE wait_idle() is called -> wait_idle() MUST raise AssertionError.
+        bid_a = await db.run(lambda c: _seed_pending(c, 1))
+        svc_a = AnalystService(db=db, llm=ForbiddenLLM(), now_fn=lambda: _T1)
+        svc_a.schedule_finalize_brief(bid_a)
+        await asyncio.sleep(0.05)
+        with pytest.raises(AssertionError, match="LLM invocation is forbidden"):
+            await svc_a.wait_idle()
+        # Error queue is drained cleanly; subsequent wait_idle() succeeds.
+        await svc_a.wait_idle()
+
+        # (b) Task fails BEFORE close() is called -> close() MUST still raise AssertionError.
+        bid_b = await db.run(lambda c: _seed_pending(c, 2))
+        svc_b = AnalystService(db=db, llm=ForbiddenLLM(), now_fn=lambda: _T1)
+        svc_b.schedule_finalize_brief(bid_b)
+        await asyncio.sleep(0.05)
+        with pytest.raises(AssertionError, match="LLM invocation is forbidden"):
+            await svc_b.close()
+
+        # (c) Task fails WITH AssertionError mid-close (e.g. raises immediately when invoked
+        # right as close() awaits cancellation) -> close() MUST propagate AssertionError!
+        bid_c = await db.run(lambda c: _seed_pending(c, 3))
+        entered_mid_close = asyncio.Event()
+
+        class _MidCloseAssertionLLM:
+            async def complete_structured[T: BaseModel](
+                self,
+                *,
+                role: RoleName,
+                messages: list[dict[str, str]],
+                response_model: type[T],
+                budget_key: str,
+                call_deadline_s: float | None = None,
+                **kwargs: Any,
+            ) -> RouterResult[T]:
+                entered_mid_close.set()
+                try:
+                    await asyncio.sleep(10.0)
+                except asyncio.CancelledError:
+                    raise AssertionError("ForbiddenLLM violated mid-close") from None
+                raise AssertionError("unreachable")
+
+        svc_c = AnalystService(db=db, llm=_MidCloseAssertionLLM(), now_fn=lambda: _T1)
+        svc_c.schedule_finalize_brief(bid_c)
+        await asyncio.wait_for(entered_mid_close.wait(), timeout=2.0)
+        with pytest.raises(AssertionError, match="ForbiddenLLM violated mid-close"):
+            await svc_c.close(timeout_s=2.0)
+    finally:
+        await db.close()
+
+
+async def test_untrusted_context_strict_12k_cap_at_bearer_redacted_cut_boundary(
+    tmp_path: Path,
+) -> None:
+    """Minor #1: clipping 'Bearer [REDACTED]' on the 12k cut NEVER exceeds 12,000 chars."""
+    # Direct unit test across every cut offset landing inside 'Bearer [REDACTED]'.
+    prefix = "a" * 80
+    sample = f"{prefix} Bearer [REDACTED] trailing data"
+    for max_chars in range(len(prefix) + 1, len(sample)):
+        clipped = _truncate_redacted_text(sample, max_chars=max_chars, secrets=("tok",))
+        assert len(clipped) <= max_chars
+        assert not clipped.endswith("[")
+        assert not clipped.endswith("[RED")
+
+    # End-to-end _serialize_untrusted_context boundary check with huge record keys placing
+    # 'Bearer [REDACTED]' right across the exact inner_budget - len(_TRUNCATION_SUFFIX) boundary!
+    db = Database(tmp_path / "cap_boundary.db")
+    await db.initialize()
+    try:
+        secret_val = "sk-or-v1-supersecretkeyvalue999999"
+        wrapper_overhead = len(UNTRUSTED_START) + len(UNTRUSTED_END) + 2
+        inner_budget = MAX_ANALYST_PROMPT_CONTEXT_CHARS - wrapper_overhead
+        keep = inner_budget - len("\n... [truncated]")
+
+        # Craft 15 minimal entries whose record_keys push the serialized JSON well past 12,000 chars
+        # with 'Bearer [REDACTED]' repeated around the exact cut point.
+        bearer_chunk = f"Bearer {secret_val} " * 25
+        events = [
+            _make_event(
+                f"evt_b_{i:02d}",
+                source_id="src_1",
+                run_id="run_1",
+                record_key=f"k_{i:02d}_{bearer_chunk}",
+                kind="new",
+            )
+            for i in range(15)
+        ]
+
+        def _seed(conn: sqlite3.Connection) -> str:
+            SourceRepository.insert(conn, _make_source("src_1"))
+            SourceSpecRepository.insert(conn, "src_1", _make_spec(), created_at=_T0)
+            RunRepository.insert(conn, _make_run("run_1", "src_1"))
+            ChangeEventRepository.insert_many(conn, events)
+            svc = AnalystService(db=db, llm=None, now_fn=lambda: _T1)
+            brief = svc.create_pending_brief_in_tx(
+                conn, radar_id=None, source_id="src_1", run_id="run_1", events=events
+            )
+            assert brief is not None
+            return brief.brief_id
+
+        brief_id = await db.run(_seed)
+        svc = AnalystService(db=db, llm=None, secrets=(secret_val,), now_fn=lambda: _T1)
+        ctx = await db.run(lambda c: svc._load_brief_context_tx(c, brief_id))
+        assert ctx is not None
+
+        # Slide padding over 20 offsets so 'Bearer [REDACTED]' hits EVERY alignment on `keep`.
+        for pad in range(20):
+            padded_events = [
+                events[0].model_copy(
+                    update={"record_key": ("x" * pad) + (events[0].record_key or "")}
+                ),
+                *events[1:],
+            ]
+            wrapped = _serialize_untrusted_context(
+                llm_record_events=padded_events,
+                bulk_events=[],
+                context=ctx,
+                secrets=(secret_val,),
+            )
+            assert len(wrapped) <= MAX_ANALYST_PROMPT_CONTEXT_CHARS, (
+                f"pad={pad} exceeded cap: {len(wrapped)} > {MAX_ANALYST_PROMPT_CONTEXT_CHARS} "
+                f"(keep={keep})"
+            )
+            assert secret_val not in wrapped
+            assert wrapped.startswith(UNTRUSTED_START)
+            assert wrapped.endswith(UNTRUSTED_END)
+    finally:
+        await db.close()
+
+
+async def test_empty_siblings_do_not_consume_slots_and_deleted_run_uses_finalized_run_id(
+    tmp_path: Path,
+) -> None:
+    """Minor #2 & #3 regressions: skip empty siblings + sync alert run_id with finalized brief."""
+    db = Database(tmp_path / "siblings_and_run_id.db")
+    await db.initialize()
+    try:
+        captured_prompts: list[str] = []
+
+        async def _handler(call: dict[str, Any]) -> RouterResult[AnalystOutputEnvelope]:
+            captured_prompts.append(str(call["messages"][-1]["content"]))
+            # Concurrently delete the run row BEFORE _commit_tx runs!
+            # ON DELETE SET NULL clears radar_briefs.run_id -> alert uses finalized.run_id!
+            await db.run(lambda c: c.execute("DELETE FROM runs WHERE run_id = 'run_main'"))
+            return RouterResult(
+                parsed=AnalystOutputEnvelope(
+                    headline="Özet",
+                    summary="Tüm dolu kardeş kaynaklar dahil edildi.",
+                    items=[],
+                ),
+                role="analyst",
+                budget_key=str(call["budget_key"]),
+                target_name="t1",
+                provider="fake",
+                model="fake/a",
+                total_tokens=100,
+            )
+
+        service = AnalystService(db=db, llm=_CallbackLLM(_handler), now_fn=lambda: _T1)
+
+        def _seed(conn: sqlite3.Connection) -> str:
+            RadarRepository.insert(
+                conn,
+                RadarRow(
+                    radar_id="rad_sib",
+                    name="Kardeş Test Radarı",
+                    created_at=_T0,
+                    updated_at=_T0,
+                ),
+            )
+            SourceRepository.insert(
+                conn, _make_source("src_main", name="Ana Kaynak", radar_id="rad_sib")
+            )
+            SourceSpecRepository.insert(conn, "src_main", _make_spec(), created_at=_T0)
+            RunRepository.insert(conn, _make_run("run_main", "src_main"))
+
+            # Insert 3 empty scripted siblings BEFORE 5 populated scripted siblings.
+            for idx in range(1, 4):
+                sid = f"src_a_empty_{idx}"
+                SourceRepository.insert(
+                    conn, _make_source(sid, name=f"Boş {idx}", radar_id="rad_sib")
+                )
+                SourceSpecRepository.insert(conn, sid, _make_spec(), created_at=_T0)
+
+            for idx in range(1, 6):
+                sid = f"src_b_pop_{idx}"
+                SourceRepository.insert(
+                    conn, _make_source(sid, name=f"Dolu {idx}", radar_id="rad_sib")
+                )
+                SourceSpecRepository.insert(conn, sid, _make_spec(), created_at=_T0)
+                RecordRepository.insert(
+                    conn,
+                    sid,
+                    Record(
+                        record_key=f"pop_rec_{idx}",
+                        data={"id": f"pop_rec_{idx}", "title": f"Dolu Kayıt {idx}"},
+                        status="active",
+                        first_seen=_T0,
+                        last_seen=_T0,
+                    ),
+                )
+
+            main_rec = Record(
+                record_key="main_1",
+                data={"id": "main_1", "title": "Ana Kayıt"},
+                status="active",
+                first_seen=_T1,
+                last_seen=_T1,
+            )
+            RecordRepository.insert(conn, "src_main", main_rec)
+            evt = _make_event(
+                "evt_main",
+                source_id="src_main",
+                run_id="run_main",
+                record_key="main_1",
+                kind="new",
+                after=main_rec.data,
+            )
+            ChangeEventRepository.insert(conn, evt)
+            brief = service.create_pending_brief_in_tx(
+                conn,
+                radar_id="rad_sib",
+                source_id="src_main",
+                run_id="run_main",
+                events=[evt],
+            )
+            assert brief is not None
+            return brief.brief_id
+
+        brief_id = await db.run(_seed)
+        res = await service.finalize_pending_brief(brief_id)
+        assert res is not None
+        assert res.status == "ok"
+        assert res.brief.run_id is None
+        assert res.alert.run_id is None
+
+        # All 5 populated siblings appear in prompt; none crowded out by the 3 empty siblings!
+        prompt = captured_prompts[0]
+        for idx in range(1, 6):
+            assert f"src_b_pop_{idx}" in prompt
+            assert f"Dolu Kayıt {idx}" in prompt
+        for idx in range(1, 4):
+            assert f"src_a_empty_{idx}" not in prompt
     finally:
         await db.close()
