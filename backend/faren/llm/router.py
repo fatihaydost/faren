@@ -290,6 +290,25 @@ def _classify_transport_error(
     return ("provider_error", _valid_http_status(exc.status_code), False, None)
 
 
+def _is_target_eligible_for_pass2(
+    target_name: str,
+    *,
+    permanent_failed_targets: set[str],
+    circuit_breaker: CircuitBreaker,
+    pass1_rate_limit_retry_at: dict[str, float | None],
+    deadline: float,
+) -> bool:
+    if target_name in permanent_failed_targets:
+        return False
+    if circuit_breaker.is_open(target_name):
+        return False
+    if target_name in pass1_rate_limit_retry_at:
+        retry_at = pass1_rate_limit_retry_at[target_name]
+        if retry_at is None or retry_at >= deadline:
+            return False
+    return True
+
+
 class LLMRouter:
     """Thin, zero-LangChain structured completion router with failover, CB, and budget guards."""
 
@@ -392,7 +411,7 @@ class LLMRouter:
         network_attempts = 0
         self_corrections_used = 0
         last_error: str | Exception | None = None
-        pass1_rate_limits: dict[str, float | None] = {}
+        pass1_rate_limit_retry_at: dict[str, float | None] = {}
         permanent_failed_targets: set[str] = set()
         deadline_exceeded = False
 
@@ -408,14 +427,12 @@ class LLMRouter:
                     break
 
                 any_eligible = any(
-                    (target.name not in permanent_failed_targets)
-                    and (not self._circuit_breaker.is_open(target.name))
-                    and not (
-                        target.name in pass1_rate_limits
-                        and (
-                            pass1_rate_limits[target.name] is None
-                            or (pass1_rate_limits[target.name] or 0.0) >= remaining
-                        )
+                    _is_target_eligible_for_pass2(
+                        target.name,
+                        permanent_failed_targets=permanent_failed_targets,
+                        circuit_breaker=self._circuit_breaker,
+                        pass1_rate_limit_retry_at=pass1_rate_limit_retry_at,
+                        deadline=deadline,
                     )
                     for target in chain
                 )
@@ -436,41 +453,46 @@ class LLMRouter:
                 if pass_idx == 1:
                     if target.name in permanent_failed_targets:
                         continue
-                    if target.name in pass1_rate_limits:
-                        retry_after = pass1_rate_limits[target.name]
-                        if retry_after is None:
+                    if self._circuit_breaker.is_open(target.name):
+                        continue
+                    if target.name in pass1_rate_limit_retry_at:
+                        retry_at = pass1_rate_limit_retry_at[target.name]
+                        if retry_at is None or retry_at >= deadline:
                             continue
-                        remaining = deadline - self._clock()
-                        if remaining <= 0.0:
+                        now = self._clock()
+                        if now >= deadline:
                             last_error = f"Call deadline of {effective_deadline_s:.3f}s exceeded"
                             deadline_exceeded = True
                             break
-                        if retry_after >= remaining:
-                            continue
-                        if retry_after > 0.0:
-                            await self._sleep(retry_after)
-
-                if self._circuit_breaker.is_open(target.name):
-                    if pass_idx == 0:
-                        cooldown_left = self._circuit_breaker.remaining_cooldown(target.name)
-                        skip_record = AttemptRecord(
-                            role=role,
-                            budget_key=budget_key,
-                            target_name=target.name,
-                            provider=target.provider,
-                            model=target.model,
-                            attempt_number=len(attempts) + 1,
-                            status="circuit_open",
-                            used_fenced_fallback=target.uses_fenced_fallback,
-                            error_type="CircuitOpenError",
-                            error_message=(
-                                f"Circuit breaker open for target {target.name!r} "
-                                f"({cooldown_left:.1f}s remaining)"
-                            ),
-                        )
-                        attempts.append(skip_record)
-                        self._telemetry.append(skip_record)
-                        last_error = skip_record.error_message
+                        wait_s = max(0.0, retry_at - now)
+                        if wait_s > 0.0:
+                            await self._sleep(wait_s)
+                            if deadline - self._clock() <= 0.0:
+                                last_error = (
+                                    f"Call deadline of {effective_deadline_s:.3f}s exceeded"
+                                )
+                                deadline_exceeded = True
+                                break
+                elif self._circuit_breaker.is_open(target.name):
+                    cooldown_left = self._circuit_breaker.remaining_cooldown(target.name)
+                    skip_record = AttemptRecord(
+                        role=role,
+                        budget_key=budget_key,
+                        target_name=target.name,
+                        provider=target.provider,
+                        model=target.model,
+                        attempt_number=len(attempts) + 1,
+                        status="circuit_open",
+                        used_fenced_fallback=target.uses_fenced_fallback,
+                        error_type="CircuitOpenError",
+                        error_message=(
+                            f"Circuit breaker open for target {target.name!r} "
+                            f"({cooldown_left:.1f}s remaining)"
+                        ),
+                    )
+                    attempts.append(skip_record)
+                    self._telemetry.append(skip_record)
+                    last_error = skip_record.error_message
                     continue
 
                 target_messages = [dict(msg) for msg in base_messages]
@@ -531,7 +553,8 @@ class LLMRouter:
                         if reservation_id is not None:
                             self._budget.settle(reservation_id, actual_tokens)
 
-                    latency_ms = max(0.0, (self._clock() - attempt_start) * 1000.0)
+                    attempt_end = self._clock()
+                    latency_ms = max(0.0, (attempt_end - attempt_start) * 1000.0)
 
                     if transport_exc is not None:
                         status, http_status, open_now, retry_after_s = _classify_transport_error(
@@ -560,7 +583,9 @@ class LLMRouter:
                         else:
                             self._circuit_breaker.record_failure(target.name)
                         if status == "rate_limited" and pass_idx == 0:
-                            pass1_rate_limits[target.name] = retry_after_s
+                            pass1_rate_limit_retry_at[target.name] = (
+                                attempt_end + retry_after_s if retry_after_s is not None else None
+                            )
                         break
 
                     assert outcome is not None

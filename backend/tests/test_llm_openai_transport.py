@@ -31,11 +31,12 @@ from faren.llm.router import (
     LLMRouter,
     LLMTransport,
     TransportConnectionError,
+    TransportProviderError,
     TransportRateLimitError,
     TransportStatusError,
     TransportTimeoutError,
 )
-from tests.support.llm_stub_server import FaultInjectionLLMStub
+from tests.support.llm_stub_server import FaultInjectionLLMStub, StubResponse
 
 
 class _SampleReply(BaseModel):
@@ -594,3 +595,148 @@ def test_secret_redaction_helpers_scrub_child_loggers_args_and_tracebacks(
         httpx_child.removeHandler(plain_handler)
         openai_child.propagate = prev_openai_propagate
         httpx_child.propagate = prev_httpx_propagate
+
+
+async def test_openai_transport_handles_http_200_non_json_html_and_malformed_json_with_clean_failover() -> (  # noqa: E501
+    None
+):
+    """HTTP 200 HTML, malformed JSON, and non-object JSON payloads trigger clean failover."""
+    secret = "sk-or-v1-SYNTHETIC-HTTP200-HTML-4242"
+
+    async with FaultInjectionLLMStub() as stub:
+        stub.enqueue(
+            StubResponse(
+                status_code=200,
+                text_body=f"<html><body>502 Bad Gateway for {secret}</body></html>",
+                headers={"Content-Type": "text/html"},
+            )
+        )
+        stub.enqueue(
+            StubResponse(
+                status_code=200,
+                text_body=f"{{not valid json {secret}",
+                headers={"Content-Type": "application/json"},
+            )
+        )
+        stub.enqueue(
+            StubResponse(
+                status_code=200,
+                text_body="null",
+                headers={"Content-Type": "application/json"},
+            )
+        )
+        stub.enqueue(
+            StubResponse(
+                status_code=200,
+                text_body="[1, 2, 3]",
+                headers={"Content-Type": "application/json"},
+            )
+        )
+        stub.enqueue(
+            StubResponse(
+                status_code=200,
+                text_body=f'"ok {secret}"',
+                headers={"Content-Type": "application/json"},
+            )
+        )
+        stub.enqueue(
+            StubResponse(
+                status_code=200,
+                text_body='{"choices": "not-a-list", "usage": "bad"}',
+                headers={"Content-Type": "application/json"},
+            )
+        )
+
+        target = _make_target(stub.base_url, name="bad-200-target", api_key=secret)
+        async with OpenAICompatTransport() as transport:
+            # 1. HTTP 200 text/html -> RawLLMOutcome(provider_error=...) with secret redacted.
+            out_html = await transport.invoke(
+                target,
+                [{"role": "user", "content": "html 200"}],
+                max_tokens=64,
+                temperature=0.0,
+                timeout_s=5.0,
+                response_format=None,
+            )
+            assert out_html.provider_error is not None
+            assert secret not in out_html.provider_error
+            assert REDACTED_TOKEN in out_html.provider_error
+
+            # 2. HTTP 200 malformed JSON -> TransportProviderError (redacted, no JSONDecodeError).
+            with pytest.raises(TransportProviderError) as exc_json:
+                await transport.invoke(
+                    target,
+                    [{"role": "user", "content": "malformed json 200"}],
+                    max_tokens=64,
+                    temperature=0.0,
+                    timeout_s=5.0,
+                    response_format=None,
+                )
+            assert exc_json.value.status_code == 200
+            assert secret not in str(exc_json.value)
+            formatted_tb = "".join(
+                traceback.format_exception(
+                    type(exc_json.value), exc_json.value, exc_json.value.__traceback__
+                )
+            )
+            assert secret not in formatted_tb
+
+            # 3-5. HTTP 200 JSON null / array / string -> RawLLMOutcome(provider_error=...).
+            for label in ("null", "array", "string"):
+                out_non_obj = await transport.invoke(
+                    target,
+                    [{"role": "user", "content": f"json {label}"}],
+                    max_tokens=64,
+                    temperature=0.0,
+                    timeout_s=5.0,
+                    response_format=None,
+                )
+                assert out_non_obj.provider_error is not None
+                assert secret not in out_non_obj.provider_error
+
+            # 6. HTTP 200 JSON object with non-list choices & non-object usage -> provider_error.
+            out_bad_fields = await transport.invoke(
+                target,
+                [{"role": "user", "content": "bad fields"}],
+                max_tokens=64,
+                temperature=0.0,
+                timeout_s=5.0,
+                response_format=None,
+            )
+            assert out_bad_fields.provider_error is not None
+
+            # 7. End-to-end LLMRouter failover across HTTP 200 HTML -> malformed JSON -> healthy.
+            stub.reset()
+            stub.enqueue(
+                StubResponse(
+                    status_code=200,
+                    text_body="<html><body>502 Bad Gateway</body></html>",
+                    headers={"Content-Type": "text/html"},
+                )
+            )
+            stub.enqueue(
+                StubResponse(
+                    status_code=200,
+                    text_body="{truncated malformed json",
+                    headers={"Content-Type": "application/json"},
+                )
+            )
+            stub.enqueue_completion('{"answer": "recovered-from-bad-200"}')
+
+            primary = _make_target(stub.base_url, name="primary-html", api_key=secret)
+            secondary = _make_target(stub.base_url, name="secondary-bad-json", api_key=secret)
+            tertiary = _make_target(stub.base_url, name="tertiary-ok", api_key=secret)
+            router = LLMRouter(
+                RouterConfig(chains={"analyst": [primary, secondary, tertiary]}),
+                transport=transport,
+            )
+            res = await router.complete_structured(
+                role="analyst",
+                messages=[{"role": "user", "content": "recover"}],
+                response_model=_SampleReply,
+                budget_key="src_http200_non_json_failover",
+            )
+            assert res.parsed == _SampleReply(answer="recovered-from-bad-200")
+            assert res.target_name == "tertiary-ok"
+            assert [a.status for a in res.attempts] == ["provider_error", "provider_error", "ok"]
+            assert [a.http_status for a in res.attempts] == [200, 200, 200]

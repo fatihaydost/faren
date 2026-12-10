@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from collections.abc import Mapping
 from types import TracebackType
-from typing import Any, Self, cast
+from typing import Any, Self
 
 import httpx
 import openai
@@ -15,6 +16,7 @@ from openai.types.chat import ChatCompletion
 
 from faren.llm.guards import is_truncated_reason, normalize_finish_reason
 from faren.llm.models import ModelTarget
+from faren.llm.rate_limit import parse_retry_after
 from faren.llm.redaction import redact_secrets
 from faren.llm.router import (
     RawLLMOutcome,
@@ -98,26 +100,29 @@ def _non_negative_int(value: Any) -> int:
 
 
 def _extract_usage_metrics(completion: ChatCompletion) -> tuple[int, int, int, int]:
-    usage = completion.usage
-    if usage is None:
+    usage: Any = getattr(completion, "usage", None)
+    if usage is None or not hasattr(usage, "prompt_tokens"):
         return 0, 0, 0, 0
 
-    prompt_tokens = _non_negative_int(usage.prompt_tokens)
-    completion_tokens = _non_negative_int(usage.completion_tokens)
-    total_tokens = _non_negative_int(usage.total_tokens)
+    prompt_tokens = _non_negative_int(getattr(usage, "prompt_tokens", 0))
+    completion_tokens = _non_negative_int(getattr(usage, "completion_tokens", 0))
+    total_tokens = _non_negative_int(getattr(usage, "total_tokens", 0))
     if total_tokens == 0 and (prompt_tokens > 0 or completion_tokens > 0):
         total_tokens = prompt_tokens + completion_tokens
 
     reasoning_tokens = 0
-    details = usage.completion_tokens_details
-    if details is not None and details.reasoning_tokens is not None:
-        reasoning_tokens = _non_negative_int(details.reasoning_tokens)
+    details: Any = getattr(usage, "completion_tokens_details", None)
+    details_reasoning = getattr(details, "reasoning_tokens", None) if details is not None else None
+    if details_reasoning is not None:
+        reasoning_tokens = _non_negative_int(details_reasoning)
     else:
-        usage_extra = usage.model_extra or {}
-        if "reasoning_tokens" in usage_extra:
+        usage_extra = getattr(usage, "model_extra", None)
+        if isinstance(usage_extra, Mapping) and "reasoning_tokens" in usage_extra:
             reasoning_tokens = _non_negative_int(usage_extra.get("reasoning_tokens"))
-        elif details is not None and details.model_extra:
-            reasoning_tokens = _non_negative_int(details.model_extra.get("reasoning_tokens"))
+        elif details is not None:
+            details_extra = getattr(details, "model_extra", None)
+            if isinstance(details_extra, Mapping):
+                reasoning_tokens = _non_negative_int(details_extra.get("reasoning_tokens"))
 
     return prompt_tokens, completion_tokens, total_tokens, reasoning_tokens
 
@@ -205,6 +210,23 @@ def _format_status_error(exc: openai.APIStatusError) -> str:
     return f"LLM endpoint returned HTTP {exc.status_code}"
 
 
+def _format_unexpected_payload_error(payload: Any, secrets: tuple[str, ...]) -> str:
+    type_name = type(payload).__name__
+    if payload is None:
+        return "Upstream provider returned non-ChatCompletion HTTP 200 payload (NoneType)"
+    # Redact before truncating so a secret straddling the preview boundary is never partially left.
+    scrubbed = redact_secrets(str(payload), secrets)
+    preview = scrubbed.strip().replace("\r", " ").replace("\n", " ")
+    if len(preview) > 200:
+        preview = preview[:200] + "..."
+    if preview:
+        return (
+            f"Upstream provider returned non-ChatCompletion HTTP 200 payload "
+            f"({type_name}): {preview}"
+        )
+    return f"Upstream provider returned non-ChatCompletion HTTP 200 payload ({type_name})"
+
+
 class OpenAICompatTransport:
     """Single-shot non-streaming async ``LLMTransport`` over ``openai.AsyncOpenAI`` (B-R3, b5)."""
 
@@ -280,9 +302,20 @@ class OpenAICompatTransport:
         await self.aclose()
 
     def _extract_retry_after(self, exc: openai.APIStatusError) -> float | None:
-        """Extract Retry-After delay seconds from a 429 response (wired to parser in Task 2)."""
-        _ = exc
-        return None
+        """Extract Retry-After delay seconds from a 429 response via ``parse_retry_after``."""
+        response = getattr(exc, "response", None)
+        headers = getattr(response, "headers", None)
+        if not isinstance(headers, Mapping):
+            return None
+        raw_value: Any = headers.get("retry-after")
+        if raw_value is None:
+            for key, val in headers.items():
+                if isinstance(key, str) and key.lower() == "retry-after":
+                    raw_value = val
+                    break
+        if not isinstance(raw_value, str):
+            return None
+        return parse_retry_after(raw_value)
 
     async def invoke(
         self,
@@ -318,34 +351,29 @@ class OpenAICompatTransport:
             create_kwargs["response_format"] = response_format
 
         try:
-            completion = cast(
-                ChatCompletion,
-                await client.chat.completions.create(**create_kwargs),
-            )
-        except openai.RateLimitError as exc:
-            rate_limit_status: int = (
-                exc.status_code
-                if isinstance(exc.status_code, int) and 100 <= exc.status_code <= 599
-                else 429
-            )
-            message = redact_secrets(_format_status_error(exc), secrets)
-            retry_after_s = self._extract_retry_after(exc)
-            raise TransportRateLimitError(
-                message,
-                status_code=rate_limit_status,
-                retry_after_s=retry_after_s,
-            ) from None
+            raw_response: Any = await client.chat.completions.create(**create_kwargs)
         except openai.APIStatusError as exc:
-            status_code: int = exc.status_code
+            raw_status = getattr(exc, "status_code", None)
+            valid_status = (
+                raw_status if isinstance(raw_status, int) and 100 <= raw_status <= 599 else None
+            )
             message = redact_secrets(_format_status_error(exc), secrets)
-            if status_code == 429:
+            if isinstance(exc, openai.RateLimitError) or valid_status == 429:
                 retry_after_s = self._extract_retry_after(exc)
                 raise TransportRateLimitError(
                     message,
-                    status_code=429,
+                    status_code=valid_status if valid_status is not None else 429,
                     retry_after_s=retry_after_s,
                 ) from None
-            raise TransportStatusError(status_code, message) from None
+            if valid_status is not None:
+                raise TransportStatusError(valid_status, message) from None
+            raise TransportProviderError(message, status_code=None) from None
+        except json.JSONDecodeError as exc:
+            message = redact_secrets(
+                f"Upstream provider returned malformed JSON payload: {exc}",
+                secrets,
+            )
+            raise TransportProviderError(message, status_code=200) from None
         except _TIMEOUT_EXCEPTIONS as exc:
             message = redact_secrets(f"LLM transport request timed out: {exc}", secrets)
             raise TransportTimeoutError(message) from None
@@ -359,6 +387,14 @@ class OpenAICompatTransport:
             )
             message = redact_secrets(f"LLM API error: {exc}", secrets)
             raise TransportProviderError(message, status_code=valid_status) from None
+
+        if not isinstance(raw_response, ChatCompletion):
+            return RawLLMOutcome(
+                text="",
+                finish_reason=None,
+                provider_error=_format_unexpected_payload_error(raw_response, secrets),
+            )
+        completion: ChatCompletion = raw_response
 
         prompt_tokens, completion_tokens, total_tokens, reasoning_tokens = _extract_usage_metrics(
             completion
@@ -376,8 +412,8 @@ class OpenAICompatTransport:
                 provider_error=redact_secrets(provider_error, secrets),
             )
 
-        choices = completion.choices
-        if not choices:
+        choices: Any = completion.choices
+        if choices is None or (isinstance(choices, list) and not choices):
             return RawLLMOutcome(
                 text="",
                 finish_reason=None,
@@ -386,6 +422,18 @@ class OpenAICompatTransport:
                 total_tokens=total_tokens,
                 reasoning_tokens=reasoning_tokens,
                 provider_error="Upstream provider returned empty choices",
+            )
+        if not isinstance(choices, list):
+            return RawLLMOutcome(
+                text="",
+                finish_reason=None,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                reasoning_tokens=reasoning_tokens,
+                provider_error=(
+                    f"Upstream provider returned non-list choices ({type(choices).__name__})"
+                ),
             )
 
         choice = choices[0]
