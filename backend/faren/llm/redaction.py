@@ -16,16 +16,21 @@ _BEARER_TOKEN_RE: re.Pattern[str] = re.compile(
     r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])+"
 )
 # Quoted JSON/dict repr forms (e.g. {"x-api-key": "secret"}, {'Authorization': 'Basic ...'}).
+# Handles backslash-escaped characters inside quoted values (e.g. \" or \\) without skipping (n2).
 _SECRET_HEADER_QUOTED_RE: re.Pattern[str] = re.compile(
-    r"(?i)(?P<kq>['\"]?)(?P<name>authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
-    r"(?P=kq)(?P<sep>\s*[:=]\s*)(?P<vq>['\"])(?P<scheme>(?:Bearer|Basic)\s+)?"
-    r"(?!\[REDACTED\](?P=vq))(?P<val>[^'\"\\\r\n]+)(?P=vq)"
+    r"(?i)(?P<key>(?P<kq>['\"])\s*(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)\s*(?P=kq)"
+    r"|(?<![A-Za-z0-9_-])(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token))"
+    r"(?P<sep>\s*[:=]\s*)(?P<vq>['\"])"
+    r"(?!(?:(?:Bearer|Basic)[ \t]+)?\[REDACTED\](?P=vq))"
+    r"(?P<scheme>(?:Bearer|Basic)[ \t]+)?"
+    r"(?P<val>(?:\\[^\r\n]|(?!(?P=vq))[^\\\r\n])+)(?P=vq)"
 )
 # Unquoted HTTP header / kv forms (e.g. Authorization: Basic ..., X-API-Key: ..., x-auth-token=...).
 _SECRET_HEADER_UNQUOTED_RE: re.Pattern[str] = re.compile(
-    r"(?i)\b(?P<prefix>(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
-    r"\s*[:=]\s*(?:(?:Bearer|Basic)\s+)?)"
-    r"(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
+    r"(?i)(?<![A-Za-z0-9_-])(?P<prefix>(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
+    r"\s*[:=]\s*"
+    r"(?!(?:(?:Bearer|Basic)\s+)?\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
+    r"(?:(?:Bearer|Basic)\s+)?)"
     r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])+"
 )
 _PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
@@ -64,10 +69,9 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
         scrubbed = pattern.sub(lambda _match: REDACTED_TOKEN, scrubbed)
 
     def _replace_quoted_secret(match: re.Match[str]) -> str:
-        kq = match.group("kq")
         vq = match.group("vq")
         scheme = match.group("scheme") or ""
-        return f"{kq}{match.group('name')}{kq}{match.group('sep')}{vq}{scheme}{REDACTED_TOKEN}{vq}"
+        return f"{match.group('key')}{match.group('sep')}{vq}{scheme}{REDACTED_TOKEN}{vq}"
 
     scrubbed = _SECRET_HEADER_QUOTED_RE.sub(_replace_quoted_secret, scrubbed)
     scrubbed = _SECRET_HEADER_UNQUOTED_RE.sub(rf"\g<prefix>{REDACTED_TOKEN}", scrubbed)

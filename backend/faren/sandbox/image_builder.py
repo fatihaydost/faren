@@ -239,6 +239,39 @@ def _validate_image_tag(tag: str) -> str:
     return cleaned
 
 
+_NON_FSYNCABLE_DIR_ERRNOS: frozenset[int] = frozenset(
+    code
+    for code in (
+        errno.EINVAL,
+        errno.EBADF,
+        errno.EPERM,
+        errno.EACCES,
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "ENOTSUP", None),
+    )
+    if isinstance(code, int)
+)
+
+
+def _fsync_directory_best_effort(directory: Path) -> None:
+    """Best-effort ``os.fsync`` on ``directory`` after atomic file replacement (m7)."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        dir_fd = os.open(directory, flags)
+    except OSError as exc:
+        if exc.errno in _NON_FSYNCABLE_DIR_ERRNOS:
+            return
+        raise
+    try:
+        os.fsync(dir_fd)
+    except OSError as exc:
+        if exc.errno in _NON_FSYNCABLE_DIR_ERRNOS:
+            return
+        raise
+    finally:
+        os.close(dir_fd)
+
+
 def write_persisted_sandbox_image_id(path: Path, image_id: str) -> Path:
     """Atomically persist a validated sandbox Image ID (``sha256:<64-hex>``) to ``path``."""
     if not isinstance(path, Path):
@@ -268,6 +301,7 @@ def write_persisted_sandbox_image_id(path: Path, image_id: str) -> Path:
         except OSError:
             pass
         raise
+    _fsync_directory_best_effort(path.parent)
     return path
 
 
