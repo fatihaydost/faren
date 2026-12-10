@@ -1,0 +1,112 @@
+"""Host-side clamping for Explorer-proposed Expectations and single-page static FetchPlan."""
+
+from __future__ import annotations
+
+import copy
+from collections.abc import Mapping, Sequence
+from typing import Any
+from urllib.parse import urlsplit
+
+from faren.records.models import Expectations, is_valid_http_url
+from faren.sources.models import FetchPlan
+
+MAX_EXPLORER_CHURN_RATIO: float = 0.7
+MAX_EXPLORER_DROP_RATIO: float = 0.7
+MIN_EXPLORER_KEY_OVERLAP: float = 0.6
+MIN_EXPLORER_FILL_RATE: float = 0.8
+MAX_EXPECTATIONS_SAMPLE_RECORDS: int = 5
+
+
+def build_clamped_fetch_plan(seed_url: str) -> FetchPlan:
+    """Build a single-page ``static_http`` ``FetchPlan`` pinned strictly to ``seed_url``.
+
+    Rejects non-HTTP(S) URLs, malformed URLs, and URLs containing userinfo credentials.
+    """
+    if not is_valid_http_url(seed_url):
+        raise ValueError(f"seed_url {seed_url!r} must be an absolute http:// or https:// URL")
+
+    parsed = urlsplit(seed_url)
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("seed_url must not contain URL userinfo")
+    if "\\" in parsed.netloc:
+        raise ValueError("seed_url authority must not contain backslashes")
+    if parsed.netloc.endswith(":"):
+        raise ValueError("seed_url authority must not contain an empty port")
+
+    return FetchPlan(
+        seed_urls=[seed_url],
+        tier="static_http",
+        pagination=None,
+        max_pages=1,
+        detail_link_selector=None,
+        actions=[],
+        secret_header_refs={},
+    )
+
+
+def clamp_explorer_expectations(
+    proposed: Expectations,
+    *,
+    sample_records: Sequence[Mapping[str, Any]],
+    allow_empty_confirmed: bool = False,
+) -> Expectations:
+    """Clamp Explorer-proposed expectations to host-enforced safety floors and ceilings."""
+    if not isinstance(proposed, Expectations):
+        raise TypeError(f"Expected Expectations, got {type(proposed).__name__}")
+    if not isinstance(allow_empty_confirmed, bool):
+        raise TypeError(
+            f"allow_empty_confirmed must be a bool, got {type(allow_empty_confirmed).__name__}"
+        )
+    if not isinstance(sample_records, Sequence) or isinstance(
+        sample_records, (str, bytes, bytearray)
+    ):
+        raise TypeError(
+            f"sample_records must be a sequence of mappings, got {type(sample_records).__name__}"
+        )
+    for idx, record in enumerate(sample_records):
+        if not isinstance(record, Mapping):
+            raise TypeError(f"sample_records[{idx}] must be a mapping, got {type(record).__name__}")
+
+    can_be_empty = proposed.can_be_empty if allow_empty_confirmed else False
+    max_churn_ratio = min(proposed.max_churn_ratio, MAX_EXPLORER_CHURN_RATIO)
+    max_drop_ratio = min(proposed.max_drop_ratio, MAX_EXPLORER_DROP_RATIO)
+    min_key_overlap = max(proposed.min_key_overlap, MIN_EXPLORER_KEY_OVERLAP)
+    min_fill_rate = max(proposed.min_fill_rate, MIN_EXPLORER_FILL_RATE)
+
+    sample_count = len(sample_records)
+    if sample_count == 0:
+        min_records = 0 if can_be_empty else 1
+    elif not can_be_empty:
+        if proposed.min_records < 1:
+            min_records = max(1, sample_count // 2)
+        elif proposed.min_records > sample_count:
+            min_records = sample_count
+        else:
+            min_records = proposed.min_records
+    else:
+        min_records = min(max(proposed.min_records, 0), sample_count)
+
+    clamped_samples: list[dict[str, Any]] = [
+        copy.deepcopy(dict(record)) for record in sample_records[:MAX_EXPECTATIONS_SAMPLE_RECORDS]
+    ]
+
+    return Expectations(
+        min_records=min_records,
+        can_be_empty=can_be_empty,
+        max_drop_ratio=max_drop_ratio,
+        max_churn_ratio=max_churn_ratio,
+        min_key_overlap=min_key_overlap,
+        min_fill_rate=min_fill_rate,
+        sample_records=clamped_samples,
+    )
+
+
+__all__ = [
+    "MAX_EXPECTATIONS_SAMPLE_RECORDS",
+    "MAX_EXPLORER_CHURN_RATIO",
+    "MAX_EXPLORER_DROP_RATIO",
+    "MIN_EXPLORER_FILL_RATE",
+    "MIN_EXPLORER_KEY_OVERLAP",
+    "build_clamped_fetch_plan",
+    "clamp_explorer_expectations",
+]

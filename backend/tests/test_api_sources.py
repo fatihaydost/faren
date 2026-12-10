@@ -112,6 +112,7 @@ async def test_all_get_endpoints_are_strictly_read_only_and_cursor_paginated(
                 SourceRow(
                     source_id="src_alpha",
                     name="Alpha Scholarships",
+                    seed_url="http://127.0.0.1:8765/alpha",
                     active_spec_version=1,
                     graduation_state="probation",
                     health_state="suspect",
@@ -130,6 +131,7 @@ async def test_all_get_endpoints_are_strictly_read_only_and_cursor_paginated(
                 SourceRow(
                     source_id="src_beta",
                     name="Beta Scholarships",
+                    seed_url="http://127.0.0.1:8765/beta",
                     active_spec_version=1,
                     graduation_state="exploring",
                     health_state="healthy",
@@ -244,6 +246,7 @@ async def test_all_get_endpoints_are_strictly_read_only_and_cursor_paginated(
         assert detail_alpha.source_id == "src_alpha"
         assert detail_alpha.seed_url == "http://127.0.0.1:8765/alpha"
         assert detail_alpha.record_key == ["id"]
+        assert detail_alpha.record_schema is not None
         assert len(detail_alpha.record_schema.fields) == 6
         assert detail_alpha.active_record_count == 3
         assert detail_alpha.is_stale is True
@@ -280,7 +283,7 @@ async def test_all_get_endpoints_are_strictly_read_only_and_cursor_paginated(
             if records_cursor is None:
                 break
         assert page_count == 3
-        assert collected_keys == ["rec-01", "rec-02", "rec-03", "rec-04", "rec-05"]
+        assert collected_keys == ["rec-01", "rec-03", "rec-05", "rec-02", "rec-04"]
         assert first_records_cursor is not None
 
         active_resp = await client.get(
@@ -402,6 +405,8 @@ async def test_lifespan_startup_sweeps_stale_running_rows_and_exposes_dev_loopba
                 SourceRow(
                     source_id="src_crashed",
                     name="Crashed Source",
+                    seed_url="http://127.0.0.1:8765/announcements",
+                    active_spec_version=1,
                     created_at=now,
                     updated_at=now,
                 ),
@@ -542,6 +547,9 @@ async def test_post_run_returns_404_for_unknown_and_409_for_concurrent_run(
                 SourceRow(
                     source_id="src_live",
                     name="Live Source",
+                    seed_url="http://127.0.0.1:8765/announcements",
+                    active_spec_version=1,
+                    graduation_state="scripted",
                     created_at=now,
                     updated_at=now,
                 ),
@@ -679,6 +687,9 @@ async def test_lifespan_wires_production_stack_with_forbidden_llm_and_snapshot_d
                 SourceRow(
                     source_id="src_ssrf",
                     name="Blocked Loopback",
+                    seed_url="http://127.0.0.1:8765/announcements",
+                    active_spec_version=1,
+                    graduation_state="scripted",
                     created_at=now,
                     updated_at=now,
                 ),

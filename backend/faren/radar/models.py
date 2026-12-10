@@ -26,6 +26,7 @@ RunStatus = Literal[
     "quarantined",
     "needs_attention",
     "interrupted",
+    "sandbox_unavailable",
 ]
 
 

@@ -21,6 +21,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/explore-sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Explore Session */
+        get: operations["get_explore_session_api_explore_sessions__session_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/explore-sessions/{session_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve Explore Session */
+        post: operations["approve_explore_session_api_explore_sessions__session_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/explore-sessions/{session_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reject Explore Session */
+        post: operations["reject_explore_session_api_explore_sessions__session_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -55,6 +106,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources/explore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Source Explore */
+        post: operations["start_source_explore_api_sources_explore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sources/{source_id}": {
         parameters: {
             query?: never;
@@ -66,7 +134,8 @@ export interface paths {
         get: operations["get_source_api_sources__source_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete Unapproved Source */
+        delete: operations["delete_unapproved_source_api_sources__source_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -89,6 +158,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources/{source_id}/explore-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Source Explore Session */
+        get: operations["get_source_explore_session_api_sources__source_id__explore_session_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/probation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Source Probation */
+        get: operations["get_source_probation_api_sources__source_id__probation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/re-explore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reexplore Source */
+        post: operations["reexplore_source_api_sources__source_id__re_explore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sources/{source_id}/records": {
         parameters: {
             query?: never;
@@ -100,6 +220,23 @@ export interface paths {
         get: operations["list_source_records_api_sources__source_id__records_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/replay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replay Source Verification */
+        post: operations["replay_source_verification_api_sources__source_id__replay_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -127,6 +264,25 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * CanaryDiffRowDTO
+         * @description Single field-level comparison row emitted by the independent Canary verifier.
+         */
+        CanaryDiffRowDTO: {
+            /** Canary Value */
+            canary_value?: unknown;
+            /** Extractor Value */
+            extractor_value?: unknown;
+            /** Field */
+            field: string;
+            /** Key */
+            key: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "matched" | "mismatch" | "missing";
+        };
         /**
          * ChangeEventDTO
          * @description Structured change event representation returned by ``GET /api/sources/{source_id}/change-events``.
@@ -231,6 +387,251 @@ export interface components {
             new_count: number;
             /** Quarantined */
             quarantined: boolean;
+        };
+        /**
+         * Expectations
+         * @description Health and quality expectations for a source's extracted record batches (spec §3.1).
+         */
+        Expectations: {
+            /**
+             * Can Be Empty
+             * @default false
+             */
+            can_be_empty: boolean;
+            /**
+             * Max Churn Ratio
+             * @default 0.7
+             */
+            max_churn_ratio: number;
+            /**
+             * Max Drop Ratio
+             * @default 0.7
+             */
+            max_drop_ratio: number;
+            /**
+             * Min Fill Rate
+             * @default 0.8
+             */
+            min_fill_rate: number;
+            /**
+             * Min Key Overlap
+             * @default 0.6
+             */
+            min_key_overlap: number;
+            /**
+             * Min Records
+             * @default 1
+             */
+            min_records: number;
+            /** Sample Records */
+            sample_records?: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
+         * ExploreApproveRequest
+         * @description Request payload for ``POST /api/explore-sessions/{session_id}/approve`` (accepts ``{}``).
+         */
+        ExploreApproveRequest: Record<string, never>;
+        /**
+         * ExploreApproveResponse
+         * @description Response payload returned by ``POST /api/explore-sessions/{session_id}/approve``.
+         */
+        ExploreApproveResponse: {
+            session: components["schemas"]["ExploreSessionDTO"];
+            source: components["schemas"]["SourceDetailDTO"];
+        };
+        /**
+         * ExploreCandidateSpecSummaryDTO
+         * @description Candidate SourceSpec summary shown during preview approval (omits raw extractor source).
+         */
+        ExploreCandidateSpecSummaryDTO: {
+            expectations: components["schemas"]["Expectations"];
+            /**
+             * Extractor Kind
+             * @enum {string}
+             */
+            extractor_kind: "builtin" | "code";
+            /** Record Key */
+            record_key: string[];
+            record_schema: components["schemas"]["RecordSchema"];
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Version */
+            version: number;
+        };
+        /**
+         * ExploreRejectRequest
+         * @description Request payload for ``POST /api/explore-sessions/{session_id}/reject``.
+         */
+        ExploreRejectRequest: {
+            /** Feedback Note */
+            feedback_note?: string | null;
+            /**
+             * Retry
+             * @default false
+             */
+            retry: boolean;
+        };
+        /**
+         * ExploreRejectResponse
+         * @description Response payload returned by ``POST /api/explore-sessions/{session_id}/reject``.
+         */
+        ExploreRejectResponse: {
+            next_session?: components["schemas"]["ExploreSessionDTO"] | null;
+            rejected_session: components["schemas"]["ExploreSessionDTO"];
+        };
+        /**
+         * ExploreSessionDTO
+         * @description Public explore session representation returned by explore status and lifecycle routes.
+         */
+        ExploreSessionDTO: {
+            candidate_spec?: components["schemas"]["ExploreCandidateSpecSummaryDTO"] | null;
+            /**
+             * Confirm Schema Reset
+             * @default false
+             */
+            confirm_schema_reset: boolean;
+            /** Explorer Model */
+            explorer_model?: string | null;
+            /** Failure Reason */
+            failure_reason?: string | null;
+            /** Feedback Note */
+            feedback_note?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Goal */
+            goal?: string | null;
+            /**
+             * Preview Record Count
+             * @default 0
+             */
+            preview_record_count: number;
+            /**
+             * Preview Records
+             * @default []
+             */
+            preview_records: {
+                [key: string]: unknown;
+            }[];
+            /** Session Id */
+            session_id: string;
+            /** Snapshot Bundle Id */
+            snapshot_bundle_id?: string | null;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "running" | "awaiting_approval" | "approved" | "rejected" | "failed";
+            /**
+             * Total Tokens
+             * @default 0
+             */
+            total_tokens: number;
+            /**
+             * Turns Used
+             * @default 0
+             */
+            turns_used: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * ExploreStartRequest
+         * @description Request payload for ``POST /api/sources/explore``.
+         */
+        ExploreStartRequest: {
+            /** Goal */
+            goal?: string | null;
+            /** Name */
+            name: string;
+            /** Seed Url */
+            seed_url: string;
+        };
+        /**
+         * ExploreStartResponse
+         * @description Accepted response returned by ``POST /api/sources/explore``.
+         */
+        ExploreStartResponse: {
+            session: components["schemas"]["ExploreSessionDTO"];
+            source: components["schemas"]["SourceSummaryDTO"];
+        };
+        /**
+         * ExploreUpdatedEvent
+         * @description Typed ``explore.updated`` SSE event envelope.
+         */
+        ExploreUpdatedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["ExploreUpdatedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: string | null;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "explore.updated";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * ExploreUpdatedPayload
+         * @description Typed payload for ``explore.updated`` SSE events (spec §3.9, M2c).
+         */
+        ExploreUpdatedPayload: {
+            /**
+             * Failure Reason
+             * @default null
+             */
+            failure_reason: string | null;
+            /**
+             * Preview Record Count
+             * @default 0
+             */
+            preview_record_count: number;
+            /** Session Id */
+            session_id: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "running" | "awaiting_approval" | "approved" | "rejected" | "failed";
+            /** Total Tokens */
+            total_tokens: number;
+            /** Turns Used */
+            turns_used: number;
         };
         /**
          * ExtractCompletedEvent
@@ -343,6 +744,8 @@ export interface components {
          * @description Schema definition for a single typed record field.
          */
         FieldDef: {
+            /** Label */
+            label?: string | null;
             /** Name */
             name: string;
             /**
@@ -360,6 +763,65 @@ export interface components {
              * @enum {string}
              */
             type: "str" | "int" | "float" | "bool" | "date" | "url";
+        };
+        /**
+         * GraduationChangedEvent
+         * @description Typed ``graduation.changed`` SSE event envelope.
+         */
+        GraduationChangedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["GraduationChangedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: string | null;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "graduation.changed";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * GraduationChangedPayload
+         * @description Typed payload for ``graduation.changed`` SSE events (spec §3.9, M2c).
+         */
+        GraduationChangedPayload: {
+            /**
+             * New State
+             * @enum {string}
+             */
+            new_state: "exploring" | "probation" | "scripted";
+            /**
+             * Previous State
+             * @enum {string}
+             */
+            previous_state: "exploring" | "probation" | "scripted";
+            /** Probation Required Runs */
+            probation_required_runs: number;
+            /** Probation Verified Runs */
+            probation_verified_runs: number;
+            /** Reason */
+            reason: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -422,7 +884,7 @@ export interface components {
         };
         /**
          * HealthResponse
-         * @description Read-only health check payload reporting SQLite WAL mode, schema version, and loopback allowlist.
+         * @description Read-only health check payload reporting SQLite WAL mode, schema, sandbox pin, and LLM.
          */
         HealthResponse: {
             /** Db Journal Mode */
@@ -432,6 +894,17 @@ export interface components {
              * @default []
              */
             dev_loopback_allow: string[];
+            /**
+             * Llm Configured
+             * @default false
+             */
+            llm_configured: boolean;
+            /**
+             * Sandbox Image Pin Source
+             * @default none
+             * @enum {string}
+             */
+            sandbox_image_pin_source: "env" | "file" | "none";
             /** Schema Version */
             schema_version: string | null;
             /**
@@ -455,6 +928,117 @@ export interface components {
              * Format: date-time
              */
             server_time: string;
+        };
+        /**
+         * LatestRunSummaryDTO
+         * @description Server-computed counts of non-quarantined changes from the latest run (m2 / C1).
+         */
+        LatestRunSummaryDTO: {
+            /** Changed Count */
+            changed_count: number;
+            /** Gone Count */
+            gone_count: number;
+            /** New Count */
+            new_count: number;
+            /** Total Events */
+            total_events: number;
+        };
+        /**
+         * ProbationStatusResponse
+         * @description Probation verification state and audit history for ``GET /api/sources/{id}/probation``.
+         */
+        ProbationStatusResponse: {
+            /** Active Spec Version */
+            active_spec_version?: number | null;
+            /**
+             * Graduation State
+             * @enum {string}
+             */
+            graduation_state: "exploring" | "probation" | "scripted";
+            latest_failure?: components["schemas"]["ProbationVerificationDTO"] | null;
+            /** Probation Required Runs */
+            probation_required_runs: number;
+            /** Probation Verified Runs */
+            probation_verified_runs: number;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Verifications
+             * @default []
+             */
+            verifications: components["schemas"]["ProbationVerificationDTO"][];
+        };
+        /**
+         * ProbationVerificationDTO
+         * @description Persisted probation Canary verification record returned by probation & detail APIs.
+         */
+        ProbationVerificationDTO: {
+            /** Bundle Id */
+            bundle_id?: string | null;
+            /** Canary Model */
+            canary_model?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
+            /**
+             * Diff Table
+             * @default []
+             */
+            diff_table: components["schemas"]["CanaryDiffRowDTO"][];
+            /**
+             * Grounded Canary Count
+             * @default 0
+             */
+            grounded_canary_count: number;
+            /**
+             * Llm Calls
+             * @default 0
+             */
+            llm_calls: number;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "verified" | "unchanged_skipped" | "inconclusive" | "failed";
+            /** Overlap Score */
+            overlap_score?: number | null;
+            /** Record Set Fingerprint */
+            record_set_fingerprint: string;
+            /** Run Id */
+            run_id?: string | null;
+            /** Source Id */
+            source_id: string;
+            /** Spec Version */
+            spec_version: number;
+            /**
+             * Total Tokens
+             * @default 0
+             */
+            total_tokens: number;
+            /** Used Distinct Model */
+            used_distinct_model?: boolean | null;
+            /** Verification Id */
+            verification_id: string;
+        };
+        /**
+         * ReExploreRequest
+         * @description Request payload for ``POST /api/sources/{source_id}/re-explore``.
+         */
+        ReExploreRequest: {
+            /**
+             * Confirm Schema Reset
+             * @default false
+             */
+            confirm_schema_reset: boolean;
+            /** Feedback Note */
+            feedback_note?: string | null;
         };
         /**
          * RecordDTO
@@ -506,6 +1090,62 @@ export interface components {
             source_id: string;
             /** Total Count */
             total_count: number;
+        };
+        /**
+         * ReplayRequest
+         * @description Request payload for ``POST /api/sources/{source_id}/replay``.
+         */
+        ReplayRequest: {
+            /** Bundle Id */
+            bundle_id: string;
+        };
+        /**
+         * ReplayVerificationResponse
+         * @description Verification-only deterministic replay outcome returned by ``POST /replay`` (C2).
+         */
+        ReplayVerificationResponse: {
+            /** Bundle Id */
+            bundle_id: string;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
+            /**
+             * Graduation State
+             * @enum {string}
+             */
+            graduation_state: "exploring" | "probation" | "scripted";
+            /**
+             * Grounded Canary Count
+             * @default 0
+             */
+            grounded_canary_count: number;
+            /**
+             * Llm Calls
+             * @default 0
+             */
+            llm_calls: number;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "verified" | "unchanged_skipped" | "inconclusive" | "failed";
+            /** Overlap Score */
+            overlap_score?: number | null;
+            /** Probation Required Runs */
+            probation_required_runs: number;
+            /** Probation Verified Runs */
+            probation_verified_runs: number;
+            /** Source Id */
+            source_id: string;
+            /** Spec Version */
+            spec_version: number;
+            /**
+             * Total Tokens
+             * @default 0
+             */
+            total_tokens: number;
         };
         /**
          * RunFinishedEvent
@@ -563,7 +1203,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted";
+            status: "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted" | "sandbox_unavailable";
         };
         /**
          * RunStartedEvent
@@ -644,10 +1284,10 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted";
+            status: "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted" | "sandbox_unavailable";
         };
         /** SSEEvent */
-        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["RunFinishedEvent"];
+        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["ExploreUpdatedEvent"] | components["schemas"]["GraduationChangedEvent"] | components["schemas"]["RunFinishedEvent"];
         /**
          * SourceDetailDTO
          * @description Detailed source projection returned by ``GET /api/sources/{source_id}``.
@@ -656,11 +1296,13 @@ export interface components {
             /** Active Record Count */
             active_record_count: number;
             /** Active Spec Version */
-            active_spec_version: number;
+            active_spec_version?: number | null;
             /** Baseline Established */
             baseline_established: boolean;
             /** Consecutive Suspect Runs */
             consecutive_suspect_runs: number;
+            /** Extractor Kind */
+            extractor_kind?: ("builtin" | "code") | null;
             /**
              * Graduation State
              * @enum {string}
@@ -680,12 +1322,34 @@ export interface components {
             /** Last Run At */
             last_run_at?: string | null;
             /** Last Run Status */
-            last_run_status?: ("running" | "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted") | null;
+            last_run_status?: ("running" | "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted" | "sandbox_unavailable") | null;
+            /** Latest Explore State */
+            latest_explore_state?: ("running" | "awaiting_approval" | "approved" | "rejected" | "failed") | null;
+            latest_probation_failure?: components["schemas"]["ProbationVerificationDTO"] | null;
+            latest_run_summary?: components["schemas"]["LatestRunSummaryDTO"] | null;
             /** Name */
             name: string;
-            /** Record Key */
+            /**
+             * Probation Required Runs
+             * @default 2
+             */
+            probation_required_runs: number;
+            /**
+             * Probation Verified Runs
+             * @default 0
+             */
+            probation_verified_runs: number;
+            /**
+             * Record Key
+             * @default []
+             */
             record_key: string[];
-            record_schema: components["schemas"]["RecordSchema"];
+            record_schema?: components["schemas"]["RecordSchema"] | null;
+            /**
+             * Schema Locked
+             * @default false
+             */
+            schema_locked: boolean;
             /** Seed Url */
             seed_url: string;
             /** Source Id */
@@ -699,11 +1363,13 @@ export interface components {
             /** Active Record Count */
             active_record_count: number;
             /** Active Spec Version */
-            active_spec_version: number;
+            active_spec_version?: number | null;
             /** Baseline Established */
             baseline_established: boolean;
             /** Consecutive Suspect Runs */
             consecutive_suspect_runs: number;
+            /** Extractor Kind */
+            extractor_kind?: ("builtin" | "code") | null;
             /**
              * Graduation State
              * @enum {string}
@@ -721,9 +1387,21 @@ export interface components {
             /** Last Run At */
             last_run_at?: string | null;
             /** Last Run Status */
-            last_run_status?: ("running" | "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted") | null;
+            last_run_status?: ("running" | "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted" | "sandbox_unavailable") | null;
+            /** Latest Explore State */
+            latest_explore_state?: ("running" | "awaiting_approval" | "approved" | "rejected" | "failed") | null;
             /** Name */
             name: string;
+            /**
+             * Probation Required Runs
+             * @default 2
+             */
+            probation_required_runs: number;
+            /**
+             * Probation Verified Runs
+             * @default 0
+             */
+            probation_verified_runs: number;
             /** Seed Url */
             seed_url: string;
             /** Source Id */
@@ -826,6 +1504,147 @@ export interface operations {
             };
         };
     };
+    get_explore_session_api_explore_sessions__session_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExploreSessionDTO"];
+                };
+            };
+            /** @description Explore session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_explore_session_api_explore_sessions__session_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExploreApproveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExploreApproveResponse"];
+                };
+            };
+            /** @description Explore session or source not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session cannot be approved or source is busy. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_explore_session_api_explore_sessions__session_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExploreRejectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExploreRejectResponse"];
+                };
+            };
+            /** @description Explore session or source not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session cannot be rejected or another explore is running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid feedback note. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No LLM provider is configured for retry. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     health_api_health_get: {
         parameters: {
             query?: never;
@@ -866,6 +1685,51 @@ export interface operations {
             };
         };
     };
+    start_source_explore_api_sources_explore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExploreStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExploreStartResponse"];
+                };
+            };
+            /** @description Another exploration session is already running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid source name, URL, goal, or literal-IP SSRF rejection. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No LLM provider is configured. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_source_api_sources__source_id__get: {
         parameters: {
             query?: never;
@@ -888,6 +1752,49 @@ export interface operations {
             };
             /** @description Source or active SourceSpec not found. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_unapproved_source_api_sources__source_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Source not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Source is already approved, not exploring, or currently busy. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -945,6 +1852,136 @@ export interface operations {
             };
         };
     };
+    get_source_explore_session_api_sources__source_id__explore_session_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExploreSessionDTO"];
+                };
+            };
+            /** @description Source or latest explore session not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_source_probation_api_sources__source_id__probation_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProbationStatusResponse"];
+                };
+            };
+            /** @description Source not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reexplore_source_api_sources__source_id__re_explore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReExploreRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExploreSessionDTO"];
+                };
+            };
+            /** @description Source not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Source is busy, Schema Lock conflict, or explore running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid feedback note. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No LLM provider is configured. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_source_records_api_sources__source_id__records_get: {
         parameters: {
             query?: {
@@ -971,6 +2008,55 @@ export interface operations {
             };
             /** @description Source not found. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replay_source_verification_api_sources__source_id__replay_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplayRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayVerificationResponse"];
+                };
+            };
+            /** @description Source or owned snapshot bundle not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Source is not in 'probation' state or another operation is in progress. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1018,7 +2104,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description A run is already in progress for this source. */
+            /** @description Source is in 'exploring' state or a run is already in progress for this source. */
             409: {
                 headers: {
                     [name: string]: unknown;

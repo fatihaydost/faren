@@ -69,6 +69,8 @@ def _make_source_row(
     return SourceRow(
         source_id=source_id,
         name=f"Source {source_id}",
+        seed_url="https://example.org/announcements",
+        active_spec_version=1,
         last_healthy_bundle_id=last_healthy_bundle_id,
         created_at=created_at,
         updated_at=created_at,

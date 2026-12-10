@@ -7,7 +7,9 @@ import {
   isSafeHttpUrl,
 } from "./format";
 
+export type SourceSummaryDTO = components["schemas"]["SourceSummaryDTO"];
 export type SourceDetailDTO = components["schemas"]["SourceDetailDTO"];
+export type LatestRunSummaryDTO = components["schemas"]["LatestRunSummaryDTO"];
 export type RecordDTO = components["schemas"]["RecordDTO"];
 export type ChangeEventDTO = components["schemas"]["ChangeEventDTO"];
 export type RecordSchema = components["schemas"]["RecordSchema"];
@@ -74,7 +76,7 @@ export interface FilterRecordsOptions {
   readonly query: string;
   readonly filter: RecordsFilterMode;
   readonly latestRunDiffs: LatestRunDiffs;
-  readonly schema?: RecordSchema;
+  readonly schema?: RecordSchema | null;
 }
 
 export interface RunEventGroup {
@@ -99,7 +101,7 @@ export interface BulkSummaryInfo extends BulkSummaryCounts {
 }
 
 export interface RunFailureInfo {
-  readonly status: "fetch_error" | "interrupted";
+  readonly status: "fetch_error" | "interrupted" | "sandbox_unavailable";
   readonly errorMessage: string | null;
 }
 
@@ -114,6 +116,7 @@ export type SourceStateKind =
   | "suspect"
   | "fetch_error"
   | "interrupted"
+  | "sandbox_unavailable"
   | "bulk_rotation"
   | "silent_baseline"
   | "pre_first_run"
@@ -155,9 +158,23 @@ function isKeyDriftErrorMessage(message: string | null | undefined): boolean {
 }
 
 /**
- * Maps known M1 schema fields to Turkish column labels and humanizes arbitrary snake_case identifiers.
+ * Resolves display label for a schema field: prefers non-blank FieldDef.label (m3),
+ * then falls back to known Turkish labels and humanized snake_case identifiers.
  */
-export function getFieldLabel(fieldName: string): string {
+export function getFieldLabel(fieldOrName: string | FieldDef): string {
+  let fieldName: string;
+  if (typeof fieldOrName === "string") {
+    fieldName = fieldOrName;
+  } else {
+    if (
+      typeof fieldOrName.label === "string" &&
+      fieldOrName.label.trim().length > 0
+    ) {
+      return fieldOrName.label.trim();
+    }
+    fieldName = fieldOrName.name;
+  }
+
   const known = KNOWN_FIELD_LABELS_TR[fieldName];
   if (known !== undefined) {
     return known;
@@ -178,9 +195,19 @@ export function getFieldLabel(fieldName: string): string {
  * Fields with track_changes === false (e.g., views_text) and recordKey fields are excluded from display columns.
  */
 export function deriveTableColumns(
-  schema: RecordSchema,
+  schema: RecordSchema | null | undefined,
   recordKey: readonly string[],
 ): DerivedTableColumns {
+  if (schema === null || schema === undefined) {
+    return {
+      titleField: null,
+      titleLabel: "Başlık",
+      urlField: null,
+      columns: [],
+      allTrackedFields: [],
+    };
+  }
+
   const keySet = new Set(recordKey);
   const trackedFields = schema.fields.filter((field) => field.track_changes);
 
@@ -217,7 +244,7 @@ export function deriveTableColumns(
     }
     columns.push({
       name: field.name,
-      label: getFieldLabel(field.name),
+      label: getFieldLabel(field),
       field,
       align:
         field.type === "int" || field.type === "float" ? "right" : "left",
@@ -227,7 +254,7 @@ export function deriveTableColumns(
   return {
     titleField,
     titleLabel:
-      titleField !== null ? getFieldLabel(titleField.name) : "Başlık",
+      titleField !== null ? getFieldLabel(titleField) : "Başlık",
     urlField,
     columns,
     allTrackedFields: trackedFields,
@@ -378,13 +405,16 @@ export function formatLatestRunSummaryTr(
 
 /**
  * Enforces the C1 latest-run truth rule: compares the newest change-event group's
- * created_at against SourceDetailDTO.last_run_at. When a newer no-change run has
- * executed after the last change, returns isFromLatestRun = false with an empty
- * byRecordKey map and zero summary counts while preserving latestChangeAt.
+ * created_at against SourceDetailDTO.last_run_at, and honors server-computed
+ * LatestRunSummaryDTO (m2) when provided:
+ * - non-null serverSummary: uses authoritative server counts even when page 1 is truncated;
+ * - explicit null serverSummary: enforces C1 zero summary so stale summaries never appear;
+ * - undefined serverSummary: preserves backward-compatible M1b client derivation.
  */
 export function deriveLatestRunDiffs(
   events: readonly ChangeEventDTO[],
   lastRunAt: string | null | undefined,
+  serverSummary?: LatestRunSummaryDTO | null,
 ): LatestRunDiffs {
   const groups = groupEventsByRun(events);
   const newestGroup = groups[0] ?? null;
@@ -419,11 +449,7 @@ export function deriveLatestRunDiffs(
     latestBulkSummary !== null &&
     areTimestampsSameRun(latestBulkSummary.created_at, lastRunAt);
 
-  const isFromLatestRun =
-    newestGroup !== null &&
-    areTimestampsSameRun(newestGroup.createdAt, lastRunAt);
-
-  if (!isFromLatestRun || newestGroup === null) {
+  if (serverSummary === null) {
     return {
       isFromLatestRun: false,
       latestRunId: null,
@@ -442,45 +468,99 @@ export function deriveLatestRunDiffs(
     };
   }
 
+  const groupMatchesLatestRun =
+    newestGroup !== null &&
+    areTimestampsSameRun(newestGroup.createdAt, lastRunAt);
+
   const byRecordKey: Record<string, RecordLatestDiff> = {};
   let newCount = 0;
   let changedCount = 0;
   let goneCount = 0;
 
-  for (const event of newestGroup.events) {
-    if (event.quarantined) {
-      continue;
-    }
-    if (
-      event.kind !== "new" &&
-      event.kind !== "changed" &&
-      event.kind !== "gone"
-    ) {
-      continue;
-    }
-    const recordKey = event.record_key ?? null;
-    if (recordKey === null || recordKey.trim().length === 0) {
-      continue;
-    }
-    if (Object.prototype.hasOwnProperty.call(byRecordKey, recordKey)) {
-      continue;
-    }
+  if (groupMatchesLatestRun && newestGroup !== null) {
+    for (const event of newestGroup.events) {
+      if (event.quarantined) {
+        continue;
+      }
+      if (
+        event.kind !== "new" &&
+        event.kind !== "changed" &&
+        event.kind !== "gone"
+      ) {
+        continue;
+      }
+      const recordKey = event.record_key ?? null;
+      if (recordKey === null || recordKey.trim().length === 0) {
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(byRecordKey, recordKey)) {
+        continue;
+      }
 
-    byRecordKey[recordKey] = {
-      kind: event.kind,
-      event,
-      changedFields: [...event.changed_fields],
-      before: event.before ?? null,
-      after: event.after ?? null,
+      byRecordKey[recordKey] = {
+        kind: event.kind,
+        event,
+        changedFields: [...event.changed_fields],
+        before: event.before ?? null,
+        after: event.after ?? null,
+      };
+
+      if (event.kind === "new") {
+        newCount += 1;
+      } else if (event.kind === "changed") {
+        changedCount += 1;
+      } else {
+        goneCount += 1;
+      }
+    }
+  }
+
+  if (serverSummary !== undefined) {
+    const hasServerChanges = serverSummary.total_events > 0;
+    const normalizedLastRunAt =
+      typeof lastRunAt === "string" && lastRunAt.trim().length > 0
+        ? lastRunAt
+        : null;
+    return {
+      isFromLatestRun: hasServerChanges || groupMatchesLatestRun,
+      latestRunId:
+        groupMatchesLatestRun && newestGroup !== null
+          ? newestGroup.runId
+          : null,
+      latestChangeAt: hasServerChanges
+        ? (normalizedLastRunAt ?? latestChangeAt)
+        : latestChangeAt,
+      byRecordKey,
+      summary: {
+        newCount: serverSummary.new_count,
+        changedCount: serverSummary.changed_count,
+        goneCount: serverSummary.gone_count,
+        total: serverSummary.total_events,
+      },
+      latestIncident,
+      latestIncidentFromLatestRun,
+      latestBulkSummary,
+      latestBulkSummaryFromLatestRun,
     };
+  }
 
-    if (event.kind === "new") {
-      newCount += 1;
-    } else if (event.kind === "changed") {
-      changedCount += 1;
-    } else {
-      goneCount += 1;
-    }
+  if (!groupMatchesLatestRun || newestGroup === null) {
+    return {
+      isFromLatestRun: false,
+      latestRunId: null,
+      latestChangeAt,
+      byRecordKey: {},
+      summary: {
+        newCount: 0,
+        changedCount: 0,
+        goneCount: 0,
+        total: 0,
+      },
+      latestIncident,
+      latestIncidentFromLatestRun,
+      latestBulkSummary,
+      latestBulkSummaryFromLatestRun,
+    };
   }
 
   return {
@@ -504,13 +584,13 @@ export function deriveLatestRunDiffs(
 function recordMatchesQuery(
   record: RecordDTO,
   normalizedQuery: string,
-  schema?: RecordSchema,
+  schema?: RecordSchema | null,
 ): boolean {
   if (normalizeTurkishSearch(record.record_key).includes(normalizedQuery)) {
     return true;
   }
 
-  if (schema !== undefined) {
+  if (schema !== undefined && schema !== null) {
     for (const field of schema.fields) {
       if (!field.track_changes) {
         continue;
@@ -603,7 +683,9 @@ export function deriveSourceOperationalState(
   const latestRunDiffs = deriveLatestRunDiffs(events, lastRunAt);
 
   const runFailure: RunFailureInfo | null =
-    lastRunStatus === "fetch_error" || lastRunStatus === "interrupted"
+    lastRunStatus === "fetch_error" ||
+    lastRunStatus === "interrupted" ||
+    lastRunStatus === "sandbox_unavailable"
       ? {
           status: lastRunStatus,
           errorMessage: lastErrorMessage,
@@ -726,5 +808,52 @@ export function getConnectionStatusLabelTr(status: ConnectionStatus): string {
       return "Bağlanıyor";
     case "disconnected":
       return "Bağlantı kesildi";
+  }
+}
+
+export type GraduationBadgeSource = Pick<
+  SourceSummaryDTO,
+  | "graduation_state"
+  | "extractor_kind"
+  | "probation_verified_runs"
+  | "probation_required_runs"
+  | "latest_explore_state"
+> & {
+  readonly active_spec_version?: number | null;
+  readonly schema_locked?: boolean;
+};
+
+/**
+ * Derives localized Turkish graduation badge labels per M2c D1 & strict D2:
+ * "Otomatik ($0)" is shown ONLY when graduation_state === "scripted" AND extractor_kind === "code".
+ */
+export function getGraduationBadgeLabelTr(
+  source: GraduationBadgeSource,
+): string | null {
+  switch (source.graduation_state) {
+    case "probation":
+      return `Doğrulama ${source.probation_verified_runs}/${source.probation_required_runs}`;
+    case "scripted":
+      return source.extractor_kind === "code" ? "Otomatik ($0)" : null;
+    case "exploring": {
+      if (source.latest_explore_state === "running") {
+        return "Sayfa inceleniyor…";
+      }
+      if (source.latest_explore_state === "awaiting_approval") {
+        return "Onay bekliyor";
+      }
+      if (source.latest_explore_state === "failed") {
+        return "İnceleme başarısız";
+      }
+      if (
+        source.schema_locked === true ||
+        (source.schema_locked === undefined &&
+          source.active_spec_version !== null &&
+          source.active_spec_version !== undefined)
+      ) {
+        return "Yeniden inceleme gerekli";
+      }
+      return "İnceleme bekleniyor";
+    }
   }
 }

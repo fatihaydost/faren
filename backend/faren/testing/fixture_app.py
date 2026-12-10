@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict
 
 FixtureMode = Literal[
     "v1",
+    "v1b",
     "v2",
     "v3_layout",
     "v3_empty",
@@ -42,6 +43,7 @@ VALID_FIXTURE_MODES: frozenset[str] = frozenset(get_args(FixtureMode))
 HTML_FIXTURE_MODES: frozenset[str] = frozenset(
     {
         "v1",
+        "v1b",
         "v2",
         "v3_layout",
         "v3_empty",
@@ -130,6 +132,51 @@ _V1_ANNOUNCEMENTS: tuple[FixtureAnnouncement, ...] = (
     ),
 )
 
+_V1B_ANNOUNCEMENTS: tuple[FixtureAnnouncement, ...] = (
+    FixtureAnnouncement(
+        id="SCH-2026-11",
+        title="Oceanographic Telemetry Fellowship",
+        deadline="2026-12-20",
+        stipend=1900,
+        views_text="76 views",
+    ),
+    FixtureAnnouncement(
+        id="SCH-2026-12",
+        title="Precision Agriculture Research Grant",
+        deadline="2026-12-28",
+        stipend=2100,
+        views_text="104 views",
+    ),
+    FixtureAnnouncement(
+        id="SCH-2026-13",
+        title="Photonic Computing Scholarship",
+        deadline="2027-01-05",
+        stipend=2300,
+        views_text="58 views",
+    ),
+    FixtureAnnouncement(
+        id="SCH-2026-14",
+        title="Geothermal Systems Doctoral Award",
+        deadline="2027-01-15",
+        stipend=2550,
+        views_text="89 views",
+    ),
+    FixtureAnnouncement(
+        id="SCH-2026-15",
+        title="Statistical Genomics Stipend",
+        deadline="2027-01-25",
+        stipend=1700,
+        views_text="47 views",
+    ),
+    FixtureAnnouncement(
+        id="SCH-2026-16",
+        title="Coastal Resilience Bursary",
+        deadline="2027-02-05",
+        stipend=1450,
+        views_text="63 views",
+    ),
+)
+
 _V2_ANNOUNCEMENTS: tuple[FixtureAnnouncement, ...] = (
     replace(_V1_ANNOUNCEMENTS[0], views_text="209 views"),
     replace(_V1_ANNOUNCEMENTS[1], stipend=1850),
@@ -196,6 +243,7 @@ _BULK_ROTATION_ANNOUNCEMENTS: tuple[FixtureAnnouncement, ...] = (
 
 _ANNOUNCEMENTS_BY_MODE: dict[str, tuple[FixtureAnnouncement, ...]] = {
     "v1": _V1_ANNOUNCEMENTS,
+    "v1b": _V1B_ANNOUNCEMENTS,
     "v2": _V2_ANNOUNCEMENTS,
     "v3_empty": (),
     "v3_keydrift": _V3_KEYDRIFT_ANNOUNCEMENTS,

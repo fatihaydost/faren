@@ -132,12 +132,15 @@ async def seed_demo_source(db: Database, *, fixture_base_url: str) -> str:
                 active_spec.fetch_plan.seed_urls[0] if active_spec is not None else None
             )
             if active_spec is not None and existing_seed_url == seed_url:
-                return "unchanged", existing_seed_url, existing.active_spec_version
+                return "unchanged", existing_seed_url, active_spec.version
 
             now = datetime.now(UTC)
             existing_specs = SourceSpecRepository.list_for_source(conn, DEMO_SOURCE_ID)
             next_version = (
-                max((row.version for row in existing_specs), default=existing.active_spec_version)
+                max(
+                    (row.version for row in existing_specs),
+                    default=existing.active_spec_version or 0,
+                )
                 + 1
             )
             base_spec = active_spec if active_spec is not None else spec
@@ -157,6 +160,7 @@ async def seed_demo_source(db: Database, *, fixture_base_url: str) -> str:
             SourceSpecRepository.insert(conn, DEMO_SOURCE_ID, next_spec, created_at=now)
             updated_source = existing.model_copy(
                 update={
+                    "seed_url": seed_url,
                     "active_spec_version": next_version,
                     "updated_at": max(now, existing.created_at, existing.updated_at),
                 }
@@ -168,11 +172,13 @@ async def seed_demo_source(db: Database, *, fixture_base_url: str) -> str:
         source = SourceRow(
             source_id=DEMO_SOURCE_ID,
             name=DEMO_SOURCE_NAME,
+            seed_url=seed_url,
             active_spec_version=1,
             graduation_state="scripted",
             health_state="healthy",
             baseline_established=False,
             consecutive_suspect_runs=0,
+            schema_locked=True,
             created_at=now,
             updated_at=now,
         )

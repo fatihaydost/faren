@@ -42,18 +42,25 @@ function makeSourceDetail(
     name: "Burs duyuruları",
     seed_url: "http://127.0.0.1:8765/announcements",
     active_spec_version: 1,
+    extractor_kind: "builtin",
     graduation_state: "scripted",
     health_state: "healthy",
     is_stale: false,
     baseline_established: true,
     consecutive_suspect_runs: 0,
     active_record_count: 6,
+    probation_verified_runs: 0,
+    probation_required_runs: 2,
+    latest_explore_state: null,
     last_run_at: V2_TS,
     last_healthy_at: V2_TS,
     last_run_status: "ok",
     last_error_message: null,
     record_key: ["id"],
     record_schema: FIXTURE_SCHEMA,
+    schema_locked: true,
+    latest_run_summary: null,
+    latest_probation_failure: null,
     ...overrides,
   };
 }
@@ -1145,5 +1152,39 @@ describe("RecordsToolbar", () => {
     expect(screen.queryByRole("table")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Filtreyi temizle" }));
     expect(getRowKeys()).toHaveLength(5);
+  });
+
+  it("hides Şimdi kontrol et in pre-first-run empty state when graduation_state === 'exploring' (C5)", () => {
+    const detail = makeSourceDetail({
+      graduation_state: "exploring",
+      active_spec_version: null,
+      extractor_kind: null,
+      latest_explore_state: "running",
+      baseline_established: false,
+      active_record_count: 0,
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+    });
+    const diffs = deriveLatestRunDiffs([], detail.last_run_at, null);
+    const opState = deriveSourceOperationalState(detail, [], "connected");
+
+    render(
+      <RecordsTable
+        detail={detail}
+        records={[]}
+        latestRunDiffs={diffs}
+        operationalState={opState}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(
+      screen.getByText(/Bu kaynakta henüz kayıt yok\./),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Şimdi kontrol et|Kontrol ediliyor/ }),
+    ).toBeNull();
   });
 });

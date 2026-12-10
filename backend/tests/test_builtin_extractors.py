@@ -187,12 +187,12 @@ def test_schema_spec_and_package_exports() -> None:
 
 
 def test_extract_fixture_html_via_snapshot_reader_for_all_modes(tmp_path: Path) -> None:
-    """Extract all 6 fixture HTML modes via real SnapshotStore + SnapshotReader (no sockets)."""
+    """Extract all 7 fixture HTML modes via real SnapshotStore + SnapshotReader (no sockets)."""
     store = SnapshotStore(tmp_path / "snapshots")
     spec = build_fixture_announcements_spec(_SEED_URL)
 
     bundles: dict[FixtureMode, SnapshotBundle] = {}
-    for mode in ("v1", "v2", "v3_empty", "v3_layout", "v3_keydrift", "bulk_rotation"):
+    for mode in ("v1", "v1b", "v2", "v3_empty", "v3_layout", "v3_keydrift", "bulk_rotation"):
         bundles[mode] = _save_html_bundle(
             store,
             html_text=render_fixture_html(mode),
@@ -215,6 +215,21 @@ def test_extract_fixture_html_via_snapshot_reader_for_all_modes(tmp_path: Path) 
     assert v1_logs
 
     v1_by_id = {rec["id"]: rec for rec in v1_records}
+
+    # v1b: 6 distinct valid records SCH-2026-11..16 with zero key/title overlap vs v1
+    _, v1b_log_cb = _make_log_collector()
+    v1b_records = extract_fixture_announcements(store.open_reader(bundles["v1b"]), v1b_log_cb)
+    v1b_validated, v1b_fill_rate, v1b_errors = validate_record_batch(
+        v1b_records, spec.record_schema, spec.record_key
+    )
+    assert v1b_errors == []
+    assert len(v1b_validated) == 6
+    assert v1b_fill_rate == pytest.approx(1.0)
+    assert [key for key, _ in v1b_validated] == [f"SCH-2026-{i}" for i in range(11, 17)]
+    assert {rec["title"] for rec in v1b_records}.isdisjoint({rec["title"] for rec in v1_records})
+    for record in v1b_records:
+        assert isinstance(record["stipend"], int) and not isinstance(record["stipend"], bool)
+        assert record["url"] == f"http://127.0.0.1:8765/announcements/{record['id']}"
 
     # v2: 6 valid records with SCH-2026-07 added, SCH-2026-06 absent, updated fields
     _, v2_log_cb = _make_log_collector()

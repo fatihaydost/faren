@@ -1,0 +1,1425 @@
+{
+  "started_utc": "2026-12-10T20:29:47.267888+00:00",
+  "environment": {
+    "faren_version": "0.1.0",
+    "db_journal_mode": "wal",
+    "schema_version": "0004_graduation_explorer.sql",
+    "llm_configured": true,
+    "sandbox_image_ref": "faren-sandbox:latest",
+    "sandbox_image_id": "sha256:570a011a43a146d712015d746d3f04455dc24a01feb76229af3ab3eb88e22a73",
+    "sandbox_image_pin_source": "file",
+    "sandbox_network_disabled": true,
+    "sandbox_memory_limit": "512m",
+    "sandbox_cpus_limit": "1",
+    "sandbox_pids_limit": 64,
+    "paid_models_guard_active": true,
+    "global_daily_token_budget": 1000000,
+    "chains": {
+      "explorer": [
+        {
+          "name": "openrouter-muse-ember-free",
+          "provider": "openrouter",
+          "model": "meta/muse-ember-1.1:free",
+          "extra_body": {
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        },
+        {
+          "name": "openrouter-nemotron-super-vl-free",
+          "provider": "openrouter",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "extra_body": {
+            "reasoning": {
+              "enabled": false
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        }
+      ],
+      "repairer": [
+        {
+          "name": "openrouter-muse-ember-free",
+          "provider": "openrouter",
+          "model": "meta/muse-ember-1.1:free",
+          "extra_body": {
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        },
+        {
+          "name": "openrouter-nemotron-super-vl-free",
+          "provider": "openrouter",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "extra_body": {
+            "reasoning": {
+              "enabled": false
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        }
+      ],
+      "analyst": [
+        {
+          "name": "openrouter-muse-ember-free",
+          "provider": "openrouter",
+          "model": "meta/muse-ember-1.1:free",
+          "extra_body": {
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        },
+        {
+          "name": "openrouter-nemotron-super-vl-free",
+          "provider": "openrouter",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "extra_body": {
+            "reasoning": {
+              "enabled": false
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        }
+      ],
+      "canary": [
+        {
+          "name": "openrouter-nemotron-super-vl-free",
+          "provider": "openrouter",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "extra_body": {
+            "reasoning": {
+              "enabled": false
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        },
+        {
+          "name": "openrouter-muse-ember-free",
+          "provider": "openrouter",
+          "model": "meta/muse-ember-1.1:free",
+          "extra_body": {
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        }
+      ]
+    }
+  },
+  "phases": {
+    "phase1_explore_v1": {
+      "fixture_mode": "v1",
+      "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+      "session_id": "exp_01M9GTBN1ZB550F4GASEDH3Q7K",
+      "state": "awaiting_approval",
+      "turns_used": 2,
+      "total_tokens": 4939,
+      "wall_latency_ms": 6090.61,
+      "explorer_model": "meta/muse-ember-1.1:free",
+      "preview_record_count": 6,
+      "preview_records": [
+        {
+          "deadline": "2026-10-15",
+          "id": "SCH-2026-01",
+          "stipend": 2200,
+          "title": "Graduate Robotics Fellowship",
+          "url": "http://127.0.0.1:33551/announcements/SCH-2026-01"
+        },
+        {
+          "deadline": "2026-10-30",
+          "id": "SCH-2026-02",
+          "stipend": 1500,
+          "title": "Clean Energy Research Grant",
+          "url": "http://127.0.0.1:33551/announcements/SCH-2026-02"
+        },
+        {
+          "deadline": "2026-11-05",
+          "id": "SCH-2026-03",
+          "stipend": 1750,
+          "title": "Computational Biology Scholarship",
+          "url": "http://127.0.0.1:33551/announcements/SCH-2026-03"
+        },
+        {
+          "deadline": "2026-11-15",
+          "id": "SCH-2026-04",
+          "stipend": 2400,
+          "title": "Distributed Systems Doctoral Award",
+          "url": "http://127.0.0.1:33551/announcements/SCH-2026-04"
+        },
+        {
+          "deadline": "2026-11-20",
+          "id": "SCH-2026-05",
+          "stipend": 1600,
+          "title": "Applied Mathematics Stipend",
+          "url": "http://127.0.0.1:33551/announcements/SCH-2026-05"
+        },
+        {
+          "deadline": "2026-11-25",
+          "id": "SCH-2026-06",
+          "stipend": 1400,
+          "title": "Urban Sustainability Bursary",
+          "url": "http://127.0.0.1:33551/announcements/SCH-2026-06"
+        }
+      ],
+      "candidate_spec": {
+        "version": 1,
+        "record_schema": {
+          "fields": [
+            {
+              "name": "id",
+              "type": "str",
+              "required": true,
+              "track_changes": true,
+              "label": null
+            },
+            {
+              "name": "title",
+              "type": "str",
+              "required": true,
+              "track_changes": true,
+              "label": null
+            },
+            {
+              "name": "deadline",
+              "type": "date",
+              "required": true,
+              "track_changes": true,
+              "label": null
+            },
+            {
+              "name": "stipend",
+              "type": "int",
+              "required": true,
+              "track_changes": true,
+              "label": null
+            },
+            {
+              "name": "url",
+              "type": "url",
+              "required": true,
+              "track_changes": true,
+              "label": null
+            }
+          ]
+        },
+        "record_key": [
+          "id"
+        ],
+        "expectations": {
+          "min_records": 1,
+          "can_be_empty": false,
+          "max_drop_ratio": 0.7,
+          "max_churn_ratio": 0.7,
+          "min_key_overlap": 0.6,
+          "min_fill_rate": 0.8,
+          "sample_records": [
+            {
+              "id": "SCH-2026-01",
+              "title": "Graduate Robotics Fellowship",
+              "deadline": "2026-10-15",
+              "stipend": 2200,
+              "url": "http://127.0.0.1:33551/announcements/SCH-2026-01"
+            },
+            {
+              "id": "SCH-2026-02",
+              "title": "Clean Energy Research Grant",
+              "deadline": "2026-10-30",
+              "stipend": 1500,
+              "url": "http://127.0.0.1:33551/announcements/SCH-2026-02"
+            },
+            {
+              "id": "SCH-2026-03",
+              "title": "Computational Biology Scholarship",
+              "deadline": "2026-11-05",
+              "stipend": 1750,
+              "url": "http://127.0.0.1:33551/announcements/SCH-2026-03"
+            },
+            {
+              "id": "SCH-2026-04",
+              "title": "Distributed Systems Doctoral Award",
+              "deadline": "2026-11-15",
+              "stipend": 2400,
+              "url": "http://127.0.0.1:33551/announcements/SCH-2026-04"
+            },
+            {
+              "id": "SCH-2026-05",
+              "title": "Applied Mathematics Stipend",
+              "deadline": "2026-11-20",
+              "stipend": 1600,
+              "url": "http://127.0.0.1:33551/announcements/SCH-2026-05"
+            }
+          ]
+        },
+        "extractor_kind": "code",
+        "summary": "Extract scholarship announcements from article.announcement-card elements: id from data-id, title/url from announcement-link (urljoin with doc URL), deadline from announcement-deadline, stipend as int from announcement-stipend; ignore views."
+      },
+      "failure_reason": null,
+      "code_leaked_in_api": false,
+      "telemetry": {
+        "attempt_count": 2,
+        "prompt_tokens": 4042,
+        "completion_tokens": 782,
+        "reasoning_tokens": 115,
+        "total_tokens": 4939,
+        "sum_reported_total_tokens": 4824,
+        "sum_attempt_latency_ms": 5336.0,
+        "models_tried": [
+          "meta/muse-ember-1.1:free"
+        ],
+        "models_succeeded": [
+          "meta/muse-ember-1.1:free"
+        ],
+        "statuses": [
+          "ok",
+          "ok"
+        ],
+        "attempts": [
+          {
+            "role": "explorer",
+            "target_name": "openrouter-muse-ember-free",
+            "provider": "openrouter",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "ok",
+            "latency_ms": 2817.89,
+            "prompt_tokens": 1528,
+            "completion_tokens": 730,
+            "reasoning_tokens": 106,
+            "total_tokens": 2258,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "used_fenced_fallback": false,
+            "error_type": null,
+            "error_message": null
+          },
+          {
+            "role": "explorer",
+            "target_name": "openrouter-muse-ember-free",
+            "provider": "openrouter",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "ok",
+            "latency_ms": 2518.12,
+            "prompt_tokens": 2514,
+            "completion_tokens": 52,
+            "reasoning_tokens": 9,
+            "total_tokens": 2566,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "used_fenced_fallback": false,
+            "error_type": null,
+            "error_message": null
+          }
+        ]
+      }
+    },
+    "phase2_approve": {
+      "wall_latency_ms": 43.56,
+      "session_state": "approved",
+      "graduation_state": "probation",
+      "probation_verified_runs": 0,
+      "probation_required_runs": 2,
+      "schema_locked": true,
+      "extractor_kind": "code",
+      "active_spec_version": 1,
+      "fetch_plan": {
+        "seed_urls": [
+          "http://127.0.0.1:33551/announcements"
+        ],
+        "tier": "static_http",
+        "pagination": null,
+        "max_pages": 1,
+        "detail_link_selector": null,
+        "actions": [],
+        "secret_header_refs": {}
+      },
+      "expectations": {
+        "min_records": 1,
+        "can_be_empty": false,
+        "max_drop_ratio": 0.7,
+        "max_churn_ratio": 0.7,
+        "min_key_overlap": 0.6,
+        "min_fill_rate": 0.8,
+        "sample_records": [
+          {
+            "id": "SCH-2026-01",
+            "title": "Graduate Robotics Fellowship",
+            "deadline": "2026-10-15",
+            "stipend": 2200,
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-01"
+          },
+          {
+            "id": "SCH-2026-02",
+            "title": "Clean Energy Research Grant",
+            "deadline": "2026-10-30",
+            "stipend": 1500,
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-02"
+          },
+          {
+            "id": "SCH-2026-03",
+            "title": "Computational Biology Scholarship",
+            "deadline": "2026-11-05",
+            "stipend": 1750,
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-03"
+          },
+          {
+            "id": "SCH-2026-04",
+            "title": "Distributed Systems Doctoral Award",
+            "deadline": "2026-11-15",
+            "stipend": 2400,
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-04"
+          },
+          {
+            "id": "SCH-2026-05",
+            "title": "Applied Mathematics Stipend",
+            "deadline": "2026-11-20",
+            "stipend": 1600,
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-05"
+          }
+        ]
+      },
+      "record_schema": {
+        "fields": [
+          {
+            "name": "id",
+            "type": "str",
+            "required": true,
+            "track_changes": true,
+            "label": null
+          },
+          {
+            "name": "title",
+            "type": "str",
+            "required": true,
+            "track_changes": true,
+            "label": null
+          },
+          {
+            "name": "deadline",
+            "type": "date",
+            "required": true,
+            "track_changes": true,
+            "label": null
+          },
+          {
+            "name": "stipend",
+            "type": "int",
+            "required": true,
+            "track_changes": true,
+            "label": null
+          },
+          {
+            "name": "url",
+            "type": "url",
+            "required": true,
+            "track_changes": true,
+            "label": null
+          }
+        ]
+      },
+      "record_key": [
+        "id"
+      ],
+      "summary": "Extract scholarship announcements from article.announcement-card elements: id from data-id, title/url from announcement-link (urljoin with doc URL), deadline from announcement-deadline, stipend as int from announcement-stipend; ignore views.",
+      "extractor_code_lines": 37,
+      "extractor_code_chars": 1553,
+      "extractor_code": "from bs4 import BeautifulSoup\nfrom urllib.parse import urljoin\nimport re\n\ndef extract(reader, log):\n    records = []\n    for doc in reader.bundle.documents:\n        try:\n            html = reader.read_text(doc)\n        except Exception as e:\n            log('warn', f'failed to read doc: {e}')\n            continue\n        soup = BeautifulSoup(html, 'html.parser')\n        base = doc.url or ''\n        cards = soup.select('article.announcement-card')\n        for card in cards:\n            rec_id = (card.get('data-id') or '').strip()\n            link = card.select_one('a.announcement-link')\n            if not rec_id or link is None:\n                continue\n            title = link.get_text(strip=True)\n            href = link.get('href') or ''\n            url = urljoin(base, href) if href else ''\n            deadline_el = card.select_one('.announcement-deadline')\n            deadline = deadline_el.get_text(strip=True) if deadline_el else ''\n            stipend_el = card.select_one('.announcement-stipend')\n            stipend_text = stipend_el.get_text(strip=True) if stipend_el else ''\n            m = re.search(r'-?\\d+', stipend_text.replace(',', ''))\n            if not title or not deadline or not m or not url:\n                continue\n            try:\n                stipend = int(m.group(0))\n            except Exception:\n                continue\n            records.append({'id': rec_id, 'title': title, 'deadline': deadline, 'stipend': stipend, 'url': url})\n    log('info', f'parsed {len(records)} announcements')\n    return records\n",
+      "memorization_check": {
+        "distinct_non_trivial_values": 24,
+        "memorized_count": 0,
+        "memorized_ratio": 0.0,
+        "rejected": false,
+        "memorized_values": []
+      }
+    },
+    "phase3_probation_run1_v1": {
+      "fixture_mode": "v1",
+      "wall_latency_ms": 3980.63,
+      "run_response": {
+        "run_id": "01M9GTBV1Q7QRBFG18EMWRB4BV",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 3933.31
+      },
+      "run_db_row": {
+        "run_id": "01M9GTBV1Q7QRBFG18EMWRB4BV",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "spec_version": 1,
+        "status": "ok",
+        "started_at": "2026-12-10T20:29:53.591419Z",
+        "finished_at": "2026-12-10T20:29:57.524729Z",
+        "duration_ms": 3933.31,
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "llm_calls": 1,
+        "total_tokens": 1494,
+        "health_metrics": {
+          "record_count": 6,
+          "rolling_median": null,
+          "key_overlap": null,
+          "required_fill_rate": 1.0,
+          "dom_fingerprint": null,
+          "health_state": "healthy",
+          "graduation_state": "probation"
+        },
+        "error_message": null
+      },
+      "graduation_state": "probation",
+      "probation_verified_runs": 1,
+      "probation_required_runs": 2,
+      "baseline_established": true,
+      "active_record_count": 6,
+      "active_record_keys": [
+        "SCH-2026-01",
+        "SCH-2026-02",
+        "SCH-2026-03",
+        "SCH-2026-04",
+        "SCH-2026-05",
+        "SCH-2026-06"
+      ],
+      "sample_records": [
+        {
+          "record_key": "SCH-2026-01",
+          "data": {
+            "deadline": "2026-10-15",
+            "id": "SCH-2026-01",
+            "stipend": 2200,
+            "title": "Graduate Robotics Fellowship",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-01"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:29:57.524729Z",
+          "last_seen": "2026-12-10T20:29:57.524729Z"
+        },
+        {
+          "record_key": "SCH-2026-02",
+          "data": {
+            "deadline": "2026-10-30",
+            "id": "SCH-2026-02",
+            "stipend": 1500,
+            "title": "Clean Energy Research Grant",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-02"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:29:57.524729Z",
+          "last_seen": "2026-12-10T20:29:57.524729Z"
+        },
+        {
+          "record_key": "SCH-2026-03",
+          "data": {
+            "deadline": "2026-11-05",
+            "id": "SCH-2026-03",
+            "stipend": 1750,
+            "title": "Computational Biology Scholarship",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-03"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:29:57.524729Z",
+          "last_seen": "2026-12-10T20:29:57.524729Z"
+        }
+      ],
+      "verification": {
+        "verification_id": "01M9GTBYWN2YQSDZG807HWRS9X",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "spec_version": 1,
+        "run_id": "01M9GTBV1Q7QRBFG18EMWRB4BV",
+        "bundle_id": "01M9GTBV1X2W2KKC0SDB0KTWS2",
+        "record_set_fingerprint": "d022aeac728417752136a78c11312480503833f5daf4724a626d2650715130e3",
+        "outcome": "verified",
+        "overlap_score": 1.0,
+        "grounded_canary_count": 5,
+        "canary_model": "nvidia/nemotron-3.5-super-vl:free",
+        "used_distinct_model": true,
+        "llm_calls": 1,
+        "total_tokens": 1494,
+        "diff_table": [
+          {
+            "key": "SCH-2026-01",
+            "field": "id",
+            "canary_value": "SCH-2026-01",
+            "extractor_value": "SCH-2026-01",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-01",
+            "field": "title",
+            "canary_value": "Graduate Robotics Fellowship",
+            "extractor_value": "Graduate Robotics Fellowship",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-01",
+            "field": "deadline",
+            "canary_value": "2026-10-15",
+            "extractor_value": "2026-10-15",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-01",
+            "field": "stipend",
+            "canary_value": 2200,
+            "extractor_value": 2200,
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-01",
+            "field": "url",
+            "canary_value": "/announcements/SCH-2026-01",
+            "extractor_value": "http://127.0.0.1:33551/announcements/SCH-2026-01",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-02",
+            "field": "id",
+            "canary_value": "SCH-2026-02",
+            "extractor_value": "SCH-2026-02",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-02",
+            "field": "title",
+            "canary_value": "Clean Energy Research Grant",
+            "extractor_value": "Clean Energy Research Grant",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-02",
+            "field": "deadline",
+            "canary_value": "2026-10-30",
+            "extractor_value": "2026-10-30",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-02",
+            "field": "stipend",
+            "canary_value": 1500,
+            "extractor_value": 1500,
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-02",
+            "field": "url",
+            "canary_value": "/announcements/SCH-2026-02",
+            "extractor_value": "http://127.0.0.1:33551/announcements/SCH-2026-02",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-03",
+            "field": "id",
+            "canary_value": "SCH-2026-03",
+            "extractor_value": "SCH-2026-03",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-03",
+            "field": "title",
+            "canary_value": "Computational Biology Scholarship",
+            "extractor_value": "Computational Biology Scholarship",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-03",
+            "field": "deadline",
+            "canary_value": "2026-11-05",
+            "extractor_value": "2026-11-05",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-03",
+            "field": "stipend",
+            "canary_value": 1750,
+            "extractor_value": 1750,
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-03",
+            "field": "url",
+            "canary_value": "/announcements/SCH-2026-03",
+            "extractor_value": "http://127.0.0.1:33551/announcements/SCH-2026-03",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-04",
+            "field": "id",
+            "canary_value": "SCH-2026-04",
+            "extractor_value": "SCH-2026-04",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-04",
+            "field": "title",
+            "canary_value": "Distributed Systems Doctoral Award",
+            "extractor_value": "Distributed Systems Doctoral Award",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-04",
+            "field": "deadline",
+            "canary_value": "2026-11-15",
+            "extractor_value": "2026-11-15",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-04",
+            "field": "stipend",
+            "canary_value": 2400,
+            "extractor_value": 2400,
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-04",
+            "field": "url",
+            "canary_value": "/announcements/SCH-2026-04",
+            "extractor_value": "http://127.0.0.1:33551/announcements/SCH-2026-04",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-05",
+            "field": "id",
+            "canary_value": "SCH-2026-05",
+            "extractor_value": "SCH-2026-05",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-05",
+            "field": "title",
+            "canary_value": "Applied Mathematics Stipend",
+            "extractor_value": "Applied Mathematics Stipend",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-05",
+            "field": "deadline",
+            "canary_value": "2026-11-20",
+            "extractor_value": "2026-11-20",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-05",
+            "field": "stipend",
+            "canary_value": 1600,
+            "extractor_value": 1600,
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-05",
+            "field": "url",
+            "canary_value": "/announcements/SCH-2026-05",
+            "extractor_value": "http://127.0.0.1:33551/announcements/SCH-2026-05",
+            "status": "matched"
+          }
+        ],
+        "detail": "Verified 100% overlap across 5 grounded canary record(s)",
+        "created_at": "2026-12-10T20:29:57.524729Z"
+      },
+      "telemetry": {
+        "attempt_count": 1,
+        "prompt_tokens": 1137,
+        "completion_tokens": 357,
+        "reasoning_tokens": 0,
+        "total_tokens": 1494,
+        "sum_reported_total_tokens": 1494,
+        "sum_attempt_latency_ms": 3315.82,
+        "models_tried": [
+          "nvidia/nemotron-3.5-super-vl:free"
+        ],
+        "models_succeeded": [
+          "nvidia/nemotron-3.5-super-vl:free"
+        ],
+        "statuses": [
+          "ok"
+        ],
+        "attempts": [
+          {
+            "role": "canary",
+            "target_name": "openrouter-nemotron-super-vl-free",
+            "provider": "openrouter",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 1,
+            "status": "ok",
+            "latency_ms": 3315.82,
+            "prompt_tokens": 1137,
+            "completion_tokens": 357,
+            "reasoning_tokens": 0,
+            "total_tokens": 1494,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "used_fenced_fallback": false,
+            "error_type": null,
+            "error_message": null
+          }
+        ]
+      }
+    },
+    "phase4_unchanged_repeat_v1_forbidden_llm": {
+      "fixture_mode": "v1",
+      "forbidden_llm_active": true,
+      "wall_latency_ms": 687.36,
+      "run_response": {
+        "run_id": "01M9GTBZ22N86RQPSGDBFNER3K",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 640.9
+      },
+      "run_db_row": {
+        "run_id": "01M9GTBZ22N86RQPSGDBFNER3K",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "spec_version": 1,
+        "status": "ok",
+        "started_at": "2026-12-10T20:29:57.698054Z",
+        "finished_at": "2026-12-10T20:29:58.338954Z",
+        "duration_ms": 640.9,
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "llm_calls": 0,
+        "total_tokens": 0,
+        "health_metrics": {
+          "record_count": 6,
+          "rolling_median": 6.0,
+          "key_overlap": 1.0,
+          "required_fill_rate": 1.0,
+          "dom_fingerprint": null,
+          "health_state": "healthy",
+          "graduation_state": "probation"
+        },
+        "error_message": null
+      },
+      "graduation_state": "probation",
+      "probation_verified_runs": 1,
+      "probation_required_runs": 2,
+      "verification": {
+        "verification_id": "01M9GTBZP366EJ3KJBZ8ANAE3F",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "spec_version": 1,
+        "run_id": "01M9GTBZ22N86RQPSGDBFNER3K",
+        "bundle_id": "01M9GTBZ28PHMVBS22D5AA2F8P",
+        "record_set_fingerprint": "d022aeac728417752136a78c11312480503833f5daf4724a626d2650715130e3",
+        "outcome": "unchanged_skipped",
+        "overlap_score": null,
+        "grounded_canary_count": 0,
+        "canary_model": null,
+        "used_distinct_model": null,
+        "llm_calls": 0,
+        "total_tokens": 0,
+        "diff_table": [],
+        "detail": "Record set fingerprint already verified for this spec version",
+        "created_at": "2026-12-10T20:29:58.338954Z"
+      },
+      "router_attempts_added": 0
+    },
+    "phase5_probation_run2_v1b": {
+      "fixture_mode": "v1b",
+      "wall_latency_ms": 4518.0,
+      "run_response": {
+        "run_id": "01M9GTBZTKVV9VHPHA381C1DC1",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 1,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 4470.525000000001
+      },
+      "run_db_row": {
+        "run_id": "01M9GTBZTKVV9VHPHA381C1DC1",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "spec_version": 1,
+        "status": "ok",
+        "started_at": "2026-12-10T20:29:58.483243Z",
+        "finished_at": "2026-12-10T20:30:02.953768Z",
+        "duration_ms": 4470.525000000001,
+        "records_extracted": 6,
+        "changes_detected": 1,
+        "llm_calls": 1,
+        "total_tokens": 1498,
+        "health_metrics": {
+          "record_count": 6,
+          "rolling_median": 6.0,
+          "key_overlap": 0.0,
+          "required_fill_rate": 1.0,
+          "dom_fingerprint": null,
+          "health_state": "healthy",
+          "graduation_state": "scripted"
+        },
+        "error_message": null
+      },
+      "graduation_state": "scripted",
+      "probation_verified_runs": 2,
+      "probation_required_runs": 2,
+      "active_record_count": 6,
+      "active_record_keys": [
+        "SCH-2026-11",
+        "SCH-2026-12",
+        "SCH-2026-13",
+        "SCH-2026-14",
+        "SCH-2026-15",
+        "SCH-2026-16"
+      ],
+      "sample_records": [
+        {
+          "record_key": "SCH-2026-11",
+          "data": {
+            "deadline": "2026-12-20",
+            "id": "SCH-2026-11",
+            "stipend": 1900,
+            "title": "Oceanographic Telemetry Fellowship",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-11"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:30:02.953768Z",
+          "last_seen": "2026-12-10T20:30:02.953768Z"
+        },
+        {
+          "record_key": "SCH-2026-12",
+          "data": {
+            "deadline": "2026-12-28",
+            "id": "SCH-2026-12",
+            "stipend": 2100,
+            "title": "Precision Agriculture Research Grant",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-12"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:30:02.953768Z",
+          "last_seen": "2026-12-10T20:30:02.953768Z"
+        },
+        {
+          "record_key": "SCH-2026-13",
+          "data": {
+            "deadline": "2027-01-05",
+            "id": "SCH-2026-13",
+            "stipend": 2300,
+            "title": "Photonic Computing Scholarship",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-13"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:30:02.953768Z",
+          "last_seen": "2026-12-10T20:30:02.953768Z"
+        }
+      ],
+      "verification": {
+        "verification_id": "01M9GTC46AFYXCBHFX7ERQKFF8",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "spec_version": 1,
+        "run_id": "01M9GTBZTKVV9VHPHA381C1DC1",
+        "bundle_id": "01M9GTBZTX4QW1ES3C5EYS9ZFQ",
+        "record_set_fingerprint": "99bae8b92a11940b1be16a97974781ad99d9c37de5fde16dd393421fc6007d5a",
+        "outcome": "verified",
+        "overlap_score": 1.0,
+        "grounded_canary_count": 5,
+        "canary_model": "nvidia/nemotron-3.5-super-vl:free",
+        "used_distinct_model": true,
+        "llm_calls": 1,
+        "total_tokens": 1498,
+        "diff_table": [
+          {
+            "key": "SCH-2026-11",
+            "field": "id",
+            "canary_value": "SCH-2026-11",
+            "extractor_value": "SCH-2026-11",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-11",
+            "field": "title",
+            "canary_value": "Oceanographic Telemetry Fellowship",
+            "extractor_value": "Oceanographic Telemetry Fellowship",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-11",
+            "field": "deadline",
+            "canary_value": "2026-12-20",
+            "extractor_value": "2026-12-20",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-11",
+            "field": "stipend",
+            "canary_value": 1900,
+            "extractor_value": 1900,
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-11",
+            "field": "url",
+            "canary_value": "/announcements/SCH-2026-11",
+            "extractor_value": "http://127.0.0.1:33551/announcements/SCH-2026-11",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-12",
+            "field": "id",
+            "canary_value": "SCH-2026-12",
+            "extractor_value": "SCH-2026-12",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-12",
+            "field": "title",
+            "canary_value": "Precision Agriculture Research Grant",
+            "extractor_value": "Precision Agriculture Research Grant",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-12",
+            "field": "deadline",
+            "canary_value": "2026-12-28",
+            "extractor_value": "2026-12-28",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-12",
+            "field": "stipend",
+            "canary_value": 2100,
+            "extractor_value": 2100,
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-12",
+            "field": "url",
+            "canary_value": "/announcements/SCH-2026-12",
+            "extractor_value": "http://127.0.0.1:33551/announcements/SCH-2026-12",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-13",
+            "field": "id",
+            "canary_value": "SCH-2026-13",
+            "extractor_value": "SCH-2026-13",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-13",
+            "field": "title",
+            "canary_value": "Photonic Computing Scholarship",
+            "extractor_value": "Photonic Computing Scholarship",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-13",
+            "field": "deadline",
+            "canary_value": "2027-01-05",
+            "extractor_value": "2027-01-05",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-13",
+            "field": "stipend",
+            "canary_value": 2300,
+            "extractor_value": 2300,
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-13",
+            "field": "url",
+            "canary_value": "/announcements/SCH-2026-13",
+            "extractor_value": "http://127.0.0.1:33551/announcements/SCH-2026-13",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-14",
+            "field": "id",
+            "canary_value": "SCH-2026-14",
+            "extractor_value": "SCH-2026-14",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-14",
+            "field": "title",
+            "canary_value": "Geothermal Systems Doctoral Award",
+            "extractor_value": "Geothermal Systems Doctoral Award",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-14",
+            "field": "deadline",
+            "canary_value": "2027-01-15",
+            "extractor_value": "2027-01-15",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-14",
+            "field": "stipend",
+            "canary_value": 2550,
+            "extractor_value": 2550,
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-14",
+            "field": "url",
+            "canary_value": "/announcements/SCH-2026-14",
+            "extractor_value": "http://127.0.0.1:33551/announcements/SCH-2026-14",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-15",
+            "field": "id",
+            "canary_value": "SCH-2026-15",
+            "extractor_value": "SCH-2026-15",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-15",
+            "field": "title",
+            "canary_value": "Statistical Genomics Stipend",
+            "extractor_value": "Statistical Genomics Stipend",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-15",
+            "field": "deadline",
+            "canary_value": "2027-01-25",
+            "extractor_value": "2027-01-25",
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-15",
+            "field": "stipend",
+            "canary_value": 1700,
+            "extractor_value": 1700,
+            "status": "matched"
+          },
+          {
+            "key": "SCH-2026-15",
+            "field": "url",
+            "canary_value": "/announcements/SCH-2026-15",
+            "extractor_value": "http://127.0.0.1:33551/announcements/SCH-2026-15",
+            "status": "matched"
+          }
+        ],
+        "detail": "Verified 100% overlap across 5 grounded canary record(s)",
+        "created_at": "2026-12-10T20:30:02.953768Z"
+      },
+      "telemetry": {
+        "attempt_count": 1,
+        "prompt_tokens": 1139,
+        "completion_tokens": 359,
+        "reasoning_tokens": 0,
+        "total_tokens": 1498,
+        "sum_reported_total_tokens": 1498,
+        "sum_attempt_latency_ms": 3831.35,
+        "models_tried": [
+          "nvidia/nemotron-3.5-super-vl:free"
+        ],
+        "models_succeeded": [
+          "nvidia/nemotron-3.5-super-vl:free"
+        ],
+        "statuses": [
+          "ok"
+        ],
+        "attempts": [
+          {
+            "role": "canary",
+            "target_name": "openrouter-nemotron-super-vl-free",
+            "provider": "openrouter",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 1,
+            "status": "ok",
+            "latency_ms": 3831.35,
+            "prompt_tokens": 1139,
+            "completion_tokens": 359,
+            "reasoning_tokens": 0,
+            "total_tokens": 1498,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "used_fenced_fallback": false,
+            "error_type": null,
+            "error_message": null
+          }
+        ]
+      }
+    },
+    "phase6a_scripted_v1_restore_forbidden_llm": {
+      "fixture_mode": "v1",
+      "forbidden_llm_active": true,
+      "wall_latency_ms": 703.76,
+      "run_response": {
+        "run_id": "01M9GTC4C35V1V2K6NX8QQ95Q0",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 1,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 658.6959999999999
+      },
+      "run_db_row": {
+        "run_id": "01M9GTC4C35V1V2K6NX8QQ95Q0",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "spec_version": 1,
+        "status": "ok",
+        "started_at": "2026-12-10T20:30:03.139238Z",
+        "finished_at": "2026-12-10T20:30:03.797934Z",
+        "duration_ms": 658.6959999999999,
+        "records_extracted": 6,
+        "changes_detected": 1,
+        "llm_calls": 0,
+        "total_tokens": 0,
+        "health_metrics": {
+          "record_count": 6,
+          "rolling_median": 6.0,
+          "key_overlap": 0.0,
+          "required_fill_rate": 1.0,
+          "dom_fingerprint": null,
+          "health_state": "healthy",
+          "graduation_state": "scripted"
+        },
+        "error_message": null
+      },
+      "router_attempts_added": 0
+    },
+    "phase6b_scripted_v2_forbidden_llm": {
+      "fixture_mode": "v2",
+      "forbidden_llm_active": true,
+      "wall_latency_ms": 647.0,
+      "run_response": {
+        "run_id": "01M9GTC524RFKNQSJ3R9JJ5KY0",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 3,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 601.538
+      },
+      "run_db_row": {
+        "run_id": "01M9GTC524RFKNQSJ3R9JJ5KY0",
+        "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+        "spec_version": 1,
+        "status": "ok",
+        "started_at": "2026-12-10T20:30:03.844086Z",
+        "finished_at": "2026-12-10T20:30:04.445624Z",
+        "duration_ms": 601.538,
+        "records_extracted": 6,
+        "changes_detected": 3,
+        "llm_calls": 0,
+        "total_tokens": 0,
+        "health_metrics": {
+          "record_count": 6,
+          "rolling_median": 6.0,
+          "key_overlap": 0.8333333333333334,
+          "required_fill_rate": 1.0,
+          "dom_fingerprint": null,
+          "health_state": "healthy",
+          "graduation_state": "scripted"
+        },
+        "error_message": null
+      },
+      "graduation_state": "scripted",
+      "latest_run_summary": {
+        "new_count": 1,
+        "changed_count": 2,
+        "gone_count": 0,
+        "total_events": 3
+      },
+      "active_record_count": 6,
+      "active_record_keys": [
+        "SCH-2026-01",
+        "SCH-2026-02",
+        "SCH-2026-03",
+        "SCH-2026-04",
+        "SCH-2026-05",
+        "SCH-2026-07"
+      ],
+      "active_records": [
+        {
+          "record_key": "SCH-2026-01",
+          "data": {
+            "deadline": "2026-10-15",
+            "id": "SCH-2026-01",
+            "stipend": 2200,
+            "title": "Graduate Robotics Fellowship",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-01"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:29:57.524729Z",
+          "last_seen": "2026-12-10T20:30:04.445624Z"
+        },
+        {
+          "record_key": "SCH-2026-02",
+          "data": {
+            "deadline": "2026-10-30",
+            "id": "SCH-2026-02",
+            "stipend": 1850,
+            "title": "Clean Energy Research Grant",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-02"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:29:57.524729Z",
+          "last_seen": "2026-12-10T20:30:04.445624Z"
+        },
+        {
+          "record_key": "SCH-2026-03",
+          "data": {
+            "deadline": "2026-11-05",
+            "id": "SCH-2026-03",
+            "stipend": 1750,
+            "title": "Computational Biology Scholarship",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-03"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:29:57.524729Z",
+          "last_seen": "2026-12-10T20:30:04.445624Z"
+        },
+        {
+          "record_key": "SCH-2026-04",
+          "data": {
+            "deadline": "2026-12-01",
+            "id": "SCH-2026-04",
+            "stipend": 2400,
+            "title": "Distributed Systems Doctoral Award",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-04"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:29:57.524729Z",
+          "last_seen": "2026-12-10T20:30:04.445624Z"
+        },
+        {
+          "record_key": "SCH-2026-05",
+          "data": {
+            "deadline": "2026-11-20",
+            "id": "SCH-2026-05",
+            "stipend": 1600,
+            "title": "Applied Mathematics Stipend",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-05"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:29:57.524729Z",
+          "last_seen": "2026-12-10T20:30:04.445624Z"
+        },
+        {
+          "record_key": "SCH-2026-07",
+          "data": {
+            "deadline": "2026-12-15",
+            "id": "SCH-2026-07",
+            "stipend": 2600,
+            "title": "Quantum Networking Fellowship",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-07"
+          },
+          "status": "active",
+          "first_seen": "2026-12-10T20:30:04.445624Z",
+          "last_seen": "2026-12-10T20:30:04.445624Z"
+        }
+      ],
+      "gone_record_keys": [
+        "SCH-2026-06",
+        "SCH-2026-11",
+        "SCH-2026-12",
+        "SCH-2026-13",
+        "SCH-2026-14",
+        "SCH-2026-15",
+        "SCH-2026-16"
+      ],
+      "v2_change_events": [
+        {
+          "event_id": "01M9GTC5MX2PTNT0MDWQP75EJ5",
+          "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+          "run_id": "01M9GTC524RFKNQSJ3R9JJ5KY0",
+          "record_key": "SCH-2026-07",
+          "kind": "new",
+          "changed_fields": [],
+          "before": null,
+          "after": {
+            "deadline": "2026-12-15",
+            "id": "SCH-2026-07",
+            "stipend": 2600,
+            "title": "Quantum Networking Fellowship",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-07"
+          },
+          "quarantined": false,
+          "created_at": "2026-12-10T20:30:04.445624Z"
+        },
+        {
+          "event_id": "01M9GTC5MX2PTNT0MDWQP75EJ4",
+          "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+          "run_id": "01M9GTC524RFKNQSJ3R9JJ5KY0",
+          "record_key": "SCH-2026-04",
+          "kind": "changed",
+          "changed_fields": [
+            "deadline"
+          ],
+          "before": {
+            "deadline": "2026-11-15",
+            "id": "SCH-2026-04",
+            "stipend": 2400,
+            "title": "Distributed Systems Doctoral Award",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-04"
+          },
+          "after": {
+            "deadline": "2026-12-01",
+            "id": "SCH-2026-04",
+            "stipend": 2400,
+            "title": "Distributed Systems Doctoral Award",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-04"
+          },
+          "quarantined": false,
+          "created_at": "2026-12-10T20:30:04.445624Z"
+        },
+        {
+          "event_id": "01M9GTC5MX2PTNT0MDWQP75EJ3",
+          "source_id": "src_01M9GTBN1ZB550F4GASEDH3Q7J",
+          "run_id": "01M9GTC524RFKNQSJ3R9JJ5KY0",
+          "record_key": "SCH-2026-02",
+          "kind": "changed",
+          "changed_fields": [
+            "stipend"
+          ],
+          "before": {
+            "deadline": "2026-10-30",
+            "id": "SCH-2026-02",
+            "stipend": 1500,
+            "title": "Clean Energy Research Grant",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-02"
+          },
+          "after": {
+            "deadline": "2026-10-30",
+            "id": "SCH-2026-02",
+            "stipend": 1850,
+            "title": "Clean Energy Research Grant",
+            "url": "http://127.0.0.1:33551/announcements/SCH-2026-02"
+          },
+          "quarantined": false,
+          "created_at": "2026-12-10T20:30:04.445624Z"
+        }
+      ],
+      "router_attempts_added": 0
+    }
+  },
+  "cleanup": {
+    "leftover_sandbox_containers": [],
+    "leftover_sandbox_run_dirs": []
+  },
+  "overall_success": true,
+  "finished_utc": "2026-12-10T20:30:04.963594+00:00"
+}

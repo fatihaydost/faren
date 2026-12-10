@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import hashlib
 import time
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,13 @@ import httpx
 import pytest
 from bs4 import BeautifulSoup
 
+from faren.records.models import validate_record_batch
+from faren.sandbox.base import SnapshotReader
+from faren.sources.builtin_extractors import (
+    build_fixture_announcements_spec,
+    extract_fixture_announcements,
+)
+from faren.sources.models import SnapshotBundle, SnapshotDoc
 from faren.testing import (
     FIXTURE_LOOPBACK_HOSTS,
     SSRF_REDIRECT_TARGET,
@@ -55,6 +63,7 @@ from faren.testing.fixture_app import (
 
 HTML_MODES: tuple[FixtureMode, ...] = (
     "v1",
+    "v1b",
     "v2",
     "v3_empty",
     "v3_layout",
@@ -326,6 +335,95 @@ async def test_render_fixture_html_v3_empty_v3_layout_keydrift_and_bulk_rotation
             assert resp.text == render_fixture_html(mode)
 
 
+async def test_v1b_fixture_mode_distinct_records_endpoints_and_builtin_extraction() -> None:
+    """v1b provides 6 distinct SCH-2026-11..16 records, identical DOM, and clean builtin parse."""
+    v1_cards = _parse_announcement_cards(render_fixture_html("v1"))
+    v2_cards = _parse_announcement_cards(render_fixture_html("v2"))
+    v1b_html = render_fixture_html("v1b")
+    assert v1b_html == render_fixture_html("v1b")
+
+    v1b_cards = _parse_announcement_cards(v1b_html)
+    expected_ids = [f"SCH-2026-{idx}" for idx in range(11, 17)]
+    assert [card["id"] for card in v1b_cards] == expected_ids
+    assert len({card["title"] for card in v1b_cards}) == 6
+    assert len({card["deadline"] for card in v1b_cards}) == 6
+    assert len({card["stipend"] for card in v1b_cards}) == 6
+
+    prior_cards = [*v1_cards, *v2_cards]
+    prior_ids = {card["id"] for card in prior_cards}
+    prior_titles = {card["title"] for card in prior_cards}
+    prior_deadlines = {card["deadline"] for card in prior_cards}
+    prior_stipends = {card["stipend"] for card in prior_cards}
+
+    for card in v1b_cards:
+        assert card["id"] not in prior_ids
+        assert card["title"] not in prior_titles
+        assert card["deadline"] not in prior_deadlines
+        assert card["stipend"] not in prior_stipends
+        assert card["href"] == f"/announcements/{card['id']}"
+        assert card["views_text"]
+        assert card["stipend"] > 0
+
+    # Verify HTTP mode switch, /announcements, and /announcements/SCH-2026-11..16 detail routes.
+    app = create_fixture_app(initial_mode="v1")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://fixture.test",
+    ) as client:
+        switch_resp = await client.post("/_fixture/mode", json={"mode": "v1b"})
+        assert switch_resp.status_code == 200
+        assert switch_resp.json() == {"mode": "v1b"}
+        assert (await client.get("/_fixture/mode")).json() == {"mode": "v1b"}
+
+        list_resp = await client.get("/announcements")
+        assert list_resp.status_code == 200
+        assert "text/html" in list_resp.headers["content-type"]
+        assert list_resp.text == v1b_html
+
+        detail_11 = await client.get("/announcements/SCH-2026-11")
+        assert detail_11.status_code == 200
+        assert "text/html" in detail_11.headers["content-type"]
+        assert "SCH-2026-11" in detail_11.text
+        assert v1b_cards[0]["title"] in detail_11.text
+
+        for item_id in expected_ids:
+            assert (await client.get(f"/announcements/{item_id}")).status_code == 200
+        assert (await client.get("/announcements/SCH-2026-01")).status_code == 404
+        assert (await client.get("/announcements/SCH-2026-07")).status_code == 404
+
+    # Verify built-in fixture_announcements extractor parses and validates all 6 v1b records.
+    raw_bytes = v1b_html.encode("utf-8")
+    seed_url = "http://127.0.0.1:8765/announcements"
+    bundle = SnapshotBundle(
+        bundle_id="bnd_v1b_test",
+        source_id="src_v1b_test",
+        fetched_at=datetime(2026, 12, 10, 12, 0, tzinfo=UTC),
+        documents=[
+            SnapshotDoc(
+                url=seed_url,
+                content_type="text/html; charset=utf-8",
+                status_code=200,
+                sha256=hashlib.sha256(raw_bytes).hexdigest(),
+                raw_bytes_path="doc_v1b.html",
+            )
+        ],
+    )
+    reader = SnapshotReader.from_mapping(bundle, {"doc_v1b.html": raw_bytes})
+    logs: list[tuple[str, str]] = []
+    extracted = extract_fixture_announcements(reader, lambda level, msg: logs.append((level, msg)))
+    spec = build_fixture_announcements_spec(seed_url)
+    validated, fill_rate, errors = validate_record_batch(
+        extracted, spec.record_schema, spec.record_key
+    )
+    assert errors == []
+    assert len(validated) == 6
+    assert fill_rate == pytest.approx(1.0)
+    assert [key for key, _ in validated] == expected_ids
+    for record in extracted:
+        assert record["url"] == f"http://127.0.0.1:8765/announcements/{record['id']}"
+    assert logs
+
+
 async def test_announcement_detail_endpoint_and_error_modes() -> None:
     """Detail route serves deterministic item HTML for active mode, 404 when absent, or error."""
     app = create_fixture_app(initial_mode="v1")
@@ -534,6 +632,7 @@ def test_fixture_app_exports_and_import_isolation() -> None:
     assert VALID_FIXTURE_MODES == frozenset(
         {
             "v1",
+            "v1b",
             "v2",
             "v3_layout",
             "v3_empty",

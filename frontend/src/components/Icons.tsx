@@ -164,3 +164,30 @@ export function WifiOffIcon(props: IconProps) {
     </IconSvg>
   );
 }
+
+export function PlusIcon(props: IconProps) {
+  return (
+    <IconSvg {...props}>
+      <path d="M12 5v14" />
+      <path d="M5 12h14" />
+    </IconSvg>
+  );
+}
+
+export function CompassIcon(props: IconProps) {
+  return (
+    <IconSvg {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <polygon points="15.8 8.2 13.7 13.7 8.2 15.8 10.3 10.3 15.8 8.2" />
+    </IconSvg>
+  );
+}
+
+export function ShieldCheckIcon(props: IconProps) {
+  return (
+    <IconSvg {...props}>
+      <path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3z" />
+      <path d="M9 12.2l2 2 4-4.2" />
+    </IconSvg>
+  );
+}

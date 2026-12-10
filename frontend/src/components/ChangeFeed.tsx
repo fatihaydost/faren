@@ -245,7 +245,7 @@ function renderChangedFieldDiffs(
           required: false,
           track_changes: true,
         };
-        const label = getFieldLabel(fieldName);
+        const label = getFieldLabel(fieldDef);
         const isTabular =
           fieldDef.type === "int" ||
           fieldDef.type === "float" ||
@@ -612,7 +612,7 @@ export function ChangeFeed({
 
   const columns = deriveTableColumns(detail.record_schema, detail.record_key);
   const schemaFieldMap = new Map<string, FieldDef>();
-  for (const field of detail.record_schema.fields) {
+  for (const field of detail.record_schema?.fields ?? []) {
     schemaFieldMap.set(field.name, field);
   }
 

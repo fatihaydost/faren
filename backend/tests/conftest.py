@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from faren.sandbox.docker_config import FAREN_DOCKER_BIN_ENV
 
 _DISABLED_DOCKER_BIN: str = "/nonexistent/faren-docker-disabled-in-non-docker-tests"
+_DISABLED_SECRETS_ENV_PATH: Path = Path("/nonexistent/faren-secrets-disabled-in-non-live-tests.env")
 
 if TYPE_CHECKING:
     from _pytest.terminal import TerminalReporter
@@ -22,6 +24,20 @@ def _isolate_non_docker_tests_from_host_docker(
     """Disable real Docker CLI access in all tests not marked with ``@pytest.mark.docker``."""
     if request.node.get_closest_marker("docker") is None:
         monkeypatch.setenv(FAREN_DOCKER_BIN_ENV, _DISABLED_DOCKER_BIN)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_non_live_llm_tests_from_host_secrets(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Isolate non-``llm_live`` tests from host OPENROUTER_API_KEY and ~/.config/faren/.env."""
+    if request.node.get_closest_marker("llm_live") is None:
+        import faren.api.app as api_app_mod
+        from faren.llm.model_config import OPENROUTER_API_KEY_ENV
+
+        monkeypatch.delenv(OPENROUTER_API_KEY_ENV, raising=False)
+        monkeypatch.setattr(api_app_mod, "DEFAULT_SECRETS_ENV_PATH", _DISABLED_SECRETS_ENV_PATH)
 
 
 class _SkipTracker:

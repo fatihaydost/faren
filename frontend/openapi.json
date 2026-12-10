@@ -1,6 +1,42 @@
 {
   "components": {
     "schemas": {
+      "CanaryDiffRowDTO": {
+        "additionalProperties": false,
+        "description": "Single field-level comparison row emitted by the independent Canary verifier.",
+        "properties": {
+          "canary_value": {
+            "title": "Canary Value"
+          },
+          "extractor_value": {
+            "title": "Extractor Value"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "matched",
+              "mismatch",
+              "missing"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "field",
+          "status"
+        ],
+        "title": "CanaryDiffRowDTO",
+        "type": "object"
+      },
       "ChangeEventDTO": {
         "additionalProperties": false,
         "description": "Structured change event representation returned by ``GET /api/sources/{source_id}/change-events``.",
@@ -243,6 +279,519 @@
         "title": "DiffComputedPayload",
         "type": "object"
       },
+      "Expectations": {
+        "additionalProperties": false,
+        "description": "Health and quality expectations for a source's extracted record batches (spec §3.1).",
+        "properties": {
+          "can_be_empty": {
+            "default": false,
+            "title": "Can Be Empty",
+            "type": "boolean"
+          },
+          "max_churn_ratio": {
+            "default": 0.7,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Max Churn Ratio",
+            "type": "number"
+          },
+          "max_drop_ratio": {
+            "default": 0.7,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Max Drop Ratio",
+            "type": "number"
+          },
+          "min_fill_rate": {
+            "default": 0.8,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Min Fill Rate",
+            "type": "number"
+          },
+          "min_key_overlap": {
+            "default": 0.6,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Min Key Overlap",
+            "type": "number"
+          },
+          "min_records": {
+            "default": 1,
+            "minimum": 0.0,
+            "title": "Min Records",
+            "type": "integer"
+          },
+          "sample_records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Sample Records",
+            "type": "array"
+          }
+        },
+        "title": "Expectations",
+        "type": "object"
+      },
+      "ExploreApproveRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/explore-sessions/{session_id}/approve`` (accepts ``{}``).",
+        "properties": {},
+        "title": "ExploreApproveRequest",
+        "type": "object"
+      },
+      "ExploreApproveResponse": {
+        "additionalProperties": false,
+        "description": "Response payload returned by ``POST /api/explore-sessions/{session_id}/approve``.",
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/ExploreSessionDTO"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceDetailDTO"
+          }
+        },
+        "required": [
+          "source",
+          "session"
+        ],
+        "title": "ExploreApproveResponse",
+        "type": "object"
+      },
+      "ExploreCandidateSpecSummaryDTO": {
+        "additionalProperties": false,
+        "description": "Candidate SourceSpec summary shown during preview approval (omits raw extractor source).",
+        "properties": {
+          "expectations": {
+            "$ref": "#/components/schemas/Expectations"
+          },
+          "extractor_kind": {
+            "enum": [
+              "builtin",
+              "code"
+            ],
+            "title": "Extractor Kind",
+            "type": "string"
+          },
+          "record_key": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Record Key",
+            "type": "array"
+          },
+          "record_schema": {
+            "$ref": "#/components/schemas/RecordSchema"
+          },
+          "summary": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Summary",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "record_schema",
+          "record_key",
+          "expectations",
+          "extractor_kind"
+        ],
+        "title": "ExploreCandidateSpecSummaryDTO",
+        "type": "object"
+      },
+      "ExploreRejectRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/explore-sessions/{session_id}/reject``.",
+        "properties": {
+          "feedback_note": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feedback Note"
+          },
+          "retry": {
+            "default": false,
+            "title": "Retry",
+            "type": "boolean"
+          }
+        },
+        "title": "ExploreRejectRequest",
+        "type": "object"
+      },
+      "ExploreRejectResponse": {
+        "additionalProperties": false,
+        "description": "Response payload returned by ``POST /api/explore-sessions/{session_id}/reject``.",
+        "properties": {
+          "next_session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExploreSessionDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rejected_session": {
+            "$ref": "#/components/schemas/ExploreSessionDTO"
+          }
+        },
+        "required": [
+          "rejected_session"
+        ],
+        "title": "ExploreRejectResponse",
+        "type": "object"
+      },
+      "ExploreSessionDTO": {
+        "additionalProperties": false,
+        "description": "Public explore session representation returned by explore status and lifecycle routes.",
+        "properties": {
+          "candidate_spec": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExploreCandidateSpecSummaryDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "confirm_schema_reset": {
+            "default": false,
+            "title": "Confirm Schema Reset",
+            "type": "boolean"
+          },
+          "explorer_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Explorer Model"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "feedback_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feedback Note"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "preview_record_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Preview Record Count",
+            "type": "integer"
+          },
+          "preview_records": {
+            "default": [],
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Preview Records",
+            "type": "array"
+          },
+          "session_id": {
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "snapshot_bundle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Bundle Id"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "awaiting_approval",
+              "approved",
+              "rejected",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "total_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "turns_used": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Turns Used",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "source_id",
+          "state",
+          "started_at",
+          "updated_at"
+        ],
+        "title": "ExploreSessionDTO",
+        "type": "object"
+      },
+      "ExploreStartRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/sources/explore``.",
+        "properties": {
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "seed_url": {
+            "minLength": 1,
+            "title": "Seed Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "seed_url"
+        ],
+        "title": "ExploreStartRequest",
+        "type": "object"
+      },
+      "ExploreStartResponse": {
+        "additionalProperties": false,
+        "description": "Accepted response returned by ``POST /api/sources/explore``.",
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/ExploreSessionDTO"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceSummaryDTO"
+          }
+        },
+        "required": [
+          "source",
+          "session"
+        ],
+        "title": "ExploreStartResponse",
+        "type": "object"
+      },
+      "ExploreUpdatedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``explore.updated`` SSE event envelope.",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ExploreUpdatedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "explore.updated",
+            "default": "explore.updated",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "source_id",
+          "payload"
+        ],
+        "title": "ExploreUpdatedEvent",
+        "type": "object"
+      },
+      "ExploreUpdatedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``explore.updated`` SSE events (spec §3.9, M2c).",
+        "properties": {
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Failure Reason"
+          },
+          "preview_record_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Preview Record Count",
+            "type": "integer"
+          },
+          "session_id": {
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "awaiting_approval",
+              "approved",
+              "rejected",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "total_tokens": {
+            "minimum": 0,
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "turns_used": {
+            "minimum": 0,
+            "title": "Turns Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "state",
+          "turns_used",
+          "total_tokens"
+        ],
+        "title": "ExploreUpdatedPayload",
+        "type": "object"
+      },
       "ExtractCompletedEvent": {
         "additionalProperties": false,
         "description": "Typed ``extract.completed`` SSE event envelope.",
@@ -458,6 +1007,17 @@
         "additionalProperties": false,
         "description": "Schema definition for a single typed record field.",
         "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
           "name": {
             "minLength": 1,
             "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
@@ -492,6 +1052,124 @@
           "type"
         ],
         "title": "FieldDef",
+        "type": "object"
+      },
+      "GraduationChangedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``graduation.changed`` SSE event envelope.",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/GraduationChangedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "graduation.changed",
+            "default": "graduation.changed",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "source_id",
+          "payload"
+        ],
+        "title": "GraduationChangedEvent",
+        "type": "object"
+      },
+      "GraduationChangedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``graduation.changed`` SSE events (spec §3.9, M2c).",
+        "properties": {
+          "new_state": {
+            "enum": [
+              "exploring",
+              "probation",
+              "scripted"
+            ],
+            "title": "New State",
+            "type": "string"
+          },
+          "previous_state": {
+            "enum": [
+              "exploring",
+              "probation",
+              "scripted"
+            ],
+            "title": "Previous State",
+            "type": "string"
+          },
+          "probation_required_runs": {
+            "minimum": 1,
+            "title": "Probation Required Runs",
+            "type": "integer"
+          },
+          "probation_verified_runs": {
+            "minimum": 0,
+            "title": "Probation Verified Runs",
+            "type": "integer"
+          },
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "previous_state",
+          "new_state",
+          "probation_verified_runs",
+          "probation_required_runs",
+          "reason"
+        ],
+        "title": "GraduationChangedPayload",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -621,7 +1299,7 @@
       },
       "HealthResponse": {
         "additionalProperties": false,
-        "description": "Read-only health check payload reporting SQLite WAL mode, schema version, and loopback allowlist.",
+        "description": "Read-only health check payload reporting SQLite WAL mode, schema, sandbox pin, and LLM.",
         "properties": {
           "db_journal_mode": {
             "title": "Db Journal Mode",
@@ -634,6 +1312,21 @@
             },
             "title": "Dev Loopback Allow",
             "type": "array"
+          },
+          "llm_configured": {
+            "default": false,
+            "title": "Llm Configured",
+            "type": "boolean"
+          },
+          "sandbox_image_pin_source": {
+            "default": "none",
+            "enum": [
+              "env",
+              "file",
+              "none"
+            ],
+            "title": "Sandbox Image Pin Source",
+            "type": "string"
           },
           "schema_version": {
             "anyOf": [
@@ -685,6 +1378,272 @@
           "server_time"
         ],
         "title": "HeartbeatPayload",
+        "type": "object"
+      },
+      "LatestRunSummaryDTO": {
+        "additionalProperties": false,
+        "description": "Server-computed counts of non-quarantined changes from the latest run (m2 / C1).",
+        "properties": {
+          "changed_count": {
+            "minimum": 0.0,
+            "title": "Changed Count",
+            "type": "integer"
+          },
+          "gone_count": {
+            "minimum": 0.0,
+            "title": "Gone Count",
+            "type": "integer"
+          },
+          "new_count": {
+            "minimum": 0.0,
+            "title": "New Count",
+            "type": "integer"
+          },
+          "total_events": {
+            "minimum": 0.0,
+            "title": "Total Events",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "new_count",
+          "changed_count",
+          "gone_count",
+          "total_events"
+        ],
+        "title": "LatestRunSummaryDTO",
+        "type": "object"
+      },
+      "ProbationStatusResponse": {
+        "additionalProperties": false,
+        "description": "Probation verification state and audit history for ``GET /api/sources/{id}/probation``.",
+        "properties": {
+          "active_spec_version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Spec Version"
+          },
+          "graduation_state": {
+            "enum": [
+              "exploring",
+              "probation",
+              "scripted"
+            ],
+            "title": "Graduation State",
+            "type": "string"
+          },
+          "latest_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProbationVerificationDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "probation_required_runs": {
+            "minimum": 1.0,
+            "title": "Probation Required Runs",
+            "type": "integer"
+          },
+          "probation_verified_runs": {
+            "minimum": 0.0,
+            "title": "Probation Verified Runs",
+            "type": "integer"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "verifications": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ProbationVerificationDTO"
+            },
+            "title": "Verifications",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source_id",
+          "graduation_state",
+          "probation_verified_runs",
+          "probation_required_runs"
+        ],
+        "title": "ProbationStatusResponse",
+        "type": "object"
+      },
+      "ProbationVerificationDTO": {
+        "additionalProperties": false,
+        "description": "Persisted probation Canary verification record returned by probation & detail APIs.",
+        "properties": {
+          "bundle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bundle Id"
+          },
+          "canary_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canary Model"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "detail": {
+            "default": "",
+            "title": "Detail",
+            "type": "string"
+          },
+          "diff_table": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CanaryDiffRowDTO"
+            },
+            "title": "Diff Table",
+            "type": "array"
+          },
+          "grounded_canary_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Grounded Canary Count",
+            "type": "integer"
+          },
+          "llm_calls": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Llm Calls",
+            "type": "integer"
+          },
+          "outcome": {
+            "enum": [
+              "verified",
+              "unchanged_skipped",
+              "inconclusive",
+              "failed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "overlap_score": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap Score"
+          },
+          "record_set_fingerprint": {
+            "minLength": 1,
+            "title": "Record Set Fingerprint",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "spec_version": {
+            "minimum": 1.0,
+            "title": "Spec Version",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "used_distinct_model": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used Distinct Model"
+          },
+          "verification_id": {
+            "minLength": 1,
+            "title": "Verification Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verification_id",
+          "source_id",
+          "spec_version",
+          "record_set_fingerprint",
+          "outcome",
+          "created_at"
+        ],
+        "title": "ProbationVerificationDTO",
+        "type": "object"
+      },
+      "ReExploreRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/sources/{source_id}/re-explore``.",
+        "properties": {
+          "confirm_schema_reset": {
+            "default": false,
+            "title": "Confirm Schema Reset",
+            "type": "boolean"
+          },
+          "feedback_note": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feedback Note"
+          }
+        },
+        "title": "ReExploreRequest",
         "type": "object"
       },
       "RecordDTO": {
@@ -795,6 +1754,119 @@
         "title": "RecordsListResponse",
         "type": "object"
       },
+      "ReplayRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/sources/{source_id}/replay``.",
+        "properties": {
+          "bundle_id": {
+            "minLength": 1,
+            "title": "Bundle Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bundle_id"
+        ],
+        "title": "ReplayRequest",
+        "type": "object"
+      },
+      "ReplayVerificationResponse": {
+        "additionalProperties": false,
+        "description": "Verification-only deterministic replay outcome returned by ``POST /replay`` (C2).",
+        "properties": {
+          "bundle_id": {
+            "minLength": 1,
+            "title": "Bundle Id",
+            "type": "string"
+          },
+          "detail": {
+            "default": "",
+            "title": "Detail",
+            "type": "string"
+          },
+          "graduation_state": {
+            "enum": [
+              "exploring",
+              "probation",
+              "scripted"
+            ],
+            "title": "Graduation State",
+            "type": "string"
+          },
+          "grounded_canary_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Grounded Canary Count",
+            "type": "integer"
+          },
+          "llm_calls": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Llm Calls",
+            "type": "integer"
+          },
+          "outcome": {
+            "enum": [
+              "verified",
+              "unchanged_skipped",
+              "inconclusive",
+              "failed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "overlap_score": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap Score"
+          },
+          "probation_required_runs": {
+            "minimum": 1.0,
+            "title": "Probation Required Runs",
+            "type": "integer"
+          },
+          "probation_verified_runs": {
+            "minimum": 0.0,
+            "title": "Probation Verified Runs",
+            "type": "integer"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "spec_version": {
+            "minimum": 1.0,
+            "title": "Spec Version",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "bundle_id",
+          "spec_version",
+          "outcome",
+          "probation_verified_runs",
+          "probation_required_runs",
+          "graduation_state"
+        ],
+        "title": "ReplayVerificationResponse",
+        "type": "object"
+      },
       "RunFinishedEvent": {
         "additionalProperties": false,
         "description": "Typed ``run.finished`` SSE event envelope.",
@@ -901,7 +1973,8 @@
               "extract_error",
               "quarantined",
               "needs_attention",
-              "interrupted"
+              "interrupted",
+              "sandbox_unavailable"
             ],
             "title": "Status",
             "type": "string"
@@ -1063,7 +2136,8 @@
               "extract_error",
               "quarantined",
               "needs_attention",
-              "interrupted"
+              "interrupted",
+              "sandbox_unavailable"
             ],
             "title": "Status",
             "type": "string"
@@ -1086,8 +2160,10 @@
         "discriminator": {
           "mapping": {
             "diff.computed": "#/components/schemas/DiffComputedEvent",
+            "explore.updated": "#/components/schemas/ExploreUpdatedEvent",
             "extract.completed": "#/components/schemas/ExtractCompletedEvent",
             "fetch.completed": "#/components/schemas/FetchCompletedEvent",
+            "graduation.changed": "#/components/schemas/GraduationChangedEvent",
             "health.changed": "#/components/schemas/HealthChangedEvent",
             "run.finished": "#/components/schemas/RunFinishedEvent",
             "run.started": "#/components/schemas/RunStartedEvent",
@@ -1115,6 +2191,12 @@
             "$ref": "#/components/schemas/HealthChangedEvent"
           },
           {
+            "$ref": "#/components/schemas/ExploreUpdatedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/GraduationChangedEvent"
+          },
+          {
             "$ref": "#/components/schemas/RunFinishedEvent"
           }
         ],
@@ -1130,9 +2212,16 @@
             "type": "integer"
           },
           "active_spec_version": {
-            "minimum": 1.0,
-            "title": "Active Spec Version",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Spec Version"
           },
           "baseline_established": {
             "title": "Baseline Established",
@@ -1142,6 +2231,21 @@
             "minimum": 0.0,
             "title": "Consecutive Suspect Runs",
             "type": "integer"
+          },
+          "extractor_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "builtin",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extractor Kind"
           },
           "graduation_state": {
             "enum": [
@@ -1213,7 +2317,8 @@
                   "extract_error",
                   "quarantined",
                   "needs_attention",
-                  "interrupted"
+                  "interrupted",
+                  "sandbox_unavailable"
                 ],
                 "type": "string"
               },
@@ -1223,21 +2328,83 @@
             ],
             "title": "Last Run Status"
           },
+          "latest_explore_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "running",
+                  "awaiting_approval",
+                  "approved",
+                  "rejected",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Explore State"
+          },
+          "latest_probation_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProbationVerificationDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latest_run_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LatestRunSummaryDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "minLength": 1,
             "title": "Name",
             "type": "string"
           },
+          "probation_required_runs": {
+            "default": 2,
+            "minimum": 1.0,
+            "title": "Probation Required Runs",
+            "type": "integer"
+          },
+          "probation_verified_runs": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Probation Verified Runs",
+            "type": "integer"
+          },
           "record_key": {
+            "default": [],
             "items": {
               "type": "string"
             },
-            "minItems": 1,
             "title": "Record Key",
             "type": "array"
           },
           "record_schema": {
-            "$ref": "#/components/schemas/RecordSchema"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordSchema"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schema_locked": {
+            "default": false,
+            "title": "Schema Locked",
+            "type": "boolean"
           },
           "seed_url": {
             "minLength": 1,
@@ -1254,15 +2421,12 @@
           "source_id",
           "name",
           "seed_url",
-          "active_spec_version",
           "graduation_state",
           "health_state",
           "is_stale",
           "baseline_established",
           "consecutive_suspect_runs",
-          "active_record_count",
-          "record_schema",
-          "record_key"
+          "active_record_count"
         ],
         "title": "SourceDetailDTO",
         "type": "object"
@@ -1277,9 +2441,16 @@
             "type": "integer"
           },
           "active_spec_version": {
-            "minimum": 1.0,
-            "title": "Active Spec Version",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Spec Version"
           },
           "baseline_established": {
             "title": "Baseline Established",
@@ -1289,6 +2460,21 @@
             "minimum": 0.0,
             "title": "Consecutive Suspect Runs",
             "type": "integer"
+          },
+          "extractor_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "builtin",
+                  "code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extractor Kind"
           },
           "graduation_state": {
             "enum": [
@@ -1349,7 +2535,8 @@
                   "extract_error",
                   "quarantined",
                   "needs_attention",
-                  "interrupted"
+                  "interrupted",
+                  "sandbox_unavailable"
                 ],
                 "type": "string"
               },
@@ -1359,10 +2546,40 @@
             ],
             "title": "Last Run Status"
           },
+          "latest_explore_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "running",
+                  "awaiting_approval",
+                  "approved",
+                  "rejected",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Explore State"
+          },
           "name": {
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "probation_required_runs": {
+            "default": 2,
+            "minimum": 1.0,
+            "title": "Probation Required Runs",
+            "type": "integer"
+          },
+          "probation_verified_runs": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Probation Verified Runs",
+            "type": "integer"
           },
           "seed_url": {
             "minLength": 1,
@@ -1379,7 +2596,6 @@
           "source_id",
           "name",
           "seed_url",
-          "active_spec_version",
           "graduation_state",
           "health_state",
           "is_stale",
@@ -1563,6 +2779,163 @@
         ]
       }
     },
+    "/api/explore-sessions/{session_id}": {
+      "get": {
+        "operationId": "get_explore_session_api_explore_sessions__session_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExploreSessionDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Explore session not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Explore Session",
+        "tags": [
+          "explore"
+        ]
+      }
+    },
+    "/api/explore-sessions/{session_id}/approve": {
+      "post": {
+        "operationId": "approve_explore_session_api_explore_sessions__session_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExploreApproveRequest",
+                "default": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExploreApproveResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Explore session or source not found."
+          },
+          "409": {
+            "description": "Session cannot be approved or source is busy."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve Explore Session",
+        "tags": [
+          "explore"
+        ]
+      }
+    },
+    "/api/explore-sessions/{session_id}/reject": {
+      "post": {
+        "operationId": "reject_explore_session_api_explore_sessions__session_id__reject_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExploreRejectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExploreRejectResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Explore session or source not found."
+          },
+          "409": {
+            "description": "Session cannot be rejected or another explore is running."
+          },
+          "422": {
+            "description": "Invalid feedback note."
+          },
+          "503": {
+            "description": "No LLM provider is configured for retry."
+          }
+        },
+        "summary": "Reject Explore Session",
+        "tags": [
+          "explore"
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "operationId": "health_api_health_get",
@@ -1609,7 +2982,86 @@
         ]
       }
     },
+    "/api/sources/explore": {
+      "post": {
+        "operationId": "start_source_explore_api_sources_explore_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExploreStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExploreStartResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Another exploration session is already running."
+          },
+          "422": {
+            "description": "Invalid source name, URL, goal, or literal-IP SSRF rejection."
+          },
+          "503": {
+            "description": "No LLM provider is configured."
+          }
+        },
+        "summary": "Start Source Explore",
+        "tags": [
+          "explore"
+        ]
+      }
+    },
     "/api/sources/{source_id}": {
+      "delete": {
+        "operationId": "delete_unapproved_source_api_sources__source_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source not found."
+          },
+          "409": {
+            "description": "Source is already approved, not exploring, or currently busy."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Unapproved Source",
+        "tags": [
+          "explore"
+        ]
+      },
       "get": {
         "operationId": "get_source_api_sources__source_id__get",
         "parameters": [
@@ -1727,6 +3179,150 @@
         ]
       }
     },
+    "/api/sources/{source_id}/explore-session": {
+      "get": {
+        "operationId": "get_source_explore_session_api_sources__source_id__explore_session_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExploreSessionDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source or latest explore session not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Source Explore Session",
+        "tags": [
+          "explore"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/probation": {
+      "get": {
+        "operationId": "get_source_probation_api_sources__source_id__probation_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbationStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Source Probation",
+        "tags": [
+          "explore"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/re-explore": {
+      "post": {
+        "operationId": "reexplore_source_api_sources__source_id__re_explore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReExploreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExploreSessionDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source not found."
+          },
+          "409": {
+            "description": "Source is busy, Schema Lock conflict, or explore running."
+          },
+          "422": {
+            "description": "Invalid feedback note."
+          },
+          "503": {
+            "description": "No LLM provider is configured."
+          }
+        },
+        "summary": "Reexplore Source",
+        "tags": [
+          "explore"
+        ]
+      }
+    },
     "/api/sources/{source_id}/records": {
       "get": {
         "operationId": "list_source_records_api_sources__source_id__records_get",
@@ -1815,6 +3411,64 @@
         ]
       }
     },
+    "/api/sources/{source_id}/replay": {
+      "post": {
+        "operationId": "replay_source_verification_api_sources__source_id__replay_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayVerificationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source or owned snapshot bundle not found."
+          },
+          "409": {
+            "description": "Source is not in 'probation' state or another operation is in progress."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Replay Source Verification",
+        "tags": [
+          "explore"
+        ]
+      }
+    },
     "/api/sources/{source_id}/run": {
       "post": {
         "operationId": "trigger_source_run_api_sources__source_id__run_post",
@@ -1854,7 +3508,7 @@
             "description": "Source or active SourceSpec not found."
           },
           "409": {
-            "description": "A run is already in progress for this source."
+            "description": "Source is in 'exploring' state or a run is already in progress for this source."
           },
           "422": {
             "content": {

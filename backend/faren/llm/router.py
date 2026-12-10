@@ -9,6 +9,7 @@ import math
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -633,6 +634,7 @@ class LLMRouter:
         allow_self_correction: bool = True,
         max_total_attempts: int | None = None,
         call_deadline_s: float | None = None,
+        exclude_target_names: AbstractSet[str] = frozenset(),
     ) -> RouterResult[T]:
         """Execute a structured completion across ``role``'s failover chain (ADR-002 R1/R2/R5)."""
         _require_non_blank(budget_key, "budget_key")
@@ -652,25 +654,47 @@ class LLMRouter:
                 "max_total_attempts",
             )
 
+        if isinstance(exclude_target_names, (str, bytes, bytearray)) or not isinstance(
+            exclude_target_names, AbstractSet
+        ):
+            raise TypeError(
+                "exclude_target_names must be a set or frozenset of target names, "
+                f"got {type(exclude_target_names).__name__}"
+            )
+        excluded_names: frozenset[str] = frozenset(exclude_target_names)
+        if not all(isinstance(name, str) for name in excluded_names):
+            raise TypeError("exclude_target_names entries must all be strings")
+
         effective_deadline_s = (
             _require_positive_finite(call_deadline_s, "call_deadline_s")
             if call_deadline_s is not None
             else self._config.call_deadline_s
         )
 
-        chain = self._config.chains.get(role, [])
-        seen_secrets: set[str] = set(self._configured_secrets(chain))
+        raw_chain = self._config.chains.get(role, [])
+        seen_secrets: set[str] = set(self._configured_secrets(raw_chain))
 
         def _active_secrets() -> tuple[str, ...]:
-            seen_secrets.update(self._configured_secrets(chain))
+            seen_secrets.update(self._configured_secrets(raw_chain))
             return tuple(seen_secrets)
 
-        if not chain:
+        if not raw_chain:
             raise LLMChainExhaustedError(
                 role,
                 [],
                 redact_secrets(
                     f"No model targets configured for role {role!r}",
+                    _active_secrets(),
+                ),
+            )
+
+        chain = [target for target in raw_chain if target.name not in excluded_names]
+        if not chain:
+            raise LLMChainExhaustedError(
+                role,
+                [],
+                redact_secrets(
+                    f"All model targets configured for role {role!r} were excluded",
                     _active_secrets(),
                 ),
             )

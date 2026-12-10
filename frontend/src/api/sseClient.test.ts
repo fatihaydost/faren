@@ -16,6 +16,8 @@ import {
   parseSSEEvent,
   type ConnectionStatus,
   type EventSourceLike,
+  type ExploreUpdatedPayload,
+  type GraduationChangedPayload,
   type HeartbeatPayload,
   type SSEEvent,
 } from "./sseClient";
@@ -126,8 +128,10 @@ function makeHealthResponse(overrides: Partial<HealthResponse> = {}): HealthResp
     status: "ok",
     version: "0.1.0",
     db_journal_mode: "wal",
-    schema_version: "0001_initial",
+    schema_version: "0004_graduation_explorer",
     dev_loopback_allow: [],
+    sandbox_image_pin_source: "none",
+    llm_configured: false,
     ...overrides,
   };
 }
@@ -477,6 +481,161 @@ describe("parseSSEEvent", () => {
     expect(parseSSEEvent(JSON.stringify({ ...base, payload: [] }))).toBeNull();
     expect(parseSSEEvent(JSON.stringify({ ...base, radar_id: 42 }))).toBeNull();
   });
+
+  it("parses M2c explore.updated and graduation.changed with nullable run_id and run.finished with sandbox_unavailable", () => {
+    const exploreRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000031",
+      ts: "2026-12-10T10:00:00Z",
+      radar_id: null,
+      source_id: "src-new",
+      run_id: null,
+      type: "explore.updated",
+      payload: {
+        session_id: "exp-01",
+        state: "awaiting_approval",
+        turns_used: 3,
+        total_tokens: 4100,
+        preview_record_count: 6,
+        failure_reason: null,
+      },
+    });
+    const gradRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000032",
+      ts: "2026-12-10T10:05:00Z",
+      radar_id: null,
+      source_id: "src-new",
+      run_id: "run-09",
+      type: "graduation.changed",
+      payload: {
+        previous_state: "probation",
+        new_state: "scripted",
+        probation_verified_runs: 2,
+        probation_required_runs: 2,
+        reason: "probation_completed",
+      },
+    });
+    const gradNullRunRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000033",
+      ts: "2026-12-10T10:06:00Z",
+      radar_id: null,
+      source_id: "src-new",
+      run_id: null,
+      type: "graduation.changed",
+      payload: {
+        previous_state: "exploring",
+        new_state: "probation",
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        reason: "explore_approved",
+      },
+    });
+    const sandboxUnavailableRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000034",
+      ts: "2026-12-10T10:07:00Z",
+      radar_id: null,
+      source_id: "src-new",
+      run_id: "run-10",
+      type: "run.finished",
+      payload: {
+        status: "sandbox_unavailable",
+        records_extracted: 0,
+        changes_detected: 0,
+        health_state: "healthy",
+        is_stale: false,
+        duration_ms: 12.5,
+      },
+    });
+
+    const exploreEvt = parseSSEEvent(exploreRaw);
+    expect(exploreEvt).not.toBeNull();
+    expect(exploreEvt?.run_id).toBeNull();
+    if (exploreEvt !== null && exploreEvt.type === "explore.updated") {
+      const payload: ExploreUpdatedPayload = exploreEvt.payload;
+      expect(payload.session_id).toBe("exp-01");
+      expect(payload.state).toBe("awaiting_approval");
+      expect(payload.preview_record_count).toBe(6);
+    }
+
+    const gradEvt = parseSSEEvent(gradRaw);
+    expect(gradEvt).not.toBeNull();
+    expect(gradEvt?.run_id).toBe("run-09");
+    if (gradEvt !== null && gradEvt.type === "graduation.changed") {
+      const payload: GraduationChangedPayload = gradEvt.payload;
+      expect(payload.new_state).toBe("scripted");
+      expect(payload.probation_verified_runs).toBe(2);
+    }
+
+    const gradNullEvt = parseSSEEvent(gradNullRunRaw);
+    expect(gradNullEvt).not.toBeNull();
+    expect(gradNullEvt?.run_id).toBeNull();
+
+    const sandboxEvt = parseSSEEvent(sandboxUnavailableRaw);
+    expect(sandboxEvt).not.toBeNull();
+    if (sandboxEvt !== null && sandboxEvt.type === "run.finished") {
+      expect(sandboxEvt.payload.status).toBe("sandbox_unavailable");
+    }
+
+    // M1 run-scoped events MUST still reject null run_id
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000035",
+          ts: "2026-12-10T10:08:00Z",
+          radar_id: null,
+          source_id: "src-new",
+          run_id: null,
+          type: "run.started",
+          payload: { spec_version: 1, trigger: "manual" },
+        }),
+      ),
+    ).toBeNull();
+
+    // Blank run_id or invalid payloads on M2c events are rejected
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000036",
+          ts: "2026-12-10T10:08:00Z",
+          radar_id: null,
+          source_id: "src-new",
+          run_id: "   ",
+          type: "explore.updated",
+          payload: {
+            session_id: "exp-01",
+            state: "running",
+            turns_used: 1,
+            total_tokens: 100,
+          },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000037",
+          ts: "2026-12-10T10:08:00Z",
+          radar_id: null,
+          source_id: "src-new",
+          run_id: null,
+          type: "graduation.changed",
+          payload: {
+            previous_state: "probation",
+            new_state: "scripted",
+            probation_verified_runs: 2,
+            probation_required_runs: 0,
+            reason: "bad_required",
+          },
+        }),
+      ),
+    ).toBeNull();
+  });
 });
 
 describe("parseHeartbeatPayload", () => {
@@ -515,12 +674,30 @@ describe("parseHealthResponse", () => {
         status: "ok",
         version: "0.1.0",
         db_journal_mode: "wal",
-        schema_version: "0001_initial",
+        schema_version: "0004_graduation_explorer",
       }),
-    ).toEqual(makeHealthResponse({ dev_loopback_allow: [] }));
+    ).toEqual(
+      makeHealthResponse({
+        dev_loopback_allow: [],
+        sandbox_image_pin_source: "none",
+        llm_configured: false,
+      }),
+    );
     expect(
-      parseHealthResponse(makeHealthResponse({ dev_loopback_allow: ["127.0.0.1:8765"] })),
-    ).toEqual(makeHealthResponse({ dev_loopback_allow: ["127.0.0.1:8765"] }));
+      parseHealthResponse(
+        makeHealthResponse({
+          dev_loopback_allow: ["127.0.0.1:8765"],
+          sandbox_image_pin_source: "file",
+          llm_configured: true,
+        }),
+      ),
+    ).toEqual(
+      makeHealthResponse({
+        dev_loopback_allow: ["127.0.0.1:8765"],
+        sandbox_image_pin_source: "file",
+        llm_configured: true,
+      }),
+    );
   });
 
   it("rejects malformed health payloads", () => {
@@ -532,6 +709,12 @@ describe("parseHealthResponse", () => {
     ).toBeNull();
     expect(parseHealthResponse({ ...makeHealthResponse(), dev_loopback_allow: [123] })).toBeNull();
     expect(parseHealthResponse({ ...makeHealthResponse(), dev_loopback_allow: null })).toBeNull();
+    expect(
+      parseHealthResponse({ ...makeHealthResponse(), sandbox_image_pin_source: "docker" }),
+    ).toBeNull();
+    expect(
+      parseHealthResponse({ ...makeHealthResponse(), llm_configured: "yes" }),
+    ).toBeNull();
   });
 });
 
@@ -684,6 +867,52 @@ describe("createSSEConnection", () => {
     expect(events).toHaveLength(1);
     expect(events[0]?.type).toBe("run.started");
     expect(heartbeats).toHaveLength(0);
+
+    sources[0]?.emitEvent(
+      "explore.updated",
+      JSON.stringify({
+        v: 1,
+        event_id: "01JFA000000000000000000013",
+        ts: "2026-12-09T20:12:01Z",
+        radar_id: null,
+        source_id: "src-01",
+        run_id: null,
+        type: "explore.updated",
+        payload: {
+          session_id: "exp-01",
+          state: "running",
+          turns_used: 2,
+          total_tokens: 800,
+          preview_record_count: 0,
+          failure_reason: null,
+        },
+      }),
+    );
+    sources[0]?.emitEvent(
+      "graduation.changed",
+      JSON.stringify({
+        v: 1,
+        event_id: "01JFA000000000000000000014",
+        ts: "2026-12-09T20:12:02Z",
+        radar_id: null,
+        source_id: "src-01",
+        run_id: null,
+        type: "graduation.changed",
+        payload: {
+          previous_state: "probation",
+          new_state: "scripted",
+          probation_verified_runs: 2,
+          probation_required_runs: 2,
+          reason: "verified",
+        },
+      }),
+    );
+
+    expect(events.map((evt) => evt.type)).toEqual([
+      "run.started",
+      "explore.updated",
+      "graduation.changed",
+    ]);
 
     handle.close();
   });

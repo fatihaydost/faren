@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from collections.abc import Sequence
 from datetime import date
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -18,6 +19,7 @@ DISALLOWED_KEY_FIELD_TYPES: frozenset[FieldType] = frozenset({"float", "bool"})
 RecordStatus = Literal["active", "gone"]
 
 KEY_SEPARATOR: str = "\x1f"
+MAX_FIELD_LABEL_LENGTH: int = 40
 
 _FIELD_NAME_RE: re.Pattern[str] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ISO_DATE_RE: re.Pattern[str] = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -53,6 +55,7 @@ class FieldDef(BaseModel):
     type: FieldType
     required: bool = True
     track_changes: bool = True
+    label: str | None = None
 
     @field_validator("name")
     @classmethod
@@ -63,6 +66,29 @@ class FieldDef(BaseModel):
                 "([A-Za-z_][A-Za-z0-9_]*)"
             )
         return value
+
+    @field_validator("label")
+    @classmethod
+    def _validate_optional_label(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if any(
+            ch in ("\r", "\n")
+            or ord(ch) < 0x20
+            or ord(ch) == 0x7F
+            or unicodedata.category(ch) in {"Cc", "Zl", "Zp"}
+            for ch in value
+        ):
+            raise ValueError("Field label must be single-line and contain no control characters")
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("Field label must not be empty or whitespace-only when provided")
+        if len(trimmed) > MAX_FIELD_LABEL_LENGTH:
+            raise ValueError(
+                f"Field label must be at most {MAX_FIELD_LABEL_LENGTH} characters "
+                f"(got {len(trimmed)})"
+            )
+        return trimmed
 
 
 class RecordSchema(BaseModel):
@@ -89,6 +115,24 @@ class RecordSchema(BaseModel):
     def field_map(self) -> dict[str, FieldDef]:
         """Return a mapping of field name to its ``FieldDef``."""
         return {field.name: field for field in self.fields}
+
+
+def schemas_match_for_lock(
+    schema_a: RecordSchema,
+    schema_b: RecordSchema,
+    record_key_a: Sequence[str],
+    record_key_b: Sequence[str],
+) -> bool:
+    """Return True iff two schemas and record_keys match for Schema Lock (C11: excludes label)."""
+    if list(record_key_a) != list(record_key_b):
+        return False
+    sig_a = {
+        (field.name, field.type, field.required, field.track_changes) for field in schema_a.fields
+    }
+    sig_b = {
+        (field.name, field.type, field.required, field.track_changes) for field in schema_b.fields
+    }
+    return sig_a == sig_b
 
 
 class Expectations(BaseModel):
@@ -356,6 +400,7 @@ def validate_record_batch(
 __all__ = [
     "DISALLOWED_KEY_FIELD_TYPES",
     "KEY_SEPARATOR",
+    "MAX_FIELD_LABEL_LENGTH",
     "Expectations",
     "FieldDef",
     "FieldType",
@@ -365,5 +410,6 @@ __all__ = [
     "build_canonical_record_key",
     "is_valid_http_url",
     "normalize_key_value",
+    "schemas_match_for_lock",
     "validate_record_batch",
 ]

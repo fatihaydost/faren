@@ -48,6 +48,7 @@ def _make_source(
     source_id: str = "src_alpha",
     *,
     name: str = "Alpha Scholarships",
+    seed_url: str = "https://example.org/announcements",
     health_state: str = "healthy",
     created_at: datetime = _BASE_TS,
     updated_at: datetime | None = None,
@@ -56,6 +57,7 @@ def _make_source(
         {
             "source_id": source_id,
             "name": name,
+            "seed_url": seed_url,
             "active_spec_version": 1,
             "graduation_state": "exploring",
             "health_state": health_state,
@@ -270,9 +272,12 @@ def test_migration_0002_is_idempotent_and_enforces_uniques_and_fks(tmp_path: Pat
             conn.execute(
                 """
                 INSERT INTO sources (
-                    source_id, name, active_spec_version, graduation_state, health_state,
+                    source_id, name, seed_url, active_spec_version, graduation_state, health_state,
                     baseline_established, consecutive_suspect_runs, created_at, updated_at
-                ) VALUES ('src_bad_grad', 'Bad', 1, 'invalid_grad', 'healthy', 0, 0, ?, ?)
+                ) VALUES (
+                    'src_bad_grad', 'Bad', 'https://example.org/a', 1,
+                    'invalid_grad', 'healthy', 0, 0, ?, ?
+                )
                 """,
                 (ts_str, ts_str),
             )
@@ -282,9 +287,12 @@ def test_migration_0002_is_idempotent_and_enforces_uniques_and_fks(tmp_path: Pat
             conn.execute(
                 """
                 INSERT INTO sources (
-                    source_id, name, active_spec_version, graduation_state, health_state,
+                    source_id, name, seed_url, active_spec_version, graduation_state, health_state,
                     baseline_established, consecutive_suspect_runs, created_at, updated_at
-                ) VALUES ('src_bad_health', 'Bad', 1, 'exploring', 'broken_state', 0, 0, ?, ?)
+                ) VALUES (
+                    'src_bad_health', 'Bad', 'https://example.org/a', 1,
+                    'exploring', 'broken_state', 0, 0, ?, ?
+                )
                 """,
                 (ts_str, ts_str),
             )
@@ -526,7 +534,7 @@ async def test_repositories_cursor_pagination_utc_order_and_gone_reactivation(
 
         all_keys, pages, active_keys, active_count = await db.run(walk_records)
         assert pages == 3
-        assert all_keys == ["SCH-01", "SCH-02\x1fİstanbul", "SCH-03", "SCH-04", "SCH-05"]
+        assert all_keys == ["SCH-01", "SCH-02\x1fİstanbul", "SCH-04", "SCH-05", "SCH-03"]
         assert active_keys == ["SCH-01", "SCH-02\x1fİstanbul", "SCH-04", "SCH-05"]
         assert active_count == 4
 
@@ -984,7 +992,7 @@ def _b64url_json(payload: object) -> str:
 
 def test_cursor_helpers_and_invalid_cursor_errors(tmp_path: Path) -> None:
     rec_cursor = encode_record_cursor("SCH-02\x1fİstanbul")
-    assert decode_record_cursor(rec_cursor) == "SCH-02\x1fİstanbul"
+    assert decode_record_cursor(rec_cursor) == ("active", "SCH-02\x1fİstanbul")
 
     evt_cursor = encode_change_event_cursor(
         created_at=_BASE_TS, event_id="01ARZ3NDEKTSV4RRFFQ69G5FA1"
@@ -1001,10 +1009,12 @@ def test_cursor_helpers_and_invalid_cursor_errors(tmp_path: Path) -> None:
         base64.urlsafe_b64encode(b"\xff\xfe").decode("ascii").rstrip("="),
         base64.urlsafe_b64encode(b"{truncated").decode("ascii").rstrip("="),
         _b64url_json(["not", "a", "dict"]),
-        _b64url_json({"v": 2, "t": "records", "k": "SCH-01"}),
-        _b64url_json({"v": True, "t": "records", "k": "SCH-01"}),
-        _b64url_json({"v": 1, "t": "records", "k": "   "}),
-        _b64url_json({"v": 1, "t": "records", "k": "SCH-01", "extra": 1}),
+        _b64url_json({"v": 1, "t": "records", "k": "SCH-01"}),  # legacy v1 records cursor
+        _b64url_json({"v": 2, "t": "records", "k": "SCH-01"}),  # missing status
+        _b64url_json({"v": 3, "t": "records", "s": "active", "k": "SCH-01"}),
+        _b64url_json({"v": True, "t": "records", "s": "active", "k": "SCH-01"}),
+        _b64url_json({"v": 2, "t": "records", "s": "active", "k": "   "}),
+        _b64url_json({"v": 2, "t": "records", "s": "active", "k": "SCH-01", "extra": 1}),
         _b64url_json({"v": 1, "t": "change_events", "c": "not-a-ts", "e": "evt_1"}),
         _b64url_json(
             {"v": 1, "t": "change_events", "c": "2026-06-01T12:00:00", "e": "evt_1"}  # naive
@@ -1051,6 +1061,7 @@ def test_row_models_validation_immutability_and_run_result_conversion() -> None:
         SourceRow(
             source_id="src_naive",
             name="Naive",
+            seed_url="https://example.org/naive",
             created_at=datetime(2026, 6, 1, 12, 0, 0),
             updated_at=_BASE_TS,
         )

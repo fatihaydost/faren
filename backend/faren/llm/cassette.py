@@ -63,6 +63,38 @@ _UNREDACTED_BASIC_HEADER_RE: re.Pattern[str] = re.compile(
     r"(?i)\b(?:authorization|proxy-authorization)['\"]?\s*[:=]\s*['\"]?"
     r"Basic\s+(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>\\]))[^\s'\"`,;}\])<>\\]+"
 )
+# Quoted / dict-repr / embedded-JSON secret header values inside decoded JSON strings (n1, n2).
+# Uses possessive quantifiers to stay strictly linear-time on unclosed/newline inputs.
+_UNREDACTED_QUOTED_SECRET_HEADER_RE: re.Pattern[str] = re.compile(
+    r"(?i)(?:(?P<kq>['\"])[ \t]*+"
+    r"(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)[ \t]*+(?P=kq)"
+    r"|(?<![A-Za-z0-9_-])(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token))"
+    r"\s*+[:=]\s*+(?P<vq>['\"])"
+    r"(?!(?:(?:Bearer|Basic)[ \t]++)?\[REDACTED\](?:(?P=vq)|[\r\n]|$))"
+    r"(?:(?:Bearer|Basic)[ \t]++)?"
+    r"(?:\\[^\r\n]|(?!(?P=vq))[^\\\r\n]|\\(?=[\r\n]|$))++"
+    r"(?:(?P=vq)|(?=[\r\n]|$))"
+)
+# Unquoted secret header / kv assignments inside decoded JSON strings (n1).
+# Bare 'api-key' requires '=' so benign prose like "the api-key: field is shown" stays allowed.
+_UNREDACTED_CUSTOM_HEADER_DECODED_RE: re.Pattern[str] = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])(?:"
+    r"(?:x-api-key|x-auth-token)\s*+[:=]"
+    r"|(?:api-key|authorization|proxy-authorization)\s*+="
+    r")\s*+['\"]?"
+    r"(?!(?:(?:Bearer|Basic)[ \t]++)?\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
+    r"(?:(?:Bearer|Basic)[ \t]++)?[^\s'\"`,;}\])<>]++"
+)
+_UNREDACTED_BEARER_DECODED_RE: re.Pattern[str] = re.compile(
+    r"(?i)\bBearer\s++(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))[^\s'\"`,;}\])<>]++"
+)
+_UNREDACTED_BASIC_HEADER_DECODED_RE: re.Pattern[str] = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])(?:authorization|proxy-authorization)['\"]?\s*+[:=]\s*+['\"]?"
+    r"Basic\s++(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))[^\s'\"`,;}\])<>]++"
+)
+_REDACTED_EMBEDDED_HEADER_VALUE_RE: re.Pattern[str] = re.compile(
+    r"(?i:(?:(?:Bearer|Basic)[ \t]++)?\[REDACTED\])"
+)
 _PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
     r"(?<![A-Za-z0-9._-])"
     r"(?:sk-or-v1-[A-Za-z0-9._-]+|sk-or-[A-Za-z0-9._-]+|sk-proj-[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{20,})"
@@ -146,17 +178,107 @@ def _scrub_json_value(value: Any, secrets: Sequence[str]) -> Any:
     raise TypeError(f"Unsupported non-JSON value in cassette payload: {type(value).__name__}")
 
 
-def _assert_no_authorization_keys(value: Any) -> None:
-    if isinstance(value, dict):
+_MAX_EMBEDDED_JSON_DEPTH: int = 3
+
+
+def _is_safe_embedded_header_value(value: Any) -> bool:
+    if value is None or value == "":
+        return True
+    return (
+        isinstance(value, str) and _REDACTED_EMBEDDED_HEADER_VALUE_RE.fullmatch(value) is not None
+    )
+
+
+def _assert_embedded_json_strings_safe(
+    value: Any,
+    explicit_secrets: Sequence[str],
+    *,
+    _depth: int,
+) -> None:
+    if isinstance(value, str):
+        _assert_decoded_text_safe(value, explicit_secrets, _depth=_depth)
+    elif isinstance(value, dict):
         for key, child in value.items():
-            if isinstance(key, str) and key.strip().lower() in _FORBIDDEN_HEADER_KEYS:
-                raise ValueError(
-                    f"Refusing to persist cassette: secret header key {key!r} detected in JSON"
-                )
-            _assert_no_authorization_keys(child)
+            if isinstance(key, str):
+                if (
+                    key.strip().lower() in _FORBIDDEN_HEADER_KEYS
+                    and not _is_safe_embedded_header_value(child)
+                ):
+                    raise ValueError(
+                        f"Refusing to persist cassette: unredacted secret header key {key!r} "
+                        "detected in embedded JSON"
+                    )
+                _assert_decoded_text_safe(key, explicit_secrets, _depth=_depth)
+            _assert_embedded_json_strings_safe(child, explicit_secrets, _depth=_depth)
     elif isinstance(value, list):
         for item in value:
-            _assert_no_authorization_keys(item)
+            _assert_embedded_json_strings_safe(item, explicit_secrets, _depth=_depth)
+
+
+def _assert_decoded_text_safe(
+    text: str,
+    explicit_secrets: Sequence[str],
+    *,
+    _depth: int = 0,
+) -> None:
+    for secret in explicit_secrets:
+        if secret in text:
+            raise ValueError(
+                "Refusing to persist cassette: raw secret value detected in serialized JSON"
+            )
+    if _AUTH_HEADER_RE.search(text) is not None:
+        raise ValueError("Refusing to persist cassette: secret header value detected in JSON")
+    if _UNREDACTED_QUOTED_SECRET_HEADER_RE.search(text) is not None:
+        raise ValueError(
+            "Refusing to persist cassette: unredacted quoted secret header value detected in JSON"
+        )
+    if _UNREDACTED_CUSTOM_HEADER_DECODED_RE.search(text) is not None:
+        raise ValueError(
+            "Refusing to persist cassette: unredacted secret header value detected in JSON"
+        )
+    if _UNREDACTED_BEARER_DECODED_RE.search(text) is not None:
+        raise ValueError(
+            "Refusing to persist cassette: unredacted Bearer token detected in serialized JSON"
+        )
+    if _UNREDACTED_BASIC_HEADER_DECODED_RE.search(text) is not None:
+        raise ValueError(
+            "Refusing to persist cassette: unredacted Basic auth header detected in serialized JSON"
+        )
+    if _PROVIDER_KEY_RE.search(text) is not None:
+        raise ValueError(
+            "Refusing to persist cassette: raw provider API key pattern detected in JSON"
+        )
+
+    if _depth < _MAX_EMBEDDED_JSON_DEPTH:
+        stripped = text.strip()
+        if stripped and stripped[0] in '{["':
+            try:
+                embedded: Any = json.loads(stripped)
+            except (json.JSONDecodeError, ValueError, RecursionError):
+                embedded = None
+            if embedded is not None:
+                _assert_embedded_json_strings_safe(
+                    embedded,
+                    explicit_secrets,
+                    _depth=_depth + 1,
+                )
+
+
+def _assert_parsed_json_safe(value: Any, explicit_secrets: Sequence[str]) -> None:
+    if isinstance(value, str):
+        _assert_decoded_text_safe(value, explicit_secrets)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            if isinstance(key, str):
+                if key.strip().lower() in _FORBIDDEN_HEADER_KEYS:
+                    raise ValueError(
+                        f"Refusing to persist cassette: secret header key {key!r} detected in JSON"
+                    )
+                _assert_decoded_text_safe(key, explicit_secrets)
+            _assert_parsed_json_safe(child, explicit_secrets)
+    elif isinstance(value, list):
+        for item in value:
+            _assert_parsed_json_safe(item, explicit_secrets)
 
 
 def assert_cassette_json_safe(serialized_json: str, *, secrets: Iterable[str] = ()) -> None:
@@ -193,7 +315,7 @@ def assert_cassette_json_safe(serialized_json: str, *, secrets: Iterable[str] = 
         )
 
     parsed: Any = json.loads(serialized_json)
-    _assert_no_authorization_keys(parsed)
+    _assert_parsed_json_safe(parsed, explicit_secrets)
 
 
 class CassetteMissError(LLMRouterError):

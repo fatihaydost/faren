@@ -862,21 +862,31 @@ class DockerSandboxRunner:
         try:
             staged = await asyncio.shield(prep_task)
         except BaseException:
+            if prep_task.done():
+                if not prep_task.cancelled():
+                    late_staged: StagedRunDir | None = None
+                    with suppress(BaseException):
+                        late_staged = prep_task.result()
+                    if late_staged is not None:
+                        late_cleanup = asyncio.create_task(
+                            asyncio.to_thread(cleanup_run_dir, late_staged.run_dir)
+                        )
+                        self._background_cleanup_tasks.add(late_cleanup)
+                        late_cleanup.add_done_callback(self._background_cleanup_tasks.discard)
+                        await asyncio.shield(late_cleanup)
+            else:
 
-            def _cleanup_late_staged(completed: asyncio.Task[StagedRunDir]) -> None:
-                if completed.cancelled():
-                    return
-                try:
-                    late_staged = completed.result()
-                except BaseException:
-                    return
-                late_cleanup = asyncio.create_task(
-                    asyncio.to_thread(cleanup_run_dir, late_staged.run_dir)
-                )
-                self._background_cleanup_tasks.add(late_cleanup)
-                late_cleanup.add_done_callback(self._background_cleanup_tasks.discard)
+                async def _cleanup_late_prep(task: asyncio.Task[StagedRunDir]) -> None:
+                    try:
+                        late_staged = await task
+                    except BaseException:
+                        return
+                    with suppress(Exception):
+                        await asyncio.to_thread(cleanup_run_dir, late_staged.run_dir)
 
-            prep_task.add_done_callback(_cleanup_late_staged)
+                late_prep_cleanup = asyncio.create_task(_cleanup_late_prep(prep_task))
+                self._background_cleanup_tasks.add(late_prep_cleanup)
+                late_prep_cleanup.add_done_callback(self._background_cleanup_tasks.discard)
             raise
 
         container_launched = False

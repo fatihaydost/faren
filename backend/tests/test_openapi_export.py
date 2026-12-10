@@ -46,6 +46,8 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "extract.completed": "#/components/schemas/ExtractCompletedEvent",
         "diff.computed": "#/components/schemas/DiffComputedEvent",
         "health.changed": "#/components/schemas/HealthChangedEvent",
+        "explore.updated": "#/components/schemas/ExploreUpdatedEvent",
+        "graduation.changed": "#/components/schemas/GraduationChangedEvent",
         "run.finished": "#/components/schemas/RunFinishedEvent",
     }
     expected_payload_by_event = {
@@ -55,6 +57,8 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "ExtractCompletedEvent": "#/components/schemas/ExtractCompletedPayload",
         "DiffComputedEvent": "#/components/schemas/DiffComputedPayload",
         "HealthChangedEvent": "#/components/schemas/HealthChangedPayload",
+        "ExploreUpdatedEvent": "#/components/schemas/ExploreUpdatedPayload",
+        "GraduationChangedEvent": "#/components/schemas/GraduationChangedPayload",
         "RunFinishedEvent": "#/components/schemas/RunFinishedPayload",
     }
 
@@ -74,6 +78,9 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
 
     for dto_name in (
         "HealthResponse",
+        "LatestRunSummaryDTO",
+        "CanaryDiffRowDTO",
+        "ProbationVerificationDTO",
         "SourceSummaryDTO",
         "SourceDetailDTO",
         "RecordDTO",
@@ -82,22 +89,64 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "ChangeEventsListResponse",
         "RunTriggerRequest",
         "RunTriggerResponse",
+        "ExploreCandidateSpecSummaryDTO",
+        "ExploreSessionDTO",
+        "ExploreStartRequest",
+        "ExploreStartResponse",
+        "ExploreApproveRequest",
+        "ExploreApproveResponse",
+        "ExploreRejectRequest",
+        "ExploreRejectResponse",
+        "ReExploreRequest",
+        "ReplayRequest",
+        "ReplayVerificationResponse",
+        "ProbationStatusResponse",
         "RecordSchema",
         "FieldDef",
+        "Expectations",
     ):
         assert dto_name in schemas, f"Missing DTO schema {dto_name!r}"
 
+    for expected_path in (
+        "/api/sources/explore",
+        "/api/sources/{source_id}/explore-session",
+        "/api/explore-sessions/{session_id}",
+        "/api/explore-sessions/{session_id}/approve",
+        "/api/explore-sessions/{session_id}/reject",
+        "/api/sources/{source_id}/re-explore",
+        "/api/sources/{source_id}/replay",
+        "/api/sources/{source_id}/probation",
+    ):
+        assert expected_path in schema["paths"], f"Missing OpenAPI path {expected_path!r}"
+    assert "delete" in schema["paths"]["/api/sources/{source_id}"]
+
     assert "dev_loopback_allow" in schemas["HealthResponse"]["properties"]
     assert schemas["HealthResponse"]["properties"]["dev_loopback_allow"].get("default") == []
+    assert "sandbox_image_pin_source" in schemas["HealthResponse"]["properties"]
+    assert schemas["HealthResponse"]["properties"]["sandbox_image_pin_source"].get("default") == (
+        "none"
+    )
+    assert "llm_configured" in schemas["HealthResponse"]["properties"]
+    assert schemas["HealthResponse"]["properties"]["llm_configured"].get("default") is False
     assert "next_cursor" in schemas["RecordsListResponse"]["properties"]
     assert "total_count" in schemas["RecordsListResponse"]["properties"]
     assert "is_stale" in schemas["RecordsListResponse"]["properties"]
     assert "next_cursor" in schemas["ChangeEventsListResponse"]["properties"]
     assert "total_count" in schemas["ChangeEventsListResponse"]["properties"]
     assert "last_run_status" in schemas["SourceSummaryDTO"]["properties"]
+    assert "extractor_kind" in schemas["SourceSummaryDTO"]["properties"]
+    assert "probation_verified_runs" in schemas["SourceSummaryDTO"]["properties"]
+    assert "probation_required_runs" in schemas["SourceSummaryDTO"]["properties"]
+    assert "latest_explore_state" in schemas["SourceSummaryDTO"]["properties"]
     assert "last_run_status" in schemas["SourceDetailDTO"]["properties"]
     assert "last_error_message" in schemas["SourceDetailDTO"]["properties"]
     assert "is_stale" in schemas["SourceDetailDTO"]["properties"]
+    assert "schema_locked" in schemas["SourceDetailDTO"]["properties"]
+    assert "latest_run_summary" in schemas["SourceDetailDTO"]["properties"]
+    assert "latest_probation_failure" in schemas["SourceDetailDTO"]["properties"]
+    assert "bulk_summary" not in schemas["LatestRunSummaryDTO"]["properties"]
+    assert schemas["ExploreCandidateSpecSummaryDTO"]["properties"]["summary"]["maxLength"] == 500
+    assert schemas["ProbationVerificationDTO"]["properties"]["diff_table"]["type"] == "array"
     assert "ToolRegistry" not in schemas
     assert "Skill" not in schemas
 

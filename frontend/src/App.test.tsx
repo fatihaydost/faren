@@ -28,6 +28,12 @@ type ChangeEventDTO = components["schemas"]["ChangeEventDTO"];
 type ChangeEventsListResponse = components["schemas"]["ChangeEventsListResponse"];
 type RunTriggerResponse = components["schemas"]["RunTriggerResponse"];
 type RecordSchema = components["schemas"]["RecordSchema"];
+type ExploreSessionDTO = components["schemas"]["ExploreSessionDTO"];
+type ExploreStartResponse = components["schemas"]["ExploreStartResponse"];
+type ExploreApproveResponse = components["schemas"]["ExploreApproveResponse"];
+type ProbationStatusResponse = components["schemas"]["ProbationStatusResponse"];
+type ProbationVerificationDTO = components["schemas"]["ProbationVerificationDTO"];
+type LatestRunSummaryDTO = components["schemas"]["LatestRunSummaryDTO"];
 
 interface NodeFsModule {
   existsSync(path: string): boolean;
@@ -153,12 +159,16 @@ function makeSummary(overrides: Partial<SourceSummaryDTO> = {}): SourceSummaryDT
     name: "Burs duyuruları",
     seed_url: "http://127.0.0.1:8765/announcements",
     active_spec_version: 1,
+    extractor_kind: "builtin",
     graduation_state: "scripted",
     health_state: "healthy",
     is_stale: false,
     baseline_established: true,
     consecutive_suspect_runs: 0,
     active_record_count: 3,
+    probation_verified_runs: 0,
+    probation_required_runs: 2,
+    latest_explore_state: null,
     last_run_at: T_V2,
     last_healthy_at: T_V2,
     last_run_status: "ok",
@@ -170,14 +180,20 @@ function makeDetail(overrides: Partial<SourceDetailDTO> = {}): SourceDetailDTO {
   const {
     record_key = ["id"],
     record_schema = SCHOLARSHIP_SCHEMA,
+    schema_locked = true,
     last_error_message = null,
+    latest_run_summary = null,
+    latest_probation_failure = null,
     ...summaryOverrides
   } = overrides;
   return {
     ...makeSummary(summaryOverrides),
     record_key,
     record_schema,
+    schema_locked,
     last_error_message,
+    latest_run_summary,
+    latest_probation_failure,
   };
 }
 
@@ -239,9 +255,36 @@ interface SourceFixtureState {
   detail: SourceDetailDTO;
   records: RecordsListResponse;
   events: ChangeEventsListResponse;
+  exploreSession?: ExploreSessionDTO | null;
+  probation?: ProbationStatusResponse | null;
   recordsByCursor?: Record<string, RecordsListResponse>;
   eventsByCursor?: Record<string, ChangeEventsListResponse>;
   onTriggerRun?: (
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+}
+
+interface MockBackendHandlers {
+  onStartExplore?: (
+    body: unknown,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onApproveSession?: (
+    sessionId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onRejectSession?: (
+    sessionId: string,
+    body: unknown,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onReExplore?: (
+    sourceId: string,
+    body: unknown,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onDeleteSource?: (
+    sourceId: string,
     init: RequestInit | undefined,
   ) => Promise<Response> | Response;
 }
@@ -252,16 +295,19 @@ interface MockBackendHarness {
   readonly runRequests: Array<{ url: string; init: RequestInit | undefined }>;
   setSources(next: SourceSummaryDTO[]): void;
   setSourceState(sourceId: string, state: SourceFixtureState): void;
+  deleteSourceState(sourceId: string): void;
 }
 
 function createMockBackend(initial: {
   sources: SourceSummaryDTO[];
   bySource: Record<string, SourceFixtureState>;
+  handlers?: MockBackendHandlers;
 }): MockBackendHarness {
   let sources = [...initial.sources];
   const bySource = new Map<string, SourceFixtureState>(
     Object.entries(initial.bySource),
   );
+  const handlers = initial.handlers ?? {};
   const eventSources: MockEventSource[] = [];
   const runRequests: Array<{ url: string; init: RequestInit | undefined }> = [];
 
@@ -272,6 +318,17 @@ function createMockBackend(initial: {
     }
   }
   vi.stubGlobal("EventSource", HarnessEventSource);
+
+  const parseJsonBody = (init: RequestInit | undefined): unknown => {
+    if (typeof init?.body !== "string" || init.body.trim().length === 0) {
+      return null;
+    }
+    try {
+      return JSON.parse(init.body) as unknown;
+    } catch {
+      return init.body;
+    }
+  };
 
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
     const rawUrl =
@@ -285,6 +342,81 @@ function createMockBackend(initial: {
 
     if (method === "GET" && parsed.pathname === "/api/sources") {
       return makeJsonResponse(sources);
+    }
+
+    if (method === "POST" && parsed.pathname === "/api/sources/explore") {
+      if (handlers.onStartExplore !== undefined) {
+        return handlers.onStartExplore(parseJsonBody(init), init);
+      }
+      return makeJsonResponse({ detail: "onStartExplore not configured" }, 500);
+    }
+
+    const approveMatch = /^\/api\/explore-sessions\/([^/]+)\/approve$/.exec(
+      parsed.pathname,
+    );
+    if (method === "POST" && approveMatch !== null) {
+      const sessionId = decodeURIComponent(approveMatch[1] ?? "");
+      if (handlers.onApproveSession !== undefined) {
+        return handlers.onApproveSession(sessionId, init);
+      }
+      return makeJsonResponse({ detail: "onApproveSession not configured" }, 500);
+    }
+
+    const rejectMatch = /^\/api\/explore-sessions\/([^/]+)\/reject$/.exec(
+      parsed.pathname,
+    );
+    if (method === "POST" && rejectMatch !== null) {
+      const sessionId = decodeURIComponent(rejectMatch[1] ?? "");
+      if (handlers.onRejectSession !== undefined) {
+        return handlers.onRejectSession(sessionId, parseJsonBody(init), init);
+      }
+      return makeJsonResponse({ detail: "onRejectSession not configured" }, 500);
+    }
+
+    const reExploreMatch = /^\/api\/sources\/([^/]+)\/re-explore$/.exec(
+      parsed.pathname,
+    );
+    if (method === "POST" && reExploreMatch !== null) {
+      const sourceId = decodeURIComponent(reExploreMatch[1] ?? "");
+      if (handlers.onReExplore !== undefined) {
+        return handlers.onReExplore(sourceId, parseJsonBody(init), init);
+      }
+      return makeJsonResponse({ detail: "onReExplore not configured" }, 500);
+    }
+
+    const exploreSessionMatch =
+      /^\/api\/sources\/([^/]+)\/explore-session$/.exec(parsed.pathname);
+    if (method === "GET" && exploreSessionMatch !== null) {
+      const sourceId = decodeURIComponent(exploreSessionMatch[1] ?? "");
+      const state = bySource.get(sourceId);
+      if (state === undefined || state.exploreSession == null) {
+        return makeJsonResponse({ detail: "No explore session" }, 404);
+      }
+      return makeJsonResponse(state.exploreSession);
+    }
+
+    const probationMatch = /^\/api\/sources\/([^/]+)\/probation$/.exec(
+      parsed.pathname,
+    );
+    if (method === "GET" && probationMatch !== null) {
+      const sourceId = decodeURIComponent(probationMatch[1] ?? "");
+      const state = bySource.get(sourceId);
+      if (state === undefined) {
+        return makeJsonResponse({ detail: "Source not found" }, 404);
+      }
+      if (state.probation != null) {
+        return makeJsonResponse(state.probation);
+      }
+      const fallbackProbation: ProbationStatusResponse = {
+        source_id: sourceId,
+        active_spec_version: state.detail.active_spec_version ?? null,
+        graduation_state: state.detail.graduation_state,
+        probation_verified_runs: state.detail.probation_verified_runs,
+        probation_required_runs: state.detail.probation_required_runs,
+        verifications: [],
+        latest_failure: state.detail.latest_probation_failure ?? null,
+      };
+      return makeJsonResponse(fallbackProbation);
     }
 
     const runMatch = /^\/api\/sources\/([^/]+)\/run$/.exec(parsed.pathname);
@@ -341,6 +473,15 @@ function createMockBackend(initial: {
     }
 
     const detailMatch = /^\/api\/sources\/([^/]+)$/.exec(parsed.pathname);
+    if (method === "DELETE" && detailMatch !== null) {
+      const sourceId = decodeURIComponent(detailMatch[1] ?? "");
+      if (handlers.onDeleteSource !== undefined) {
+        return handlers.onDeleteSource(sourceId, init);
+      }
+      sources = sources.filter((item) => item.source_id !== sourceId);
+      bySource.delete(sourceId);
+      return new Response(null, { status: 204 });
+    }
     if (method === "GET" && detailMatch !== null) {
       const sourceId = decodeURIComponent(detailMatch[1] ?? "");
       const state = bySource.get(sourceId);
@@ -364,6 +505,10 @@ function createMockBackend(initial: {
     },
     setSourceState(sourceId, state) {
       bySource.set(sourceId, state);
+    },
+    deleteSourceState(sourceId) {
+      sources = sources.filter((item) => item.source_id !== sourceId);
+      bySource.delete(sourceId);
     },
   };
 }
@@ -512,7 +657,15 @@ function buildStandardV2Fixture(): {
     sources: [source1Summary, source2Summary],
     bySource: {
       src_burs: {
-        detail: makeDetail(source1Summary),
+        detail: makeDetail({
+          ...source1Summary,
+          latest_run_summary: {
+            new_count: 1,
+            changed_count: 1,
+            gone_count: 1,
+            total_events: 3,
+          },
+        }),
         records: {
           source_id: "src_burs",
           is_stale: false,
@@ -1026,7 +1179,15 @@ describe("App M1b integration", () => {
     });
     harness.setSources([nextSummary]);
     harness.setSourceState("src_burs", {
-      detail: makeDetail(nextSummary),
+      detail: makeDetail({
+        ...nextSummary,
+        latest_run_summary: {
+          new_count: 1,
+          changed_count: 0,
+          gone_count: 0,
+          total_events: 1,
+        },
+      }),
       records: {
         source_id: "src_burs",
         is_stale: false,
@@ -1144,7 +1305,15 @@ describe("App M1b integration", () => {
     });
     harness.setSources([postOutageSummary]);
     harness.setSourceState("src_burs", {
-      detail: makeDetail(postOutageSummary),
+      detail: makeDetail({
+        ...postOutageSummary,
+        latest_run_summary: {
+          new_count: 1,
+          changed_count: 0,
+          gone_count: 0,
+          total_events: 1,
+        },
+      }),
       records: {
         source_id: "src_burs",
         is_stale: false,
@@ -1517,6 +1686,1040 @@ describe("App M1b integration", () => {
   });
 });
 
+describe("App M2c Explore & Graduation integration", () => {
+  const EXPLORE_SCHEMA: RecordSchema = {
+    fields: [
+      { name: "id", type: "str", required: true, track_changes: true, label: "İlan No" },
+      { name: "title", type: "str", required: true, track_changes: true, label: "Burs Adı" },
+      { name: "stipend", type: "int", required: false, track_changes: true, label: "Aylık Tutar" },
+      { name: "views", type: "int", required: false, track_changes: false, label: "Görüntülenme" },
+      { name: "url", type: "url", required: false, track_changes: true, label: "Bağlantı" },
+    ],
+  };
+
+  function makeExploreSession(
+    overrides: Partial<ExploreSessionDTO> = {},
+  ): ExploreSessionDTO {
+    return {
+      session_id: "exp_01",
+      source_id: "src_new_burs",
+      state: "running",
+      goal: "Burs başlıkları ve aylık tutarlar",
+      feedback_note: null,
+      confirm_schema_reset: false,
+      snapshot_bundle_id: null,
+      candidate_spec: null,
+      preview_records: [],
+      preview_record_count: 0,
+      explorer_model: "test-explorer-model",
+      turns_used: 1,
+      total_tokens: 420,
+      failure_reason: null,
+      started_at: T_V2,
+      finished_at: null,
+      updated_at: T_V2,
+      ...overrides,
+    };
+  }
+
+  it("runs full M2c flow: + Kaynak ekle -> explore.updated (running -> awaiting_approval) -> Onayla -> Doğrulama 0/2 -> 1/2 -> Otomatik ($0)", async () => {
+    const startRequests: unknown[] = [];
+    const approveRequests: string[] = [];
+
+    const existingSummary = makeSummary({
+      source_id: "src_existing",
+      name: "Mevcut kaynak",
+      extractor_kind: "builtin",
+      graduation_state: "scripted",
+    });
+
+    const newExploringSummary = makeSummary({
+      source_id: "src_new_burs",
+      name: "Üniversite Burs Duyuruları",
+      seed_url: "https://burs.example.edu.tr/duyurular",
+      active_spec_version: null,
+      extractor_kind: null,
+      graduation_state: "exploring",
+      health_state: "healthy",
+      is_stale: false,
+      baseline_established: false,
+      active_record_count: 0,
+      probation_verified_runs: 0,
+      probation_required_runs: 2,
+      latest_explore_state: "running",
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+    });
+
+    const runningSession = makeExploreSession({
+      session_id: "exp_01",
+      source_id: "src_new_burs",
+      state: "running",
+      turns_used: 1,
+      total_tokens: 420,
+    });
+
+    const awaitingSummary: SourceSummaryDTO = {
+      ...newExploringSummary,
+      latest_explore_state: "awaiting_approval",
+    };
+
+    const awaitingSession = makeExploreSession({
+      session_id: "exp_01",
+      source_id: "src_new_burs",
+      state: "awaiting_approval",
+      turns_used: 3,
+      total_tokens: 1850,
+      preview_record_count: 2,
+      candidate_spec: {
+        version: 1,
+        record_schema: EXPLORE_SCHEMA,
+        record_key: ["id"],
+        expectations: {
+          min_records: 1,
+          can_be_empty: false,
+          max_drop_ratio: 0.7,
+          max_churn_ratio: 0.5,
+          min_key_overlap: 0.6,
+          min_fill_rate: 0.8,
+        },
+        extractor_kind: "code",
+        summary: "Ana tablodaki burs duyuruları id anahtarı ile çıkarıldı.",
+      },
+      preview_records: [
+        {
+          id: "BURS-101",
+          title: "Mühendislik Başarı Bursu",
+          stipend: 3500,
+          views: 412,
+          url: "https://burs.example.edu.tr/duyurular/101",
+        },
+        {
+          id: "BURS-102",
+          title: "Araştırma Görevlisi Desteği",
+          stipend: 4200,
+          views: 198,
+          url: "https://burs.example.edu.tr/duyurular/102",
+        },
+      ],
+    });
+
+    const prob0Summary = makeSummary({
+      source_id: "src_new_burs",
+      name: "Üniversite Burs Duyuruları",
+      seed_url: "https://burs.example.edu.tr/duyurular",
+      active_spec_version: 1,
+      extractor_kind: "code",
+      graduation_state: "probation",
+      health_state: "healthy",
+      is_stale: false,
+      baseline_established: false,
+      active_record_count: 0,
+      probation_verified_runs: 0,
+      probation_required_runs: 2,
+      latest_explore_state: "approved",
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+    });
+    const prob0Detail = makeDetail({
+      ...prob0Summary,
+      record_schema: EXPLORE_SCHEMA,
+      record_key: ["id"],
+      schema_locked: true,
+    });
+
+    const prob1Summary: SourceSummaryDTO = {
+      ...prob0Summary,
+      baseline_established: true,
+      active_record_count: 2,
+      probation_verified_runs: 1,
+      last_run_at: T_V2,
+      last_healthy_at: T_V2,
+      last_run_status: "ok",
+    };
+    const prob1Detail = makeDetail({
+      ...prob1Summary,
+      record_schema: EXPLORE_SCHEMA,
+      record_key: ["id"],
+      schema_locked: true,
+    });
+
+    const scriptedCodeSummary: SourceSummaryDTO = {
+      ...prob1Summary,
+      graduation_state: "scripted",
+      probation_verified_runs: 2,
+      last_run_at: T_V3,
+      last_healthy_at: T_V3,
+    };
+    const scriptedCodeDetail = makeDetail({
+      ...scriptedCodeSummary,
+      record_schema: EXPLORE_SCHEMA,
+      record_key: ["id"],
+      schema_locked: true,
+    });
+
+    const approvedRecords: RecordDTO[] = [
+      makeRecord({
+        record_key: "BURS-101",
+        data: {
+          id: "BURS-101",
+          title: "Mühendislik Başarı Bursu",
+          stipend: 3500,
+          views: 412,
+          url: "https://burs.example.edu.tr/duyurular/101",
+        },
+        first_seen: T_V2,
+        last_seen: T_V2,
+      }),
+    ];
+
+    const harness = createMockBackend({
+      sources: [existingSummary],
+      bySource: {
+        src_existing: {
+          detail: makeDetail(existingSummary),
+          records: {
+            source_id: "src_existing",
+            is_stale: false,
+            records: [makeRecord()],
+            total_count: 1,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_existing",
+            events: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+        },
+      },
+      handlers: {
+        onStartExplore: (body) => {
+          startRequests.push(body);
+          harness.setSources([existingSummary, newExploringSummary]);
+          harness.setSourceState("src_new_burs", {
+            detail: makeDetail({
+              ...newExploringSummary,
+              record_schema: null,
+              record_key: [],
+              schema_locked: false,
+            }),
+            exploreSession: runningSession,
+            records: {
+              source_id: "src_new_burs",
+              is_stale: false,
+              records: [],
+              total_count: 0,
+              next_cursor: null,
+            },
+            events: {
+              source_id: "src_new_burs",
+              events: [],
+              total_count: 0,
+              next_cursor: null,
+            },
+          });
+          const payload: ExploreStartResponse = {
+            source: newExploringSummary,
+            session: runningSession,
+          };
+          return makeJsonResponse(payload, 202);
+        },
+        onApproveSession: (sessionId) => {
+          approveRequests.push(sessionId);
+          const approvedSession: ExploreSessionDTO = {
+            ...awaitingSession,
+            state: "approved",
+          };
+          harness.setSources([existingSummary, prob0Summary]);
+          harness.setSourceState("src_new_burs", {
+            detail: prob0Detail,
+            exploreSession: approvedSession,
+            records: {
+              source_id: "src_new_burs",
+              is_stale: false,
+              records: [],
+              total_count: 0,
+              next_cursor: null,
+            },
+            events: {
+              source_id: "src_new_burs",
+              events: [],
+              total_count: 0,
+              next_cursor: null,
+            },
+          });
+          const response: ExploreApproveResponse = {
+            source: prob0Detail,
+            session: approvedSession,
+          };
+          return makeJsonResponse(response, 200);
+        },
+      },
+    });
+
+    const { container } = render(
+      <App invalidationDebounceMs={0} now={FIXED_NOW} />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Mevcut kaynak" }),
+      ).toBeInTheDocument();
+    });
+
+    act(() => {
+      harness.eventSources[0]?.emitOpen();
+    });
+
+    // Step 1: Click + Kaynak ekle in desktop sidebar
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Kaynak ekle" }));
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Yeni kaynak ekle" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("banner")).toHaveTextContent("Yeni kaynak ekle");
+
+    // Step 2: Fill form and submit
+    fireEvent.change(screen.getByLabelText("Kaynak adı"), {
+      target: { value: "Üniversite Burs Duyuruları" },
+    });
+    fireEvent.change(screen.getByLabelText("Sayfa URL'si"), {
+      target: { value: "https://burs.example.edu.tr/duyurular" },
+    });
+    fireEvent.change(screen.getByLabelText("Ne takip edilsin? (isteğe bağlı)"), {
+      target: { value: "Burs başlıkları ve aylık tutarlar" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sayfayı incele" }));
+
+    // Step 3: Running explore workspace shown, Şimdi kontrol et hidden (C5), no empty Kayıtlar tabs
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Üniversite Burs Duyuruları" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Sayfa inceleniyor")).toBeInTheDocument();
+    });
+    expect(startRequests).toEqual([
+      {
+        name: "Üniversite Burs Duyuruları",
+        seed_url: "https://burs.example.edu.tr/duyurular",
+        goal: "Burs başlıkları ve aylık tutarlar",
+      },
+    ]);
+    expect(screen.getByText(/Tur 1\/8 · 420 token/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Şimdi kontrol et" })).toBeNull();
+    expect(screen.queryByRole("tablist")).toBeNull();
+
+    // Step 4: Live explore.updated (running turn 2 -> awaiting_approval)
+    act(() => {
+      harness.eventSources[0]?.emitEvent({
+        v: 1,
+        event_id: "01JFA000000000000000001001",
+        ts: T_V2,
+        radar_id: null,
+        source_id: "src_new_burs",
+        run_id: null,
+        type: "explore.updated",
+        payload: {
+          session_id: "exp_01",
+          state: "running",
+          turns_used: 2,
+          total_tokens: 910,
+          preview_record_count: 0,
+          failure_reason: null,
+        },
+      });
+    });
+    expect(screen.getByText(/Tur 2\/8 · 910 token/)).toBeInTheDocument();
+
+    // Backend transitions to awaiting_approval and broadcasts SSE
+    harness.setSources([existingSummary, awaitingSummary]);
+    harness.setSourceState("src_new_burs", {
+      detail: makeDetail({
+        ...awaitingSummary,
+        record_schema: null,
+        record_key: [],
+        schema_locked: false,
+      }),
+      exploreSession: awaitingSession,
+      records: {
+        source_id: "src_new_burs",
+        is_stale: false,
+        records: [],
+        total_count: 0,
+        next_cursor: null,
+      },
+      events: {
+        source_id: "src_new_burs",
+        events: [],
+        total_count: 0,
+        next_cursor: null,
+      },
+    });
+
+    act(() => {
+      harness.eventSources[0]?.emitEvent({
+        v: 1,
+        event_id: "01JFA000000000000000001002",
+        ts: T_V2,
+        radar_id: null,
+        source_id: "src_new_burs",
+        run_id: null,
+        type: "explore.updated",
+        payload: {
+          session_id: "exp_01",
+          state: "awaiting_approval",
+          turns_used: 3,
+          total_tokens: 1850,
+          preview_record_count: 2,
+          failure_reason: null,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Çıkarılan Örnek Kayıtlar")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/şema kilidi/)).toBeInTheDocument();
+    expect(screen.getByText("Model notu")).toBeInTheDocument();
+    expect(
+      screen.getByText("Ana tablodaki burs duyuruları id anahtarı ile çıkarıldı."),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("table")).getByText("Mühendislik Başarı Bursu"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Şimdi kontrol et" })).toBeNull();
+
+    // Step 5: Approve preview -> Doğrulama 0/2 banner & header badge
+    fireEvent.click(
+      screen.getByRole("button", { name: "Onayla ve izlemeyi başlat" }),
+    );
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="probation"]'),
+      ).toHaveTextContent("Doğrulama 0/2:");
+    });
+    expect(approveRequests).toEqual(["exp_01"]);
+    expect(
+      container.querySelector('[data-graduation-badge="probation"]'),
+    ).toHaveTextContent("Doğrulama 0/2");
+    expect(
+      screen.getAllByRole("button", { name: "Şimdi kontrol et" }).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Step 6: Live graduation.changed -> Doğrulama 1/2
+    harness.setSources([existingSummary, prob1Summary]);
+    harness.setSourceState("src_new_burs", {
+      detail: prob1Detail,
+      records: {
+        source_id: "src_new_burs",
+        is_stale: false,
+        records: approvedRecords,
+        total_count: 1,
+        next_cursor: null,
+      },
+      events: {
+        source_id: "src_new_burs",
+        events: [],
+        total_count: 0,
+        next_cursor: null,
+      },
+    });
+    act(() => {
+      harness.eventSources[0]?.emitEvent({
+        v: 1,
+        event_id: "01JFA000000000000000001003",
+        ts: T_V2,
+        radar_id: null,
+        source_id: "src_new_burs",
+        run_id: "run_prob_1",
+        type: "graduation.changed",
+        payload: {
+          previous_state: "probation",
+          new_state: "probation",
+          probation_verified_runs: 1,
+          probation_required_runs: 2,
+          reason: "verified",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="probation"]'),
+      ).toHaveTextContent("Doğrulama 1/2:");
+      expect(
+        container.querySelector('[data-graduation-badge="probation"]'),
+      ).toHaveTextContent("Doğrulama 1/2");
+    });
+
+    // Step 7: Live graduation.changed -> scripted + code -> Otomatik ($0) & probation banner removed
+    harness.setSources([existingSummary, scriptedCodeSummary]);
+    harness.setSourceState("src_new_burs", {
+      detail: scriptedCodeDetail,
+      records: {
+        source_id: "src_new_burs",
+        is_stale: false,
+        records: approvedRecords,
+        total_count: 1,
+        next_cursor: null,
+      },
+      events: {
+        source_id: "src_new_burs",
+        events: [],
+        total_count: 0,
+        next_cursor: null,
+      },
+    });
+    act(() => {
+      harness.eventSources[0]?.emitEvent({
+        v: 1,
+        event_id: "01JFA000000000000000001004",
+        ts: T_V3,
+        radar_id: null,
+        source_id: "src_new_burs",
+        run_id: "run_prob_2",
+        type: "graduation.changed",
+        payload: {
+          previous_state: "probation",
+          new_state: "scripted",
+          probation_verified_runs: 2,
+          probation_required_runs: 2,
+          reason: "graduated",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-graduation-badge="scripted"]'),
+      ).toHaveTextContent("Otomatik ($0)");
+      expect(container.querySelector('[data-banner="probation"]')).toBeNull();
+    });
+  });
+
+  it("enforces strict D2: builtin scripted source does NOT render Otomatik ($0)", async () => {
+    const builtinSummary = makeSummary({
+      source_id: "src_builtin",
+      name: "Yerleşik kaynak",
+      extractor_kind: "builtin",
+      graduation_state: "scripted",
+    });
+
+    createMockBackend({
+      sources: [builtinSummary],
+      bySource: {
+        src_builtin: {
+          detail: makeDetail(builtinSummary),
+          records: {
+            source_id: "src_builtin",
+            is_stale: false,
+            records: [makeRecord()],
+            total_count: 1,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_builtin",
+            events: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+        },
+      },
+    });
+
+    const { container } = render(
+      <App invalidationDebounceMs={0} now={FIXED_NOW} />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Yerleşik kaynak" }),
+      ).toBeInTheDocument();
+    });
+
+    expect(container.querySelector("[data-graduation-badge]")).toBeNull();
+    expect(container.textContent).not.toContain("Otomatik ($0)");
+    expect(container.querySelector('[data-banner="probation"]')).toBeNull();
+  });
+
+  it("enforces C5 across exploring sub-states and preserves read-only Kayıtlar below Canary failure diff_table", async () => {
+    // 1. Brand-new failed exploring source (active_spec_version === null): hides Şimdi kontrol et & tabs
+    const failedSummary = makeSummary({
+      source_id: "src_failed_new",
+      name: "Hatalı yeni kaynak",
+      active_spec_version: null,
+      extractor_kind: null,
+      graduation_state: "exploring",
+      latest_explore_state: "failed",
+      baseline_established: false,
+      active_record_count: 0,
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+    });
+    const failedSession = makeExploreSession({
+      session_id: "exp_fail",
+      source_id: "src_failed_new",
+      state: "failed",
+      failure_reason: "sandbox dry-run returned zero records",
+    });
+
+    const canaryFailure: ProbationVerificationDTO = {
+      verification_id: "ver_fail_01",
+      source_id: "src_canary_ret",
+      spec_version: 1,
+      run_id: "run_canary_fail",
+      bundle_id: "bnd_01",
+      record_set_fingerprint: "fp_abc",
+      outcome: "failed",
+      overlap_score: 0.4,
+      grounded_canary_count: 2,
+      canary_model: "canary-model",
+      used_distinct_model: true,
+      llm_calls: 1,
+      total_tokens: 900,
+      diff_table: [
+        {
+          key: "SCH-2026-01",
+          field: "stipend",
+          canary_value: 2500,
+          extractor_value: 2200,
+          status: "mismatch",
+        },
+      ],
+      detail: "Stipend mismatch on SCH-2026-01",
+      created_at: T_V3,
+    };
+
+    const canaryReturnSummary = makeSummary({
+      source_id: "src_canary_ret",
+      name: "Canary dönüş kaynağı",
+      active_spec_version: 1,
+      extractor_kind: "code",
+      graduation_state: "exploring",
+      latest_explore_state: null,
+      active_record_count: 1,
+      last_run_at: T_V3,
+      last_healthy_at: T_V2,
+      last_run_status: "ok",
+    });
+
+    createMockBackend({
+      sources: [failedSummary, canaryReturnSummary],
+      bySource: {
+        src_failed_new: {
+          detail: makeDetail({
+            ...failedSummary,
+            record_schema: null,
+            record_key: [],
+            schema_locked: false,
+          }),
+          exploreSession: failedSession,
+          records: {
+            source_id: "src_failed_new",
+            is_stale: false,
+            records: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_failed_new",
+            events: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+        },
+        src_canary_ret: {
+          detail: makeDetail({
+            ...canaryReturnSummary,
+            schema_locked: true,
+            latest_probation_failure: canaryFailure,
+          }),
+          exploreSession: null,
+          probation: {
+            source_id: "src_canary_ret",
+            active_spec_version: 1,
+            graduation_state: "exploring",
+            probation_verified_runs: 0,
+            probation_required_runs: 2,
+            verifications: [canaryFailure],
+            latest_failure: canaryFailure,
+          },
+          records: {
+            source_id: "src_canary_ret",
+            is_stale: false,
+            records: [makeRecord({ record_key: "SCH-2026-01" })],
+            total_count: 1,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_canary_ret",
+            events: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+        },
+      },
+    });
+
+    render(<App invalidationDebounceMs={0} now={FIXED_NOW} />);
+
+    // Brand-new failed exploring source
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Sayfa incelemesi tamamlanamadı\./),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("button", { name: /Şimdi kontrol et|Kontrol ediliyor/ }),
+    ).toBeNull();
+    expect(screen.queryByRole("tablist")).toBeNull();
+
+    // Switch to Canary failure return source
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    fireEvent.click(
+      within(sidebar).getByRole("button", { name: /Canary dönüş kaynağı/ }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Bağımsız Doğrulama Karşılaştırma Tablosu"),
+      ).toBeInTheDocument();
+    });
+
+    // Strict C5: Şimdi kontrol et still hidden on Canary failure return
+    expect(
+      screen.queryByRole("button", { name: /Şimdi kontrol et|Kontrol ediliyor/ }),
+    ).toBeNull();
+
+    // Diff table rendered AND read-only Kayıtlar tab + records table preserved below!
+    const tables = screen.getAllByRole("table");
+    expect(tables).toHaveLength(2);
+    expect(within(tables[0]!).getByText("Farklı")).toBeInTheDocument();
+    expect(screen.getByRole("tablist")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Kayıtlar/ })).toBeInTheDocument();
+    expect(
+      within(tables[1]!).getByText("Lisansüstü Robotik Bursu"),
+    ).toBeInTheDocument();
+  });
+
+  it("renders sandbox_unavailable header badge and banner while preserving Sağlıklı", async () => {
+    const sandboxSummary = makeSummary({
+      source_id: "src_sandbox",
+      name: "Sandbox kaynağı",
+      extractor_kind: "code",
+      graduation_state: "scripted",
+      health_state: "healthy",
+      is_stale: false,
+      last_run_at: T_V3,
+      last_healthy_at: T_V2,
+      last_run_status: "sandbox_unavailable",
+    });
+
+    createMockBackend({
+      sources: [sandboxSummary],
+      bySource: {
+        src_sandbox: {
+          detail: makeDetail({
+            ...sandboxSummary,
+            last_error_message: "Docker daemon socket inaccessible",
+          }),
+          records: {
+            source_id: "src_sandbox",
+            is_stale: false,
+            records: [makeRecord()],
+            total_count: 1,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_sandbox",
+            events: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+        },
+      },
+    });
+
+    const { container } = render(
+      <App invalidationDebounceMs={0} now={FIXED_NOW} />,
+    );
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="sandbox-unavailable"]'),
+      ).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText(/Docker sandbox ortamına ulaşılamadı\./),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Docker daemon socket inaccessible"),
+    ).toBeInTheDocument();
+    expect(container.querySelector(".page-head .st.warn")).toHaveTextContent(
+      "Sandbox erişilemiyor",
+    );
+    expect(container.querySelector(".page-head .st.ok")).toHaveTextContent(
+      "Sağlıklı",
+    );
+  });
+
+  it("deletes an unapproved exploring source and transitions cleanly to remaining source or empty workspace", async () => {
+    const deletedIds: string[] = [];
+    const unapprovedSummary = makeSummary({
+      source_id: "src_unapproved",
+      name: "Onaysız taslak",
+      active_spec_version: null,
+      extractor_kind: null,
+      graduation_state: "exploring",
+      latest_explore_state: "failed",
+      baseline_established: false,
+      active_record_count: 0,
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+    });
+    const remainingSummary = makeSummary({
+      source_id: "src_keep",
+      name: "Kalan kaynak",
+      extractor_kind: "builtin",
+      graduation_state: "scripted",
+    });
+
+    const harness = createMockBackend({
+      sources: [unapprovedSummary, remainingSummary],
+      bySource: {
+        src_unapproved: {
+          detail: makeDetail({
+            ...unapprovedSummary,
+            record_schema: null,
+            record_key: [],
+            schema_locked: false,
+          }),
+          exploreSession: makeExploreSession({
+            session_id: "exp_del",
+            source_id: "src_unapproved",
+            state: "failed",
+            failure_reason: "Fetch returned HTTP 404",
+          }),
+          records: {
+            source_id: "src_unapproved",
+            is_stale: false,
+            records: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_unapproved",
+            events: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+        },
+        src_keep: {
+          detail: makeDetail(remainingSummary),
+          records: {
+            source_id: "src_keep",
+            is_stale: false,
+            records: [makeRecord()],
+            total_count: 1,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_keep",
+            events: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+        },
+      },
+      handlers: {
+        onDeleteSource: (sourceId) => {
+          deletedIds.push(sourceId);
+          harness.deleteSourceState(sourceId);
+          return new Response(null, { status: 204 });
+        },
+      },
+    });
+
+    const firstRender = render(
+      <App invalidationDebounceMs={0} now={FIXED_NOW} />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Onaysız taslak" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Kaynağı sil" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Kalan kaynak" }),
+      ).toBeInTheDocument();
+    });
+    expect(deletedIds).toEqual(["src_unapproved"]);
+    firstRender.unmount();
+
+    // Now test deleting the ONLY source -> empty workspace with + Kaynak ekle CTA
+    const soleHarness = createMockBackend({
+      sources: [unapprovedSummary],
+      bySource: {
+        src_unapproved: {
+          detail: makeDetail({
+            ...unapprovedSummary,
+            record_schema: null,
+            record_key: [],
+            schema_locked: false,
+          }),
+          exploreSession: makeExploreSession({
+            session_id: "exp_del_sole",
+            source_id: "src_unapproved",
+            state: "failed",
+            failure_reason: "Fetch returned HTTP 404",
+          }),
+          records: {
+            source_id: "src_unapproved",
+            is_stale: false,
+            records: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_unapproved",
+            events: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+        },
+      },
+      handlers: {
+        onDeleteSource: (sourceId) => {
+          soleHarness.deleteSourceState(sourceId);
+          return new Response(null, { status: 204 });
+        },
+      },
+    });
+
+    render(<App invalidationDebounceMs={0} now={FIXED_NOW} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Kaynağı sil" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Kaynağı sil" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Henüz izlenen kaynak yok/i),
+      ).toBeInTheDocument();
+    });
+
+    // Empty workspace offers + Kaynak ekle CTA that opens ExploreCreatePanel
+    const main = screen.getByRole("main");
+    fireEvent.click(within(main).getByRole("button", { name: "Kaynak ekle" }));
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Yeni kaynak ekle" }),
+    ).toBeInTheDocument();
+  });
+
+  it("honors authoritative server latest_run_summary (m2) and keeps sync create errors inside ExploreCreatePanel only (D3)", async () => {
+    const serverSummary: LatestRunSummaryDTO = {
+      new_count: 30,
+      changed_count: 25,
+      gone_count: 10,
+      total_events: 65,
+    };
+    const bigSummary = makeSummary({
+      source_id: "src_big",
+      name: "Büyük liste",
+      active_record_count: 55,
+      last_run_at: T_V2,
+      last_healthy_at: T_V2,
+    });
+
+    createMockBackend({
+      sources: [bigSummary],
+      bySource: {
+        src_big: {
+          detail: makeDetail({
+            ...bigSummary,
+            latest_run_summary: serverSummary,
+          }),
+          records: {
+            source_id: "src_big",
+            is_stale: false,
+            records: [makeRecord()],
+            total_count: 55,
+            next_cursor: "rec_next",
+          },
+          events: {
+            source_id: "src_big",
+            events: [
+              makeEvent({
+                event_id: "evt_sample_1",
+                source_id: "src_big",
+                kind: "new",
+                created_at: T_V2,
+              }),
+            ],
+            total_count: 65,
+            next_cursor: "evt_next",
+          },
+        },
+      },
+      handlers: {
+        onStartExplore: () =>
+          makeJsonResponse(
+            { detail: "Başka bir kaynak incelemesi zaten sürüyor" },
+            409,
+          ),
+      },
+    });
+
+    render(<App invalidationDebounceMs={0} now={FIXED_NOW} />);
+
+    // Authoritative server summary (65 events) wins over page-1 slice (1 event)
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", {
+          name: /Son kontrolde: 30 yeni · 25 değişti · 10 kalktı/,
+        }),
+      ).toBeInTheDocument();
+    });
+
+    // Open create panel and trigger 409 sync error -> ONLY 1 alert (inline form alert, no duplicate fallback banner)
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Kaynak ekle" }));
+    fireEvent.change(screen.getByLabelText("Kaynak adı"), {
+      target: { value: "Çakışan kaynak" },
+    });
+    fireEvent.change(screen.getByLabelText("Sayfa URL'si"), {
+      target: { value: "https://example.edu.tr/list" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sayfayı incele" }));
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toHaveTextContent(
+        "Başka bir kaynak incelemesi zaten sürüyor",
+      );
+    });
+    // Form preserves user inputs on sync error
+    expect(screen.getByLabelText("Kaynak adı")).toHaveValue("Çakışan kaynak");
+  });
+});
+
 describe("Static CSS & Component Hygiene Audit", () => {
   it("imports both tokens.css and app.css from main.tsx and verifies app.css has zero hex/rgb/hsl/font/CDN literals and required layout contracts", async () => {
     const { fs, path, srcDir } = await loadNodeModules();
@@ -1553,6 +2756,12 @@ describe("Static CSS & Component Hygiene Audit", () => {
     expect(css).toContain(".toolbar-summary-prefix");
     expect(css).toContain(".tbl-wrap");
     expect(css).toContain(".cards");
+    expect(css).toContain(".nav-add");
+    expect(css).toContain(".mbar-add");
+    expect(css).toContain(".grad-dot");
+    expect(css).toContain(".explore-create-panel");
+    expect(css).toContain(".explore-workspace");
+    expect(css).toContain(".explore-diff-tbl");
 
     // Specific layout & accessibility invariants verified in review:
     // 1. Table cell helpers outrank `.tbl tbody td` / `.tbl thead th` specificity
@@ -1576,6 +2785,19 @@ describe("Static CSS & Component Hygiene Audit", () => {
     expect(css).toMatch(
       /\.tbl\s+tbody\s+tr\.row--new\s+td:first-child::before[\s\S]*background-color\s*:\s*var\(--mark\)/,
     );
+    // 7. Danger quiet button outranks `.btn.quiet` specificity (0,3,0 vs 0,2,0) — no bare `.explore-btn-danger`
+    expect(css).toMatch(
+      /\.btn\.quiet\.explore-btn-danger\s*\{[^}]*color\s*:\s*var\(--danger\)/,
+    );
+    expect(css).toMatch(
+      /\.btn\.quiet\.explore-btn-danger:hover:not\(:disabled\)\s*\{[^}]*background-color\s*:\s*var\(--banner-danger-bg\)/,
+    );
+    expect(css).not.toMatch(/(?:^|[\s,}])\.explore-btn-danger\b/);
+    // 8. Untracked schema field row preserves AA contrast (mutes field name only, never row opacity)
+    expect(css).toMatch(
+      /\.explore-field-item--untracked\s+\.explore-field-name\s*\{[^}]*color\s*:\s*var\(--muted\)/,
+    );
+    expect(css).not.toMatch(/\.explore-field-item--untracked\s*\{[^}]*opacity\s*:/);
 
     // --mark MUST NEVER be assigned to normal text color (only icons .i / svg or non-text properties)
     const ruleRegex = /([^{}]+)\{([^{}]+)\}/g;
