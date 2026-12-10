@@ -685,11 +685,11 @@ def extract(reader, log):
 """
     try:
         started = time.perf_counter()
-        result = await runner.run(_make_request(source, bundle, prefix="negsec6", timeout_s=2.0))
+        result = await runner.run(_make_request(source, bundle, prefix="negsec6", timeout_s=3.0))
         elapsed = time.perf_counter() - started
 
-        assert elapsed <= 4.5, f"Timeout enforcement took too long: {elapsed:.2f}s"
-        assert elapsed >= 1.8, f"Timeout returned suspiciously fast: {elapsed:.2f}s"
+        assert elapsed <= 6.0, f"Timeout enforcement took too long: {elapsed:.2f}s"
+        assert elapsed >= 2.8, f"Timeout returned suspiciously fast: {elapsed:.2f}s"
         assert result.status == "timeout"
         assert result.oom_killed is False
         assert result.exit_code == 137

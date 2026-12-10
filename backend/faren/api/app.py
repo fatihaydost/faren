@@ -47,7 +47,12 @@ from faren.fetch.ssrf import (
     parse_dev_loopback_origins,
 )
 from faren.llm.budget_store import SqliteTokenBudgetStore
-from faren.sandbox.base import SandboxRunner
+from faren.sandbox.base import (
+    SandboxConfigurationError,
+    SandboxRequest,
+    SandboxRunner,
+    SandboxRunResult,
+)
 from faren.sandbox.builtin_runner import BuiltinExtractorRunner
 from faren.sandbox.dispatcher import DispatchingSandboxRunner
 from faren.sandbox.docker_config import DockerSandboxConfig
@@ -78,6 +83,29 @@ _M1_DTO_MODELS: tuple[type[Any], ...] = (
     RunTriggerRequest,
     RunTriggerResponse,
 )
+
+
+class _UnavailableCodeSandboxRunner:
+    """Fail-closed ``SandboxRunner`` used when sandbox pin/config validation fails at startup."""
+
+    def __init__(self, reason: str) -> None:
+        self._reason = reason
+
+    async def run(self, request: SandboxRequest) -> SandboxRunResult:
+        if request.extractor.kind != "code":
+            raise SandboxConfigurationError(
+                f"_UnavailableCodeSandboxRunner only accepts extractor kind='code', "
+                f"got {request.extractor.kind!r}"
+            )
+        return SandboxRunResult(
+            status="sandbox_unavailable",
+            records=[],
+            logs=[],
+            exit_code=-1,
+            oom_killed=False,
+            duration_s=0.0,
+            stderr_tail=self._reason,
+        )
 
 
 def _validate_bind_port(bind_port: int) -> int:
@@ -359,17 +387,29 @@ def create_app(
                         active_docker_runner = docker_runner
                     else:
                         sandbox_semaphore = asyncio.Semaphore(DEFAULT_MAX_CONCURRENT_SANDBOXES)
-                        docker_config = DockerSandboxConfig.from_env(
-                            resolved_sandbox_run_dir,
-                            persisted_image_id_path=persisted_image_id_path,
-                            docker_bin=docker_bin,
-                        )
-                        created_docker_runner = DockerSandboxRunner(
-                            config=docker_config,
-                            reader_factory=snapshot_store.open_reader,
-                            semaphore=sandbox_semaphore,
-                        )
-                        active_docker_runner = created_docker_runner
+                        try:
+                            docker_config = DockerSandboxConfig.from_env(
+                                resolved_sandbox_run_dir,
+                                persisted_image_id_path=persisted_image_id_path,
+                                docker_bin=docker_bin,
+                            )
+                        except ValueError as cfg_exc:
+                            reason = (
+                                f"Invalid Docker sandbox configuration/pin "
+                                f"(rebuild with `uv run faren sandbox build`): {cfg_exc}"
+                            )
+                            logger.error(
+                                "%s; continuing with built-in extractors available",
+                                reason,
+                            )
+                            active_docker_runner = _UnavailableCodeSandboxRunner(reason)
+                        else:
+                            created_docker_runner = DockerSandboxRunner(
+                                config=docker_config,
+                                reader_factory=snapshot_store.open_reader,
+                                semaphore=sandbox_semaphore,
+                            )
+                            active_docker_runner = created_docker_runner
 
                     reap_fn = getattr(active_docker_runner, "reap_orphans", None)
                     if callable(reap_fn):

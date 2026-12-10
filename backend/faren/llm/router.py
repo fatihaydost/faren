@@ -865,7 +865,8 @@ class LLMRouter:
                             raise
                         except Exception as reserve_exc:
                             scrubbed_reserve = redact_secrets(
-                                f"Failed to reserve LLM token budget: {reserve_exc}",
+                                f"Failed to reserve LLM token budget "
+                                f"({type(reserve_exc).__name__}): {reserve_exc}",
                                 _active_secrets(),
                             )
                             raise LLMBudgetPersistenceError(scrubbed_reserve) from None
@@ -946,7 +947,7 @@ class LLMRouter:
                             except Exception as fin_exc:
                                 scrubbed_fin_msg = redact_secrets(
                                     f"Failed to finalize LLM budget reservation "
-                                    f"{reservation_id}: {fin_exc}",
+                                    f"{reservation_id} ({type(fin_exc).__name__}): {fin_exc}",
                                     _active_secrets(),
                                 )
                                 if try_unwinding:

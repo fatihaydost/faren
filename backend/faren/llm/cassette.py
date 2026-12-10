@@ -49,14 +49,19 @@ _AUTH_JSON_KEY_RE: re.Pattern[str] = re.compile(
     r'(?i)"\s*(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)\s*"\s*:'
 )
 _AUTH_HEADER_RE: re.Pattern[str] = re.compile(
-    r"(?i)\b(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
-    r"\s*:\s*(?:(?:bearer|basic)\s+)?(?:\[REDACTED\]|[^\s'\"`,;}\])<>\\]+)"
+    r"(?i)\b(?:authorization|proxy-authorization)\s*:\s*"
+    r"(?:(?:bearer|basic)\s+)?(?:\[REDACTED\]|[^\s'\"`,;}\])<>\\]+)"
+)
+_SECRET_CUSTOM_HEADER_RE: re.Pattern[str] = re.compile(
+    r"(?i)\b(?:x-api-key|x-auth-token)\s*[:=]\s*['\"]?"
+    r"(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>\\]))[^\s'\"`,;}\])<>\\]+"
 )
 _UNREDACTED_BEARER_RE: re.Pattern[str] = re.compile(
     r"(?i)\bBearer\s+(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>\\]))[^\s'\"`,;}\])<>\\]+"
 )
-_UNREDACTED_BASIC_RE: re.Pattern[str] = re.compile(
-    r"(?i)\bBasic\s+(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>\\]))[^\s'\"`,;}\])<>\\]+"
+_UNREDACTED_BASIC_HEADER_RE: re.Pattern[str] = re.compile(
+    r"(?i)\b(?:authorization|proxy-authorization)['\"]?\s*[:=]\s*['\"]?"
+    r"Basic\s+(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>\\]))[^\s'\"`,;}\])<>\\]+"
 )
 _PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
     r"(?<![A-Za-z0-9._-])"
@@ -170,13 +175,17 @@ def assert_cassette_json_safe(serialized_json: str, *, secrets: Iterable[str] = 
         )
     if _AUTH_HEADER_RE.search(serialized_json) is not None:
         raise ValueError("Refusing to persist cassette: secret header value detected in JSON")
+    if _SECRET_CUSTOM_HEADER_RE.search(serialized_json) is not None:
+        raise ValueError(
+            "Refusing to persist cassette: unredacted secret header value detected in JSON"
+        )
     if _UNREDACTED_BEARER_RE.search(serialized_json) is not None:
         raise ValueError(
             "Refusing to persist cassette: unredacted Bearer token detected in serialized JSON"
         )
-    if _UNREDACTED_BASIC_RE.search(serialized_json) is not None:
+    if _UNREDACTED_BASIC_HEADER_RE.search(serialized_json) is not None:
         raise ValueError(
-            "Refusing to persist cassette: unredacted Basic token detected in serialized JSON"
+            "Refusing to persist cassette: unredacted Basic auth header detected in serialized JSON"
         )
     if _PROVIDER_KEY_RE.search(serialized_json) is not None:
         raise ValueError(

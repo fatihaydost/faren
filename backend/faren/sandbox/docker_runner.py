@@ -848,15 +848,36 @@ class DockerSandboxRunner:
                 f"reader_factory must return SnapshotReader, got {type(reader).__name__}"
             )
 
-        staged = await asyncio.to_thread(
-            prepare_run_dir,
-            run_base_dir=self._config.run_base_dir,
-            run_id=request.run_id,
-            extractor_source=extractor_source,
-            bundle=isolated_snapshot,
-            reader=reader,
-            max_records=request.max_records,
+        prep_task = asyncio.create_task(
+            asyncio.to_thread(
+                prepare_run_dir,
+                run_base_dir=self._config.run_base_dir,
+                run_id=request.run_id,
+                extractor_source=extractor_source,
+                bundle=isolated_snapshot,
+                reader=reader,
+                max_records=request.max_records,
+            )
         )
+        try:
+            staged = await asyncio.shield(prep_task)
+        except BaseException:
+
+            def _cleanup_late_staged(completed: asyncio.Task[StagedRunDir]) -> None:
+                if completed.cancelled():
+                    return
+                try:
+                    late_staged = completed.result()
+                except BaseException:
+                    return
+                late_cleanup = asyncio.create_task(
+                    asyncio.to_thread(cleanup_run_dir, late_staged.run_dir)
+                )
+                self._background_cleanup_tasks.add(late_cleanup)
+                late_cleanup.add_done_callback(self._background_cleanup_tasks.discard)
+
+            prep_task.add_done_callback(_cleanup_late_staged)
+            raise
 
         container_launched = False
         may_have_pending_create = False

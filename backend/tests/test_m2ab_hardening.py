@@ -435,7 +435,7 @@ async def test_m2b_m3_router_wraps_validator_timeout_and_budget_db_errors() -> N
 
 
 def test_m2b_m4_redacts_basic_and_non_authorization_secret_headers() -> None:
-    """M2b m4: Basic auth and x-api-key/api-key/proxy-authorization headers are scrubbed."""
+    """M2b m4: header/JSON/dict secrets scrub cleanly while plain 'basic' prose stays intact."""
     from faren.llm import (
         ModelTarget,
         OpenAICompatTransport,
@@ -455,6 +455,33 @@ def test_m2b_m4_redacts_basic_and_non_authorization_secret_headers() -> None:
     assert "proxytoken999" not in scrubbed
     assert "authtok888" not in scrubbed
 
+    # Quoted JSON, Python dict repr, and quoted header forms must be scrubbed (Fable I2, Opus W2).
+    for quoted_sample, secret_val in (
+        ("headers={'x-api-key': 'supersecretvalue123'}", "supersecretvalue123"),
+        ('{"x-api-key": "supersecretvalue456"}', "supersecretvalue456"),
+        ('x-api-key: "supersecretvalue789"', "supersecretvalue789"),
+        ('{"Authorization": "Basic dXNlcjpwYXNz"}', "dXNlcjpwYXNz"),
+        ("headers={'Proxy-Authorization': 'Basic cHJveHk6cGFzcw=='}", "cHJveHk6cGFzcw=="),
+    ):
+        redacted_quoted = redact_secrets(quoted_sample)
+        assert secret_val not in redacted_quoted, quoted_sample
+        assert "[REDACTED]" in redacted_quoted
+
+    # Plain English prose containing "basic" or "Basic" must stay intact (Fable I1, Opus F1/W1).
+    for prose in (
+        "Use basic selectors to find rows",
+        "Basic validation failed for field title",
+        "The basic idea is simple",
+        "Here is a basic summary of records",
+    ):
+        assert redact_secrets(prose) == prose
+
+    # Cassette safety guard must allow natural-language prose mentioning "basic" or "api-key:"
+    # while still refusing secret header keys and header-context Basic / X-API-Key values.
+    assert_cassette_json_safe('{"response": {"content": "The basic idea is simple"}}')
+    assert_cassette_json_safe('{"content": "Extract basic information from the page"}')
+    assert_cassette_json_safe('{"content": "the api-key: field is shown"}')
+
     transport = OpenAICompatTransport(
         default_headers={
             "Authorization": "Basic ZGVmYXVsdGJhc2lj",
@@ -472,8 +499,38 @@ def test_m2b_m4_redacts_basic_and_non_authorization_secret_headers() -> None:
 
     with pytest.raises(ValueError, match="x-api-key|secret header"):
         assert_cassette_json_safe('{"headers": {"X-API-Key": "abc"}}')
-    with pytest.raises(ValueError, match="Basic"):
-        assert_cassette_json_safe('{"note": "Basic dXNlcjpwYXNz"}')
+    with pytest.raises(ValueError, match="secret header|Basic"):
+        assert_cassette_json_safe('{"note": "Authorization: Basic dXNlcjpwYXNz"}')
+    with pytest.raises(ValueError, match="secret header"):
+        assert_cassette_json_safe('{"note": "X-API-Key: supersecret999"}')
+
+
+def _write_corrupt_pin_file(db_path: Path) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    (db_path.parent / SANDBOX_IMAGE_ID_FILENAME).write_text("corrupt-pin\n", encoding="utf-8")
+
+
+async def test_m2a_m2_corrupt_pin_keeps_app_up_and_fails_code_runner_closed(
+    tmp_path: Path,
+) -> None:
+    """Fable m2 / Opus W3: corrupt sandbox-image-id degrades code runner without crashing app."""
+    db_path = tmp_path / "corrupt_pin_data" / "faren.db"
+    _write_corrupt_pin_file(db_path)
+
+    app = create_app(db_path=db_path, llm=ForbiddenLLM())
+    async with _lifespan_client(app) as client:
+        assert (await client.get("/api/health")).status_code == 200
+        bundle, _ = _sample_bundle()
+        res = await app.state.sandbox_runner.run(
+            SandboxRequest(
+                run_id="run_corrupt_pin",
+                snapshot=bundle,
+                extractor=ExtractorCode(source="def extract(reader, log):\n    return []\n"),
+                timeout_s=5.0,
+            )
+        )
+        assert res.status == "sandbox_unavailable"
+        assert "Invalid Docker sandbox configuration/pin" in res.stderr_tail
 
 
 async def test_m2b_m6_openai_transport_uses_trust_env_false(
