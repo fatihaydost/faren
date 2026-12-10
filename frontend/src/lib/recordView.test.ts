@@ -1,0 +1,1204 @@
+import { describe, expect, it } from "vitest";
+
+import type { components } from "../api/generated";
+import {
+  areTimestampsSameRun,
+  formatDateTr,
+  formatDisplayUrl,
+  formatFieldValue,
+  formatTimestampTr,
+  isSafeHttpUrl,
+} from "./format";
+import {
+  deriveLatestRunDiffs,
+  deriveSourceOperationalState,
+  deriveTableColumns,
+  filterRecords,
+  formatLatestRunSummaryTr,
+  getConnectionStatusLabelTr,
+  getFieldLabel,
+  getHealthLabelTr,
+  getIncidentReason,
+  getRecordTitle,
+  getRecordUrl,
+  groupEventsByRun,
+  parseBulkSummaryCounts,
+} from "./recordView";
+
+type SourceDetailDTO = components["schemas"]["SourceDetailDTO"];
+type RecordDTO = components["schemas"]["RecordDTO"];
+type ChangeEventDTO = components["schemas"]["ChangeEventDTO"];
+type RecordSchema = components["schemas"]["RecordSchema"];
+type FieldDef = components["schemas"]["FieldDef"];
+
+const FIXTURE_SCHEMA: RecordSchema = {
+  fields: [
+    { name: "id", type: "str", required: true, track_changes: true },
+    { name: "title", type: "str", required: true, track_changes: true },
+    { name: "deadline", type: "date", required: true, track_changes: true },
+    { name: "stipend", type: "int", required: true, track_changes: true },
+    { name: "url", type: "url", required: true, track_changes: true },
+    { name: "views_text", type: "str", required: false, track_changes: false },
+  ],
+};
+
+function makeSourceDetail(
+  overrides: Partial<SourceDetailDTO> = {},
+): SourceDetailDTO {
+  return {
+    source_id: "src_scholarships",
+    name: "Burs Duyuruları",
+    seed_url: "http://127.0.0.1:8765/announcements",
+    active_spec_version: 1,
+    graduation_state: "scripted",
+    health_state: "healthy",
+    is_stale: false,
+    baseline_established: true,
+    consecutive_suspect_runs: 0,
+    active_record_count: 6,
+    last_run_at: "2026-12-10T09:42:00.123456Z",
+    last_healthy_at: "2026-12-10T09:42:00.123456Z",
+    last_run_status: "ok",
+    record_key: ["id"],
+    record_schema: FIXTURE_SCHEMA,
+    last_error_message: null,
+    ...overrides,
+  };
+}
+
+function makeRecord(overrides: Partial<RecordDTO> = {}): RecordDTO {
+  return {
+    record_key: "ann-01",
+    data: {
+      id: "ann-01",
+      title: "TÜBİTAK Lisansüstü Bursu",
+      deadline: "2026-12-15",
+      stipend: 2200,
+      url: "http://127.0.0.1:8765/announcements/ann-01",
+      views_text: "142 görüntülenme",
+    },
+    status: "active",
+    first_seen: "2026-12-09T08:00:00.000000Z",
+    last_seen: "2026-12-10T09:42:00.123456Z",
+    ...overrides,
+  };
+}
+
+function makeChangeEvent(
+  overrides: Partial<ChangeEventDTO> = {},
+): ChangeEventDTO {
+  return {
+    event_id: "evt_01",
+    source_id: "src_scholarships",
+    run_id: "run_v2",
+    record_key: "ann-01",
+    kind: "changed",
+    changed_fields: ["stipend"],
+    before: {
+      id: "ann-01",
+      title: "TÜBİTAK Lisansüstü Bursu",
+      deadline: "2026-12-15",
+      stipend: 1800,
+      url: "http://127.0.0.1:8765/announcements/ann-01",
+    },
+    after: {
+      id: "ann-01",
+      title: "TÜBİTAK Lisansüstü Bursu",
+      deadline: "2026-12-15",
+      stipend: 2200,
+      url: "http://127.0.0.1:8765/announcements/ann-01",
+    },
+    quarantined: false,
+    created_at: "2026-12-10T09:42:00.123456Z",
+    ...overrides,
+  };
+}
+
+describe("format utilities", () => {
+  describe("isSafeHttpUrl", () => {
+    it("accepts valid http and https URLs", () => {
+      expect(isSafeHttpUrl("http://127.0.0.1:8765/announcements")).toBe(true);
+      expect(isSafeHttpUrl("https://burs.example.org/duyuru?id=42#detay")).toBe(
+        true,
+      );
+      expect(isSafeHttpUrl("HTTPS://EXAMPLE.ORG/path")).toBe(true);
+    });
+
+    it("rejects XSS protocols, non-http schemes, relative paths, whitespace, and non-strings", () => {
+      const unsafeValues: unknown[] = [
+        "javascript:alert(1)",
+        "JavaScript:alert(document.cookie)",
+        "javascript:\nalert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+        "file:///etc/passwd",
+        "ftp://example.org/file.csv",
+        "//evil.example/payload",
+        "/announcements/ann-01",
+        "announcements/ann-01",
+        "example.org/announcements",
+        "http:example.org",
+        "http://",
+        "https://",
+        " https://example.org",
+        "https://example.org ",
+        "https://example.org/\nfoo",
+        "",
+        "   ",
+        null,
+        undefined,
+        42,
+        { href: "https://example.org" },
+      ];
+
+      for (const value of unsafeValues) {
+        expect(isSafeHttpUrl(value)).toBe(false);
+      }
+    });
+  });
+
+  describe("formatDisplayUrl", () => {
+    it("formats host, non-default port, path, and query cleanly", () => {
+      expect(formatDisplayUrl("http://127.0.0.1:8765/announcements")).toBe(
+        "127.0.0.1:8765/announcements",
+      );
+      expect(formatDisplayUrl("https://burs.example.org/duyurular/")).toBe(
+        "burs.example.org/duyurular",
+      );
+      expect(formatDisplayUrl("https://burs.example.org/")).toBe(
+        "burs.example.org",
+      );
+      expect(formatDisplayUrl("https://burs.example.org:443/liste?s=2")).toBe(
+        "burs.example.org/liste?s=2",
+      );
+    });
+
+    it("falls back cleanly on unparseable strings", () => {
+      expect(formatDisplayUrl("  not a url  ")).toBe("not a url");
+    });
+  });
+
+  describe("formatDateTr", () => {
+    it("formats ISO date-only strings in Turkish without timezone drift", () => {
+      expect(formatDateTr("2026-12-15")).toBe("15 Ara 2026");
+      expect(formatDateTr("2026-10-01")).toBe("1 Eki 2026");
+    });
+
+    it("formats valid ISO timestamps in Turkish", () => {
+      const localNoon = new Date(2026, 11, 15, 12, 0, 0).toISOString();
+      expect(formatDateTr(localNoon)).toBe("15 Ara 2026");
+    });
+
+    it("returns safe fallback for invalid calendar dates and non-date strings", () => {
+      expect(formatDateTr("2026-02-31")).toBe("2026-02-31");
+      expect(formatDateTr("Sürekli açık")).toBe("Sürekli açık");
+      expect(formatDateTr("12345")).toBe("12345");
+      expect(formatDateTr("   ")).toBe("—");
+    });
+  });
+
+  describe("formatTimestampTr", () => {
+    it("formats today, yesterday (including year boundary), same-year, and prior-year timestamps", () => {
+      const now = new Date(2026, 11, 10, 15, 30, 0);
+      const todayTs = new Date(2026, 11, 10, 9, 42, 0).toISOString();
+      const midnightTs = new Date(2026, 11, 10, 0, 5, 0).toISOString();
+      const yesterdayTs = new Date(2026, 11, 9, 14, 15, 0).toISOString();
+      const earlierSameYearTs = new Date(2026, 9, 1, 8, 15, 0).toISOString();
+      const priorYearTs = new Date(2025, 9, 1, 8, 15, 0).toISOString();
+
+      expect(formatTimestampTr(todayTs, now)).toBe("bugün 09:42");
+      expect(formatTimestampTr(midnightTs, now)).toBe("bugün 00:05");
+      expect(formatTimestampTr(yesterdayTs, now)).toBe("dün 14:15");
+      expect(formatTimestampTr(earlierSameYearTs, now)).toBe("1 Eki 08:15");
+      expect(formatTimestampTr(priorYearTs, now)).toBe("1 Eki 2025 08:15");
+
+      const newYearDay = new Date(2027, 0, 1, 10, 0, 0);
+      const newYearsEve = new Date(2026, 11, 31, 23, 50, 0).toISOString();
+      expect(formatTimestampTr(newYearsEve, newYearDay)).toBe("dün 23:50");
+    });
+
+    it("falls back safely on invalid timestamps", () => {
+      expect(formatTimestampTr("invalid-ts")).toBe("invalid-ts");
+      expect(formatTimestampTr("")).toBe("—");
+    });
+  });
+
+  describe("formatFieldValue", () => {
+    it("formats int, float, date, bool, url, str, and nullish values truthfully without inventing currency", () => {
+      const intField: FieldDef = {
+        name: "stipend",
+        type: "int",
+        required: true,
+        track_changes: true,
+      };
+      const floatField: FieldDef = {
+        name: "gpa",
+        type: "float",
+        required: false,
+        track_changes: true,
+      };
+      const dateField: FieldDef = {
+        name: "deadline",
+        type: "date",
+        required: true,
+        track_changes: true,
+      };
+      const boolField: FieldDef = {
+        name: "remote",
+        type: "bool",
+        required: false,
+        track_changes: true,
+      };
+      const urlField: FieldDef = {
+        name: "url",
+        type: "url",
+        required: false,
+        track_changes: true,
+      };
+      const strField: FieldDef = {
+        name: "department",
+        type: "str",
+        required: false,
+        track_changes: true,
+      };
+
+      expect(formatFieldValue(2200, intField)).toBe("2.200");
+      expect(formatFieldValue(1234.5, floatField)).toBe("1.234,5");
+      expect(formatFieldValue("2026-12-15", dateField)).toBe("15 Ara 2026");
+      expect(formatFieldValue(true, boolField)).toBe("Evet");
+      expect(formatFieldValue(false, boolField)).toBe("Hayır");
+      expect(
+        formatFieldValue("http://127.0.0.1:8765/announcements/1", urlField),
+      ).toBe("127.0.0.1:8765/announcements/1");
+      expect(formatFieldValue("Bilgisayar", strField)).toBe("Bilgisayar");
+
+      expect(formatFieldValue(null, intField)).toBe("—");
+      expect(formatFieldValue(undefined, dateField)).toBe("—");
+      expect(formatFieldValue("", strField)).toBe("—");
+      expect(formatFieldValue("   ", strField)).toBe("—");
+      expect(formatFieldValue(Number.NaN, floatField)).toBe("—");
+    });
+  });
+
+  describe("areTimestampsSameRun", () => {
+    it("matches identical and differently formatted UTC timestamps for the same instant", () => {
+      expect(
+        areTimestampsSameRun(
+          "2026-12-10T09:42:00.123456Z",
+          "2026-12-10T09:42:00.123456Z",
+        ),
+      ).toBe(true);
+      expect(
+        areTimestampsSameRun(
+          "2026-12-10T09:42:00.000000Z",
+          "2026-12-10T09:42:00Z",
+        ),
+      ).toBe(true);
+      expect(
+        areTimestampsSameRun(
+          "2026-12-10T09:42:00.123000Z",
+          "2026-12-10T09:42:00.123Z",
+        ),
+      ).toBe(true);
+      expect(
+        areTimestampsSameRun(
+          "2026-12-10T09:42:00.123456+00:00",
+          "2026-12-10T09:42:00.123456Z",
+        ),
+      ).toBe(true);
+      expect(
+        areTimestampsSameRun(
+          "2026-12-10T12:42:00.123456+03:00",
+          "2026-12-10T09:42:00.123456Z",
+        ),
+      ).toBe(true);
+      expect(
+        areTimestampsSameRun(
+          "2026-12-10T04:42:00.123456-05:00",
+          "2026-12-10T09:42:00.123456Z",
+        ),
+      ).toBe(true);
+      expect(
+        areTimestampsSameRun(
+          "2026-12-10T09:42:00.5Z",
+          "2026-12-10T09:42:00.500000Z",
+        ),
+      ).toBe(true);
+    });
+
+    it("distinguishes runs even 1 ms or 1 microsecond apart and rejects nullish inputs", () => {
+      expect(
+        areTimestampsSameRun(
+          "2026-12-10T09:42:00.123000Z",
+          "2026-12-10T09:42:00.124000Z",
+        ),
+      ).toBe(false);
+      expect(
+        areTimestampsSameRun(
+          "2026-12-10T09:42:00.123456Z",
+          "2026-12-10T09:42:00.123457Z",
+        ),
+      ).toBe(false);
+      expect(
+        areTimestampsSameRun(
+          "2026-12-10T09:42:00.000001Z",
+          "2026-12-10T09:42:00.000100Z",
+        ),
+      ).toBe(false);
+      expect(areTimestampsSameRun(null, "2026-12-10T09:42:00Z")).toBe(false);
+      expect(areTimestampsSameRun("2026-12-10T09:42:00Z", undefined)).toBe(
+        false,
+      );
+      expect(areTimestampsSameRun("", "")).toBe(false);
+    });
+  });
+});
+
+describe("deriveTableColumns & record helpers", () => {
+  it("excludes track_changes=false fields (views_text) and record_key while mapping M1 Turkish labels", () => {
+    const derived = deriveTableColumns(FIXTURE_SCHEMA, ["id"]);
+
+    expect(derived.titleField?.name).toBe("title");
+    expect(derived.titleLabel).toBe("Başlık");
+    expect(derived.urlField?.name).toBe("url");
+    expect(derived.columns.map((col) => col.name)).toEqual([
+      "deadline",
+      "stipend",
+    ]);
+    expect(derived.columns.map((col) => col.label)).toEqual([
+      "Son başvuru",
+      "Tutar",
+    ]);
+    expect(derived.columns.map((col) => col.align)).toEqual(["left", "right"]);
+    expect(derived.columns.some((col) => col.name === "views_text")).toBe(
+      false,
+    );
+    expect(derived.columns.some((col) => col.name === "id")).toBe(false);
+  });
+
+  it("derives columns cleanly for arbitrary future schemas without hardcoding M1 field names", () => {
+    const customSchema: RecordSchema = {
+      fields: [
+        { name: "slug", type: "str", required: true, track_changes: true },
+        {
+          name: "program_name",
+          type: "str",
+          required: true,
+          track_changes: true,
+        },
+        {
+          name: "grant_amount",
+          type: "float",
+          required: false,
+          track_changes: true,
+        },
+        {
+          name: "is_open",
+          type: "bool",
+          required: false,
+          track_changes: true,
+        },
+        {
+          name: "apply_link",
+          type: "url",
+          required: false,
+          track_changes: true,
+        },
+        {
+          name: "scrape_counter",
+          type: "str",
+          required: false,
+          track_changes: false,
+        },
+      ],
+    };
+
+    const derived = deriveTableColumns(customSchema, ["slug"]);
+
+    expect(derived.titleField?.name).toBe("program_name");
+    expect(derived.titleLabel).toBe("Program name");
+    expect(derived.urlField?.name).toBe("apply_link");
+    expect(derived.columns.map((col) => col.name)).toEqual([
+      "grant_amount",
+      "is_open",
+    ]);
+    expect(derived.columns.map((col) => col.label)).toEqual([
+      "Grant amount",
+      "Is open",
+    ]);
+    expect(derived.columns.map((col) => col.align)).toEqual(["right", "left"]);
+    expect(getFieldLabel("institute_name")).toBe("Institute name");
+  });
+
+  it("never picks an untracked string field as fallback titleField", () => {
+    const schemaWithoutTrackedTitle: RecordSchema = {
+      fields: [
+        { name: "id", type: "str", required: true, track_changes: true },
+        { name: "deadline", type: "date", required: true, track_changes: true },
+        {
+          name: "views_text",
+          type: "str",
+          required: false,
+          track_changes: false,
+        },
+      ],
+    };
+
+    const derived = deriveTableColumns(schemaWithoutTrackedTitle, ["id"]);
+    expect(derived.titleField).toBeNull();
+    expect(derived.columns.map((col) => col.name)).toEqual(["deadline"]);
+  });
+
+  it("resolves record title safely and rejects unsafe record URLs", () => {
+    const derived = deriveTableColumns(FIXTURE_SCHEMA, ["id"]);
+    const safeRec = makeRecord();
+    const unsafeUrlRec = makeRecord({
+      record_key: "ann-xss",
+      data: {
+        id: "ann-xss",
+        title: "   ",
+        deadline: "2026-12-15",
+        stipend: 1000,
+        url: "javascript:alert(1)",
+      },
+    });
+
+    expect(getRecordTitle(safeRec, derived.titleField)).toBe(
+      "TÜBİTAK Lisansüstü Bursu",
+    );
+    expect(getRecordTitle(unsafeUrlRec, derived.titleField)).toBe("ann-xss");
+    expect(getRecordUrl(safeRec, derived.urlField)).toBe(
+      "http://127.0.0.1:8765/announcements/ann-01",
+    );
+    expect(getRecordUrl(unsafeUrlRec, derived.urlField)).toBeNull();
+  });
+});
+
+describe("deriveLatestRunDiffs (C1 latest-run truth rule)", () => {
+  const v2Ts = "2026-12-10T09:42:00.123456Z";
+  const v2Events: ChangeEventDTO[] = [
+    makeChangeEvent({
+      event_id: "evt_04",
+      run_id: "run_v2",
+      record_key: "ann-new",
+      kind: "new",
+      changed_fields: [],
+      before: null,
+      after: { id: "ann-new", title: "Yeni Burs", stipend: 3000 },
+      created_at: v2Ts,
+    }),
+    makeChangeEvent({
+      event_id: "evt_03",
+      run_id: "run_v2",
+      record_key: "ann-chg-1",
+      kind: "changed",
+      changed_fields: ["stipend"],
+      created_at: v2Ts,
+    }),
+    makeChangeEvent({
+      event_id: "evt_02",
+      run_id: "run_v2",
+      record_key: "ann-chg-2",
+      kind: "changed",
+      changed_fields: ["deadline"],
+      created_at: v2Ts,
+    }),
+    makeChangeEvent({
+      event_id: "evt_01",
+      run_id: "run_v2",
+      record_key: "ann-gone",
+      kind: "gone",
+      changed_fields: [],
+      after: null,
+      created_at: v2Ts,
+    }),
+    // Older run event that must not be mixed into latest-run diffs
+    makeChangeEvent({
+      event_id: "evt_00",
+      run_id: "run_v1b",
+      record_key: "ann-old",
+      kind: "new",
+      changed_fields: [],
+      before: null,
+      created_at: "2026-12-09T09:00:00.000000Z",
+    }),
+  ];
+
+  it("computes exact latest-run highlights and summary counts (1 yeni · 2 değişti · 1 kalktı)", () => {
+    const diffs = deriveLatestRunDiffs(v2Events, v2Ts);
+
+    expect(diffs.isFromLatestRun).toBe(true);
+    expect(diffs.latestRunId).toBe("run_v2");
+    expect(diffs.latestChangeAt).toBe(v2Ts);
+    expect(diffs.summary).toEqual({
+      newCount: 1,
+      changedCount: 2,
+      goneCount: 1,
+      total: 4,
+    });
+    expect(formatLatestRunSummaryTr(diffs.summary)).toBe(
+      "1 yeni · 2 değişti · 1 kalktı",
+    );
+    expect(Object.keys(diffs.byRecordKey).sort()).toEqual([
+      "ann-chg-1",
+      "ann-chg-2",
+      "ann-gone",
+      "ann-new",
+    ]);
+    expect(diffs.byRecordKey["ann-old"]).toBeUndefined();
+    expect(diffs.byRecordKey["ann-chg-1"]?.changedFields).toEqual(["stipend"]);
+  });
+
+  it("matches equivalent UTC timestamp formatting (.000000Z vs Z)", () => {
+    const eventsWithMicros = [
+      makeChangeEvent({
+        event_id: "evt_exact",
+        run_id: "run_exact",
+        record_key: "ann-01",
+        kind: "new",
+        changed_fields: [],
+        before: null,
+        created_at: "2026-12-10T10:00:00.000000Z",
+      }),
+    ];
+
+    const diffs = deriveLatestRunDiffs(
+      eventsWithMicros,
+      "2026-12-10T10:00:00Z",
+    );
+    expect(diffs.isFromLatestRun).toBe(true);
+    expect(diffs.summary.newCount).toBe(1);
+    expect(formatLatestRunSummaryTr(diffs.summary)).toBe("1 yeni");
+  });
+
+  it("enforces C1 when a no-change run executes after v2: empty row highlights, zero summary, preserved latestChangeAt", () => {
+    const laterNoChangeRunAt = "2026-12-10T10:15:00.000000Z";
+    const diffs = deriveLatestRunDiffs(v2Events, laterNoChangeRunAt);
+
+    expect(diffs.isFromLatestRun).toBe(false);
+    expect(diffs.latestRunId).toBeNull();
+    expect(diffs.latestChangeAt).toBe(v2Ts);
+    expect(diffs.byRecordKey).toEqual({});
+    expect(diffs.summary).toEqual({
+      newCount: 0,
+      changedCount: 0,
+      goneCount: 0,
+      total: 0,
+    });
+    expect(formatLatestRunSummaryTr(diffs.summary)).toBeNull();
+  });
+
+  it("captures bulk_summary and incident events cleanly without polluting per-record highlights", () => {
+    const bulkTs = "2026-12-10T11:00:00.000000Z";
+    const bulkEvt = makeChangeEvent({
+      event_id: "evt_bulk",
+      run_id: "run_bulk",
+      record_key: null,
+      kind: "bulk_summary",
+      changed_fields: [],
+      before: null,
+      after: {
+        reason: "bulk_rotation",
+        new_count: 6,
+        gone_count: 6,
+        changed_count: 0,
+      },
+      quarantined: false,
+      created_at: bulkTs,
+    });
+
+    const bulkDiffs = deriveLatestRunDiffs([bulkEvt], bulkTs);
+    expect(bulkDiffs.isFromLatestRun).toBe(true);
+    expect(bulkDiffs.byRecordKey).toEqual({});
+    expect(bulkDiffs.summary.total).toBe(0);
+    expect(bulkDiffs.latestBulkSummary?.event_id).toBe("evt_bulk");
+    expect(bulkDiffs.latestBulkSummaryFromLatestRun).toBe(true);
+    expect(parseBulkSummaryCounts(bulkEvt)).toEqual({
+      newCount: 6,
+      goneCount: 6,
+      changedCount: 0,
+    });
+
+    const incidentTs = "2026-12-10T12:00:00.000000Z";
+    const incidentEvt = makeChangeEvent({
+      event_id: "evt_inc",
+      run_id: "run_kd_1",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: {
+        reason: "key_drift",
+        churn_ratio: 1.0,
+        non_key_match_ratio: 1.0,
+      },
+      quarantined: true,
+      created_at: incidentTs,
+    });
+
+    const incidentDiffs = deriveLatestRunDiffs([incidentEvt], incidentTs);
+    expect(incidentDiffs.isFromLatestRun).toBe(true);
+    expect(incidentDiffs.byRecordKey).toEqual({});
+    expect(incidentDiffs.summary.total).toBe(0);
+    expect(incidentDiffs.latestChangeAt).toBeNull();
+    expect(incidentDiffs.latestIncident?.event_id).toBe("evt_inc");
+    expect(incidentDiffs.latestIncidentFromLatestRun).toBe(true);
+    expect(getIncidentReason(incidentEvt)).toBe("key_drift");
+  });
+});
+
+describe("filterRecords", () => {
+  const runTs = "2026-12-10T09:42:00.123456Z";
+  const records: RecordDTO[] = [
+    makeRecord({
+      record_key: "ann-01",
+      data: {
+        id: "ann-01",
+        title: "İSTANBUL Büyükşehir Bursu",
+        deadline: "2026-12-15",
+        stipend: 2200,
+        url: "http://127.0.0.1:8765/a/1",
+        views_text: "9999 gizli izlenme",
+      },
+      status: "active",
+    }),
+    makeRecord({
+      record_key: "ann-02",
+      data: {
+        id: "ann-02",
+        title: "IŞIK Vakfı Destek Programı",
+        deadline: "2026-11-20",
+        stipend: 1500,
+        url: "http://127.0.0.1:8765/a/2",
+        views_text: "42 görüntülenme",
+      },
+      status: "active",
+    }),
+    makeRecord({
+      record_key: "ann-03",
+      data: {
+        id: "ann-03",
+        title: "ŞĞÜÖÇ Araştırma Fonu",
+        deadline: "2026-10-01",
+        stipend: 4000,
+        url: "http://127.0.0.1:8765/a/3",
+        views_text: "10 görüntülenme",
+      },
+      status: "gone",
+    }),
+  ];
+
+  const events: ChangeEventDTO[] = [
+    makeChangeEvent({
+      event_id: "e1",
+      run_id: "r2",
+      record_key: "ann-01",
+      kind: "new",
+      changed_fields: [],
+      before: null,
+      created_at: runTs,
+    }),
+    makeChangeEvent({
+      event_id: "e2",
+      run_id: "r2",
+      record_key: "ann-02",
+      kind: "changed",
+      changed_fields: ["stipend"],
+      created_at: runTs,
+    }),
+    makeChangeEvent({
+      event_id: "e3",
+      run_id: "r2",
+      record_key: "ann-03",
+      kind: "gone",
+      changed_fields: [],
+      after: null,
+      created_at: runTs,
+    }),
+  ];
+
+  it("supports all, changed (new/changed only when isFromLatestRun), and gone filters", () => {
+    const latestDiffs = deriveLatestRunDiffs(events, runTs);
+
+    expect(
+      filterRecords(records, {
+        query: "",
+        filter: "all",
+        latestRunDiffs: latestDiffs,
+        schema: FIXTURE_SCHEMA,
+      }).map((r) => r.record_key),
+    ).toEqual(["ann-01", "ann-02", "ann-03"]);
+
+    expect(
+      filterRecords(records, {
+        query: "",
+        filter: "changed",
+        latestRunDiffs: latestDiffs,
+        schema: FIXTURE_SCHEMA,
+      }).map((r) => r.record_key),
+    ).toEqual(["ann-01", "ann-02"]);
+
+    expect(
+      filterRecords(records, {
+        query: "",
+        filter: "gone",
+        latestRunDiffs: latestDiffs,
+        schema: FIXTURE_SCHEMA,
+      }).map((r) => r.record_key),
+    ).toEqual(["ann-03"]);
+
+    // C1: After a no-change run, "Değişenler" must be empty
+    const afterNoChangeDiffs = deriveLatestRunDiffs(
+      events,
+      "2026-12-10T10:30:00.000000Z",
+    );
+    expect(
+      filterRecords(records, {
+        query: "",
+        filter: "changed",
+        latestRunDiffs: afterNoChangeDiffs,
+        schema: FIXTURE_SCHEMA,
+      }),
+    ).toEqual([]);
+  });
+
+  it("performs Turkish case-insensitive search (İ/ı/Ş/ğ) across record_key and tracked fields while excluding untracked fields", () => {
+    const latestDiffs = deriveLatestRunDiffs(events, runTs);
+
+    expect(
+      filterRecords(records, {
+        query: "istanbul",
+        filter: "all",
+        latestRunDiffs: latestDiffs,
+        schema: FIXTURE_SCHEMA,
+      }).map((r) => r.record_key),
+    ).toEqual(["ann-01"]);
+
+    expect(
+      filterRecords(records, {
+        query: "ışık",
+        filter: "all",
+        latestRunDiffs: latestDiffs,
+        schema: FIXTURE_SCHEMA,
+      }).map((r) => r.record_key),
+    ).toEqual(["ann-02"]);
+
+    expect(
+      filterRecords(records, {
+        query: "şğüöç",
+        filter: "all",
+        latestRunDiffs: latestDiffs,
+        schema: FIXTURE_SCHEMA,
+      }).map((r) => r.record_key),
+    ).toEqual(["ann-03"]);
+
+    expect(
+      filterRecords(records, {
+        query: "ANN-02",
+        filter: "all",
+        latestRunDiffs: latestDiffs,
+        schema: FIXTURE_SCHEMA,
+      }).map((r) => r.record_key),
+    ).toEqual(["ann-02"]);
+
+    // Untracked views_text must not match when schema is provided
+    expect(
+      filterRecords(records, {
+        query: "gizli izlenme",
+        filter: "all",
+        latestRunDiffs: latestDiffs,
+        schema: FIXTURE_SCHEMA,
+      }),
+    ).toEqual([]);
+
+    // Works cleanly when schema is omitted
+    expect(
+      filterRecords(records, {
+        query: "istanbul",
+        filter: "all",
+        latestRunDiffs: latestDiffs,
+      }).map((r) => r.record_key),
+    ).toEqual(["ann-01"]);
+  });
+});
+
+describe("groupEventsByRun", () => {
+  it("groups change events by run_id in newest-first chronological order even when input is unsorted", () => {
+    const events: ChangeEventDTO[] = [
+      makeChangeEvent({
+        event_id: "evt_r1_a",
+        run_id: "run_1",
+        record_key: "ann-01",
+        created_at: "2026-12-09T09:00:00.000000Z",
+      }),
+      makeChangeEvent({
+        event_id: "evt_r3_b",
+        run_id: "run_3",
+        record_key: "ann-02",
+        created_at: "2026-12-10T11:00:00.000000Z",
+      }),
+      makeChangeEvent({
+        event_id: "evt_r2_a",
+        run_id: "run_2",
+        record_key: "ann-03",
+        created_at: "2026-12-10T10:00:00.000000Z",
+      }),
+      makeChangeEvent({
+        event_id: "evt_r3_a",
+        run_id: "run_3",
+        record_key: "ann-01",
+        created_at: "2026-12-10T11:00:00.000000Z",
+      }),
+    ];
+
+    const groups = groupEventsByRun(events);
+    expect(groups.map((g) => g.runId)).toEqual(["run_3", "run_2", "run_1"]);
+    expect(groups[0]?.events.map((e) => e.event_id)).toEqual([
+      "evt_r3_b",
+      "evt_r3_a",
+    ]);
+    expect(groups[1]?.createdAt).toBe("2026-12-10T10:00:00.000000Z");
+    expect(groupEventsByRun([])).toEqual([]);
+  });
+});
+
+describe("deriveSourceOperationalState (all 7 operational states + edge cases)", () => {
+  it("1. identifies SSE disconnected while preserving underlying source health", () => {
+    const detail = makeSourceDetail();
+    const state = deriveSourceOperationalState(detail, [], "disconnected");
+
+    expect(state.kind).toBe("sse_disconnected");
+    expect(state.isSseDisconnected).toBe(true);
+    expect(state.healthState).toBe("healthy");
+    expect(state.sourceState).toBe("silent_baseline");
+  });
+
+  it("2a. identifies key_drift on first escalation run", () => {
+    const kdTs = "2026-12-10T10:00:00.000000Z";
+    const detail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 1,
+      last_run_at: kdTs,
+      last_healthy_at: "2026-12-10T09:00:00.000000Z",
+      last_run_status: "needs_attention",
+      last_error_message: "key_drift: churn_ratio=1.000",
+    });
+    const incident = makeChangeEvent({
+      event_id: "evt_kd",
+      run_id: "run_kd_1",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: { reason: "key_drift", churn_ratio: 1.0 },
+      quarantined: true,
+      created_at: kdTs,
+    });
+
+    const state = deriveSourceOperationalState(detail, [incident], "connected");
+    expect(state.kind).toBe("key_drift");
+    expect(state.sourceState).toBe("key_drift");
+    expect(state.isStale).toBe(true);
+    expect(state.incident?.reason).toBe("key_drift");
+    expect(state.incident?.event?.event_id).toBe("evt_kd");
+  });
+
+  it("2b. still recognizes key_drift on a 2nd consecutive key_drift run when no second incident event was persisted", () => {
+    const firstKdTs = "2026-12-10T10:00:00.000000Z";
+    const secondKdTs = "2026-12-10T10:15:00.000000Z";
+    const detail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 2,
+      last_run_at: secondKdTs,
+      last_healthy_at: "2026-12-10T09:00:00.000000Z",
+      last_run_status: "needs_attention",
+      last_error_message: "key_drift: churn_ratio=1.000",
+    });
+    const firstIncident = makeChangeEvent({
+      event_id: "evt_kd_1",
+      run_id: "run_kd_1",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: { reason: "key_drift", churn_ratio: 1.0 },
+      quarantined: true,
+      created_at: firstKdTs,
+    });
+
+    const state = deriveSourceOperationalState(
+      detail,
+      [firstIncident],
+      "connected",
+    );
+    expect(state.kind).toBe("key_drift");
+    expect(state.sourceState).toBe("key_drift");
+    expect(state.incident?.reason).toBe("key_drift");
+    expect(state.incident?.event?.event_id).toBe("evt_kd_1");
+  });
+
+  it("3a. identifies suspect/stale state with consecutive count before escalation", () => {
+    const detail = makeSourceDetail({
+      health_state: "suspect",
+      is_stale: true,
+      consecutive_suspect_runs: 2,
+      last_run_status: "quarantined",
+      last_error_message: "zero_records_not_allowed",
+    });
+
+    const state = deriveSourceOperationalState(detail, [], "connected");
+    expect(state.kind).toBe("suspect");
+    expect(state.sourceState).toBe("suspect");
+    expect(state.isStale).toBe(true);
+    expect(state.consecutiveSuspectRuns).toBe(2);
+    expect(state.suspectEscalationThreshold).toBe(3);
+  });
+
+  it("3b. identifies consecutive_suspect_escalation on 3rd and 4th consecutive suspect runs", () => {
+    const escalationTs = "2026-12-10T10:30:00.000000Z";
+    const fourthRunTs = "2026-12-10T10:45:00.000000Z";
+    const escalationEvt = makeChangeEvent({
+      event_id: "evt_esc",
+      run_id: "run_suspect_3",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: {
+        reason: "consecutive_suspect_escalation",
+        consecutive_suspect_runs: 3,
+        detail: "zero_records_not_allowed",
+      },
+      quarantined: true,
+      created_at: escalationTs,
+    });
+
+    const detailThird = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 3,
+      last_run_at: escalationTs,
+      last_run_status: "needs_attention",
+      last_error_message: "zero_records_not_allowed",
+    });
+    const stateThird = deriveSourceOperationalState(
+      detailThird,
+      [escalationEvt],
+      "connected",
+    );
+    expect(stateThird.kind).toBe("consecutive_suspect_escalation");
+    expect(stateThird.incident?.reason).toBe("consecutive_suspect_escalation");
+
+    const detailFourth = makeSourceDetail({
+      ...detailThird,
+      consecutive_suspect_runs: 4,
+      last_run_at: fourthRunTs,
+    });
+    const stateFourth = deriveSourceOperationalState(
+      detailFourth,
+      [escalationEvt],
+      "connected",
+    );
+    expect(stateFourth.kind).toBe("consecutive_suspect_escalation");
+    expect(stateFourth.incident?.reason).toBe("consecutive_suspect_escalation");
+  });
+
+  it("4. identifies bulk_rotation when latest run is bulk_summary and returns to healthy after a later no-change run", () => {
+    const bulkTs = "2026-12-10T11:00:00.000000Z";
+    const bulkEvt = makeChangeEvent({
+      event_id: "evt_bulk",
+      run_id: "run_bulk",
+      record_key: null,
+      kind: "bulk_summary",
+      changed_fields: [],
+      before: null,
+      after: {
+        reason: "bulk_rotation",
+        new_count: 6,
+        gone_count: 6,
+        changed_count: 1,
+      },
+      quarantined: false,
+      created_at: bulkTs,
+    });
+    const detail = makeSourceDetail({
+      health_state: "healthy",
+      is_stale: false,
+      last_run_at: bulkTs,
+      last_healthy_at: bulkTs,
+      last_run_status: "ok",
+    });
+
+    const bulkState = deriveSourceOperationalState(
+      detail,
+      [bulkEvt],
+      "connected",
+    );
+    expect(bulkState.kind).toBe("bulk_rotation");
+    expect(bulkState.healthState).toBe("healthy");
+    expect(bulkState.bulkSummary).toEqual({
+      event: bulkEvt,
+      newCount: 6,
+      goneCount: 6,
+      changedCount: 1,
+    });
+
+    const afterNoChange = deriveSourceOperationalState(
+      makeSourceDetail({
+        ...detail,
+        last_run_at: "2026-12-10T11:30:00.000000Z",
+        last_healthy_at: "2026-12-10T11:30:00.000000Z",
+      }),
+      [bulkEvt],
+      "connected",
+    );
+    expect(afterNoChange.kind).toBe("healthy");
+    expect(afterNoChange.bulkSummary).toBeNull();
+  });
+
+  it("5. identifies silent baseline (baseline_established=true, zero events)", () => {
+    const detail = makeSourceDetail({
+      baseline_established: true,
+      health_state: "healthy",
+      active_record_count: 6,
+    });
+
+    const state = deriveSourceOperationalState(detail, [], "connected");
+    expect(state.kind).toBe("silent_baseline");
+    expect(state.isSilentBaseline).toBe(true);
+    expect(state.isPreFirstRun).toBe(false);
+  });
+
+  it("6. identifies pre-first-run empty state", () => {
+    const detail = makeSourceDetail({
+      baseline_established: false,
+      health_state: "healthy",
+      is_stale: false,
+      active_record_count: 0,
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+    });
+
+    const state = deriveSourceOperationalState(detail, [], "connected");
+    expect(state.kind).toBe("pre_first_run");
+    expect(state.isPreFirstRun).toBe(true);
+    expect(state.isSilentBaseline).toBe(false);
+  });
+
+  it("7a. surfaces fetch_error banner while preserving healthy state (n2)", () => {
+    const detail = makeSourceDetail({
+      health_state: "healthy",
+      is_stale: false,
+      last_run_status: "fetch_error",
+      last_error_message: "HTTP 503 Service Unavailable",
+    });
+
+    const state = deriveSourceOperationalState(detail, [], "connected");
+    expect(state.kind).toBe("fetch_error");
+    expect(state.sourceState).toBe("fetch_error");
+    expect(state.healthState).toBe("healthy");
+    expect(state.isStale).toBe(false);
+    expect(state.runFailure).toEqual({
+      status: "fetch_error",
+      errorMessage: "HTTP 503 Service Unavailable",
+    });
+  });
+
+  it("7b. surfaces interrupted run failure banner while preserving healthy state (n2)", () => {
+    const detail = makeSourceDetail({
+      health_state: "healthy",
+      is_stale: false,
+      last_run_status: "interrupted",
+      last_error_message: "sandbox_unavailable: Docker sandbox is unavailable",
+    });
+
+    const state = deriveSourceOperationalState(detail, [], "connected");
+    expect(state.kind).toBe("interrupted");
+    expect(state.sourceState).toBe("interrupted");
+    expect(state.healthState).toBe("healthy");
+    expect(state.isStale).toBe(false);
+    expect(state.runFailure).toEqual({
+      status: "interrupted",
+      errorMessage: "sandbox_unavailable: Docker sandbox is unavailable",
+    });
+  });
+
+  it("preserves orthogonal SSE disconnect and runFailure alongside needs_attention key_drift", () => {
+    const incident = makeChangeEvent({
+      event_id: "evt_kd",
+      run_id: "run_kd_1",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: { reason: "key_drift" },
+      quarantined: true,
+      created_at: "2026-12-10T10:00:00.000000Z",
+    });
+    const detail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      last_run_at: "2026-12-10T10:20:00.000000Z",
+      last_run_status: "fetch_error",
+      last_error_message: "Connection refused",
+    });
+
+    const state = deriveSourceOperationalState(
+      detail,
+      [incident],
+      "disconnected",
+    );
+    expect(state.kind).toBe("sse_disconnected");
+    expect(state.isSseDisconnected).toBe(true);
+    expect(state.sourceState).toBe("key_drift");
+    expect(state.incident?.reason).toBe("key_drift");
+    expect(state.runFailure).toEqual({
+      status: "fetch_error",
+      errorMessage: "Connection refused",
+    });
+  });
+
+  it("ignores a historical key_drift incident from before last_healthy_at when classifying a new needs_attention episode", () => {
+    const oldPreRecoveryKd = makeChangeEvent({
+      event_id: "evt_old_kd",
+      run_id: "run_old_kd",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: { reason: "key_drift" },
+      quarantined: true,
+      created_at: "2026-12-09T08:00:00.000000Z",
+    });
+    const detail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 3,
+      last_healthy_at: "2026-12-10T09:00:00.000000Z",
+      last_run_at: "2026-12-10T11:00:00.000000Z",
+      last_run_status: "needs_attention",
+      last_error_message: "zero_records_not_allowed",
+    });
+
+    const state = deriveSourceOperationalState(
+      detail,
+      [oldPreRecoveryKd],
+      "connected",
+    );
+    expect(state.kind).toBe("consecutive_suspect_escalation");
+    expect(state.incident?.reason).toBe("consecutive_suspect_escalation");
+    expect(state.incident?.event).toBeNull();
+  });
+
+  it("returns localized Turkish health and SSE connection status labels", () => {
+    expect(getHealthLabelTr("healthy")).toBe("Sağlıklı");
+    expect(getHealthLabelTr("suspect")).toBe("Şüpheli");
+    expect(getHealthLabelTr("needs_attention")).toBe("İlgilenmeniz gerekiyor");
+    expect(getConnectionStatusLabelTr("connected")).toBe("Canlı");
+    expect(getConnectionStatusLabelTr("connecting")).toBe("Bağlanıyor");
+    expect(getConnectionStatusLabelTr("disconnected")).toBe("Bağlantı kesildi");
+  });
+});
