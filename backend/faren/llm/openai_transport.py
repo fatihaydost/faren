@@ -28,6 +28,15 @@ from faren.llm.router import (
 )
 
 DEFAULT_OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
+_SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "api-key",
+        "x-auth-token",
+    }
+)
 
 
 def _load_httpx2_exception_types() -> tuple[
@@ -262,14 +271,17 @@ class OpenAICompatTransport:
         if existing is not None:
             return existing
 
-        # Always pass plain float timeout (never httpx.Timeout) and max_retries=0 (ADR-002 §2.4.1).
+        # Always pass plain float timeout (never httpx.Timeout), max_retries=0 (ADR-002 §2.4.1),
+        # and an explicit trust_env=False client so HTTP_PROXY/HTTPS_PROXY cannot hijack requests.
         # Pass raw_key explicitly (even "") so AsyncOpenAI never reads OPENAI_API_KEY from env.
+        http_client = openai.DefaultAsyncHttpxClient(trust_env=False)
         client = AsyncOpenAI(
             api_key=raw_key,
             base_url=base_url,
             max_retries=0,
             timeout=resolved_timeout,
             default_headers=self._default_headers,
+            http_client=http_client,
             _enforce_credentials=bool(raw_key),
         )
         self._clients[cache_key] = client
@@ -324,12 +336,16 @@ class OpenAICompatTransport:
             secrets.append(raw_key)
         if self._default_headers:
             for key, value in self._default_headers.items():
-                if key.lower() == "authorization":
+                if key.lower() in _SENSITIVE_HEADER_NAMES:
                     stripped = value.strip()
                     if stripped:
                         secrets.append(stripped)
                         parts = stripped.split(None, 1)
-                        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+                        if (
+                            len(parts) == 2
+                            and parts[0].lower() in {"bearer", "basic"}
+                            and parts[1].strip()
+                        ):
                             secrets.append(parts[1].strip())
         return tuple(secrets)
 

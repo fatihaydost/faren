@@ -33,6 +33,7 @@ from faren.fetch.ssrf import FetchPolicy
 from faren.sources.builtin_extractors import build_fixture_announcements_spec
 from faren.sources.models import MAX_SUMMARY_LENGTH, SourceSpec
 from faren.storage.db import Database, resolve_default_db_path
+from faren.storage.instance_lock import INSTANCE_LOCK_FILENAME, DataDirInstanceLock
 from faren.storage.repositories import SourceRepository, SourceRow, SourceSpecRepository
 from faren.testing.fixture_app import create_fixture_app
 
@@ -301,6 +302,16 @@ def _capture_shared_signals(
             signal.signal(sig, previous)
 
 
+def _acquire_demo_seed_lock(resolved_db_path: Path) -> DataDirInstanceLock | None:
+    if str(resolved_db_path) == ":memory:":
+        return None
+    lock = DataDirInstanceLock(
+        resolved_db_path.expanduser().resolve().parent / INSTANCE_LOCK_FILENAME
+    )
+    lock.acquire()
+    return lock
+
+
 async def serve_demo(
     *,
     host: str = DEFAULT_HOST,
@@ -331,13 +342,20 @@ async def serve_demo(
     resolved_db_path = db_path if db_path is not None else resolve_default_db_path()
 
     # Initialize, seed idempotently, and close the seeding DB handle before FastAPI lifespan
-    # opens its own single-writer connection (avoiding dual-writer contention).
-    seed_db = Database(resolved_db_path)
-    await seed_db.initialize()
+    # opens its own single-writer connection (avoiding dual-writer contention). Acquire the
+    # data-dir instance lock before seeding so a second `faren demo` fails fast without mutating
+    # a live instance's DB.
+    seed_lock = _acquire_demo_seed_lock(resolved_db_path)
     try:
-        source_id = await seed_demo_source(seed_db, fixture_base_url=fixture_base_url)
+        seed_db = Database(resolved_db_path)
+        await seed_db.initialize()
+        try:
+            source_id = await seed_demo_source(seed_db, fixture_base_url=fixture_base_url)
+        finally:
+            await seed_db.close()
     finally:
-        await seed_db.close()
+        if seed_lock is not None:
+            seed_lock.release()
 
     api_app = create_app(
         db_path=resolved_db_path,

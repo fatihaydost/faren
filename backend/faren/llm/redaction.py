@@ -15,6 +15,19 @@ _BEARER_TOKEN_RE: re.Pattern[str] = re.compile(
     r"(?i)\b(Bearer\s+)(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
     r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])+"
 )
+# Quoted JSON/dict repr forms (e.g. {"x-api-key": "secret"}, {'Authorization': 'Basic ...'}).
+_SECRET_HEADER_QUOTED_RE: re.Pattern[str] = re.compile(
+    r"(?i)(?P<kq>['\"]?)(?P<name>authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
+    r"(?P=kq)(?P<sep>\s*[:=]\s*)(?P<vq>['\"])(?P<scheme>(?:Bearer|Basic)\s+)?"
+    r"(?!\[REDACTED\](?P=vq))(?P<val>[^'\"\\\r\n]+)(?P=vq)"
+)
+# Unquoted HTTP header / kv forms (e.g. Authorization: Basic ..., X-API-Key: ..., x-auth-token=...).
+_SECRET_HEADER_UNQUOTED_RE: re.Pattern[str] = re.compile(
+    r"(?i)\b(?P<prefix>(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
+    r"\s*[:=]\s*(?:(?:Bearer|Basic)\s+)?)"
+    r"(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
+    r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])+"
+)
 _PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
     r"(?<![A-Za-z0-9._-])"
     r"(?:sk-or-v1-[A-Za-z0-9._-]+|sk-or-[A-Za-z0-9._-]+|sk-proj-[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{20,})"
@@ -50,6 +63,14 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
         pattern = re.compile("|".join(re.escape(token) for token in alternation_tokens))
         scrubbed = pattern.sub(lambda _match: REDACTED_TOKEN, scrubbed)
 
+    def _replace_quoted_secret(match: re.Match[str]) -> str:
+        kq = match.group("kq")
+        vq = match.group("vq")
+        scheme = match.group("scheme") or ""
+        return f"{kq}{match.group('name')}{kq}{match.group('sep')}{vq}{scheme}{REDACTED_TOKEN}{vq}"
+
+    scrubbed = _SECRET_HEADER_QUOTED_RE.sub(_replace_quoted_secret, scrubbed)
+    scrubbed = _SECRET_HEADER_UNQUOTED_RE.sub(rf"\g<prefix>{REDACTED_TOKEN}", scrubbed)
     scrubbed = _BEARER_TOKEN_RE.sub(rf"\1{REDACTED_TOKEN}", scrubbed)
     scrubbed = _PROVIDER_KEY_RE.sub(REDACTED_TOKEN, scrubbed)
     return scrubbed

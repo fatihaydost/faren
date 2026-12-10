@@ -150,11 +150,13 @@ def test_resolve_default_image_tag_uses_git_sha_or_dev_fallback(tmp_path: Path) 
 
 
 def test_build_sandbox_image_and_cli_dispatch_without_real_docker(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """build_sandbox_image invokes docker build + inspect via asyncio and returns Image ID."""
     monkeypatch.delenv("FAREN_DOCKER_BIN", raising=False)
+    monkeypatch.setenv("FAREN_DB_PATH", str(tmp_path / "faren.db"))
     fake_image_id = "sha256:" + "a" * 64
     recorded_cmds: list[tuple[str, ...]] = []
 

@@ -656,15 +656,18 @@ async def test_create_app_supports_memory_db_reap_hook_and_runner_injection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify :memory: run_base_dir fallback, docker_runner startup reap+close, and sandbox_runner injection."""  # noqa: E501
-    # 1. :memory: DB falls back to <default_data_dir>/sandbox-runs.
+    # 1. :memory: DB receives an isolated ephemeral tempdir (never touching default_data).
     fake_default_db = tmp_path / "default_data" / "faren.db"
     monkeypatch.setenv("FAREN_DB_PATH", str(fake_default_db))
     mem_app = create_app(db_path=Path(":memory:"), llm=ForbiddenLLM())
     async with _lifespan_client(mem_app) as client:
         assert (await client.get("/api/health")).status_code == 200
         assert isinstance(mem_app.state.docker_runner, DockerSandboxRunner)
-        expected_mem_dir = resolve_default_db_path().expanduser().resolve().parent / "sandbox-runs"
-        assert mem_app.state.docker_runner.config.run_base_dir == expected_mem_dir
+        default_runs_dir = resolve_default_db_path().expanduser().resolve().parent / "sandbox-runs"
+        ephemeral_runs_dir = mem_app.state.docker_runner.config.run_base_dir
+        assert ephemeral_runs_dir != default_runs_dir
+        assert ephemeral_runs_dir.parent.exists()
+    assert not ephemeral_runs_dir.parent.exists()
 
     # 2. Injected docker_runner has reap_orphans() called on startup and close() on shutdown.
     class _FakeDockerRunner:
