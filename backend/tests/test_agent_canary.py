@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -27,6 +28,11 @@ from faren.agent import (
     clean_html_for_agent,
     compare_canary_against_extractor,
     ground_canary_records,
+)
+from faren.agent.canary import (
+    _SINGLE_SPACE_THOUSANDS_RE,
+    _extract_numeric_tokens_from_text,
+    _parse_numeric_candidates_from_value,
 )
 from faren.llm.fake import FakeInvocation, FakeLLM, FakeScriptedStep
 from faren.llm.models import (
@@ -1727,3 +1733,637 @@ def test_canary_rejects_numeric_and_date_substring_hallucinations_and_tolerates_
     assert passed is True
     assert overlap == pytest.approx(1.0)
     assert all(r.status == "matched" for r in rows)
+
+
+def test_canary_numeric_parser_linear_time_no_redos() -> None:
+    """Critical #1: Adversarial whitespace payloads must complete in linear time (no ReDoS)."""
+    payloads = [
+        "1 000" + " " * 20_000 + "!",
+        "-$1 000" + " " * 20_000 + "EUR!",
+        "EUR" + " " * 20_000 + "1 000!",
+    ]
+    t0 = time.perf_counter()
+    for payload in payloads:
+        assert _SINGLE_SPACE_THOUSANDS_RE.fullmatch(payload) is None
+        assert _parse_numeric_candidates_from_value(payload) == frozenset()
+    elapsed_s = time.perf_counter() - t0
+    assert elapsed_s < 0.2
+
+    # Valid space-separated formatted values still parse accurately.
+    assert _parse_numeric_candidates_from_value("1 500 EUR") == frozenset({1500.0})
+    assert _parse_numeric_candidates_from_value("-€ 1 500,50") == frozenset({-1500.5})
+    assert _parse_numeric_candidates_from_value("--$1 500") == frozenset()
+
+
+async def test_canary_two_target_distinct_chain_grounding_retry_and_attempt1_failover() -> None:
+    """Important #2: 2-target distinct chain supports grounding retry & Attempt-1 failover."""
+    bundle, reader = _make_bundle_and_reader()
+    schema = _scholarship_schema()
+    extractor_records = _extractor_scholarship_records()
+
+    good_3: list[dict[str, Any]] = [
+        {
+            "id": "SCH-2026-01",
+            "title": "Graduate Robotics Fellowship",
+            "deadline": "2026-10-15",
+            "stipend": 2200,
+            "url": "/announcements/SCH-2026-01",
+        },
+        {
+            "id": "SCH-2026-02",
+            "title": "Clean Energy Research Grant",
+            "deadline": "2026-10-30",
+            "stipend": 1500,
+            "url": "/announcements/SCH-2026-02",
+        },
+        {
+            "id": "SCH-2026-03",
+            "title": "Computational Biology Scholarship",
+            "deadline": "2026-11-05",
+            "stipend": 1750,
+            "url": "/announcements/SCH-2026-03",
+        },
+    ]
+
+    t_same = _make_target("target-same", model="openrouter/muse:free")
+    t_other = _make_target("target-other", model="openrouter/nemotron:free")
+    t_third = _make_target("target-third", model="openrouter/qwen:free")
+
+    # A. 2-target chain: t_other runs first, grounds <3 -> falls back to t_same for the 1 retry.
+    config2 = RouterConfig(chains={"canary": [t_same, t_other]})
+    fake_retry2 = FakeLLM(
+        responses={
+            "target-other": [_canary_outcome([good_3[0]], prompt_tokens=100, completion_tokens=40)],
+            "target-same": [_canary_outcome(good_3, prompt_tokens=120, completion_tokens=60)],
+        }
+    )
+    res_retry2 = await CanaryVerifier(LLMRouter(config2, fake_retry2)).verify(
+        source_id="src_scholarships",
+        bundle=bundle,
+        reader=reader,
+        schema=schema,
+        record_key=["id"],
+        extractor_records=extractor_records,
+        budget_key="source:src_scholarships",
+        explorer_model="openrouter/muse:free",
+    )
+    assert res_retry2.outcome == "verified"
+    assert res_retry2.llm_calls == 2
+    assert res_retry2.total_tokens == 320
+    assert res_retry2.canary_model == "openrouter/muse:free"
+    assert res_retry2.used_distinct_model_from_explorer is False
+    assert [inv.target_name for inv in fake_retry2.invocations] == ["target-other", "target-same"]
+
+    # B. 3-target chain: t_other grounds <3 -> prefers distinct t_third over t_same.
+    config3 = RouterConfig(chains={"canary": [t_same, t_other, t_third]})
+    fake_retry3 = FakeLLM(
+        responses={
+            "target-other": [_canary_outcome([good_3[0]])],
+            "target-third": [_canary_outcome(good_3)],
+            "target-same": [_canary_outcome(good_3)],
+        }
+    )
+    res_retry3 = await CanaryVerifier(LLMRouter(config3, fake_retry3)).verify(
+        source_id="src_scholarships",
+        bundle=bundle,
+        reader=reader,
+        schema=schema,
+        record_key=["id"],
+        extractor_records=extractor_records,
+        budget_key="source:src_scholarships",
+        explorer_model="openrouter/muse:free",
+    )
+    assert res_retry3.outcome == "verified"
+    assert res_retry3.canary_model == "openrouter/qwen:free"
+    assert res_retry3.used_distinct_model_from_explorer is True
+    assert [inv.target_name for inv in fake_retry3.invocations] == ["target-other", "target-third"]
+
+    # C. Attempt-1 distinct-target exhaustion falls back once to excluded explorer_model target.
+    fake_failover = FakeLLM(
+        responses={
+            "target-other": [
+                TransportStatusError(503, "upstream 503 pass 1"),
+                TransportStatusError(503, "upstream 503 pass 2"),
+            ],
+            "target-same": [_canary_outcome(good_3, prompt_tokens=150, completion_tokens=50)],
+        }
+    )
+    res_failover = await CanaryVerifier(LLMRouter(config2, fake_failover)).verify(
+        source_id="src_scholarships",
+        bundle=bundle,
+        reader=reader,
+        schema=schema,
+        record_key=["id"],
+        extractor_records=extractor_records,
+        budget_key="source:src_scholarships",
+        explorer_model="openrouter/muse:free",
+    )
+    assert res_failover.outcome == "verified"
+    assert res_failover.canary_model == "openrouter/muse:free"
+    assert res_failover.used_distinct_model_from_explorer is False
+    assert res_failover.llm_calls == 2
+    assert [inv.target_name for inv in fake_failover.invocations] == [
+        "target-other",
+        "target-other",
+        "target-same",
+    ]
+
+    # D. BudgetExceededError on Attempt 1 does NOT trigger fallback to excluded targets.
+    stub_budget = _ErrorStubLLM(
+        [
+            BudgetExceededError(
+                "source:src_scholarships",
+                used=950,
+                reserved=0,
+                requested=100,
+                daily_limit=1000,
+            )
+        ],
+        config=config2,
+    )
+    res_budget = await CanaryVerifier(stub_budget).verify(
+        source_id="src_scholarships",
+        bundle=bundle,
+        reader=reader,
+        schema=schema,
+        record_key=["id"],
+        extractor_records=extractor_records,
+        budget_key="source:src_scholarships",
+        explorer_model="openrouter/muse:free",
+    )
+    assert res_budget.outcome == "inconclusive"
+    assert len(stub_budget.calls) == 1
+    assert res_budget.llm_calls == 0
+
+
+def test_canary_strict_type_grounding_and_cross_host_url_rejection() -> None:
+    """Important #3: Reject plain words for int/date/url and cross-host relative URL collisions."""
+    schema = RecordSchema(
+        fields=[
+            FieldDef(name="id", type="str", required=True, track_changes=True),
+            FieldDef(name="stipend", type="int", required=True, track_changes=True),
+            FieldDef(name="deadline", type="date", required=True, track_changes=True),
+            FieldDef(name="url", type="url", required=True, track_changes=True),
+        ]
+    )
+    cleaned = clean_html_for_agent(_SCHOLARSHIP_HTML, base_url=_BASE_URL)
+
+    # Plain word "EUR" in DOM MUST NOT ground as int/float.
+    assert (
+        ground_canary_records(
+            [{"id": "SCH-2026-02", "stipend": "EUR"}],
+            cleaned_dom=cleaned,
+            schema=schema,
+            base_url=_BASE_URL,
+        )
+        == []
+    )
+    # Plain text "Graduate Robotics" in DOM MUST NOT ground as date.
+    assert (
+        ground_canary_records(
+            [{"id": "SCH-2026-01", "deadline": "Graduate Robotics"}],
+            cleaned_dom=cleaned,
+            schema=schema,
+            base_url=_BASE_URL,
+        )
+        == []
+    )
+    # Non-href attr ("card") and plain text word ("Announcements") MUST NOT ground as url.
+    assert (
+        ground_canary_records(
+            [{"id": "SCH-2026-01", "url": "card"}],
+            cleaned_dom=cleaned,
+            schema=schema,
+            base_url=_BASE_URL,
+        )
+        == []
+    )
+    assert (
+        ground_canary_records(
+            [{"id": "SCH-2026-01", "url": "Announcements"}],
+            cleaned_dom=cleaned,
+            schema=schema,
+            base_url=None,
+        )
+        == []
+    )
+
+    # Cross-host relative URL collision: external link on site-b.example MUST NOT ground
+    # relative "/items/SCH-1" when base_url is site-a.example.
+    cross_host_html = """\
+<!DOCTYPE html>
+<html><body><main>
+  <article data-id="SCH-1">
+    <a href="https://site-b.example/items/SCH-1">External Grant</a>
+  </article>
+</main></body></html>
+"""
+    cross_cleaned = clean_html_for_agent(cross_host_html, base_url="https://site-a.example/list")
+    url_only_schema = RecordSchema(
+        fields=[
+            FieldDef(name="id", type="str", required=True, track_changes=True),
+            FieldDef(name="url", type="url", required=True, track_changes=True),
+        ]
+    )
+    assert (
+        ground_canary_records(
+            [{"id": "SCH-1", "url": "/items/SCH-1"}],
+            cleaned_dom=cross_cleaned,
+            schema=url_only_schema,
+            base_url="https://site-a.example/list",
+        )
+        == []
+    )
+    # Exact external absolute URL DOES ground cleanly.
+    assert (
+        len(
+            ground_canary_records(
+                [{"id": "SCH-1", "url": "https://site-b.example/items/SCH-1"}],
+                cleaned_dom=cross_cleaned,
+                schema=url_only_schema,
+                base_url="https://site-a.example/list",
+            )
+        )
+        == 1
+    )
+
+    # Comparator with base_url=None: identical relative paths match; relative vs evil host rejects.
+    passed_rel, overlap_rel, _ = compare_canary_against_extractor(
+        [{"id": "SCH-1", "url": "/items/SCH-1/"}],
+        [("SCH-1", {"id": "SCH-1", "url": "/items/SCH-1"})],
+        schema=url_only_schema,
+        record_key=["id"],
+        base_url=None,
+    )
+    assert passed_rel is True
+    assert overlap_rel == pytest.approx(1.0)
+
+    passed_evil, overlap_evil, _ = compare_canary_against_extractor(
+        [{"id": "SCH-1", "url": "/items/SCH-1"}],
+        [("SCH-1", {"id": "SCH-1", "url": "https://evil.example/items/SCH-1"})],
+        schema=url_only_schema,
+        record_key=["id"],
+        base_url=None,
+    )
+    assert passed_evil is False
+    assert overlap_evil == pytest.approx(0.0)
+
+
+async def test_canary_confirmation_inconclusive_metadata_and_sanitized_diff_table() -> None:
+    """Important #4: Inconclusive confirmation metadata stays aligned and diff_table is scrubbed."""
+    bundle, reader = _make_bundle_and_reader()
+    schema = _scholarship_schema()
+    extractor_records = _extractor_scholarship_records()
+
+    t_same = _make_target("target-same", model="openrouter/muse:free")
+    t_other = _make_target("target-other", model="openrouter/nemotron:free")
+    config = RouterConfig(chains={"canary": [t_same, t_other]})
+
+    good_3: list[dict[str, Any]] = [
+        {
+            "id": "SCH-2026-01",
+            "title": "Graduate Robotics Fellowship",
+            "deadline": "2026-10-15",
+            "stipend": 2200,
+            "url": "/announcements/SCH-2026-01",
+        },
+        {
+            "id": "SCH-2026-02",
+            "title": "Clean Energy Research Grant",
+            "deadline": "2026-10-30",
+            "stipend": 1500,
+            "url": "/announcements/SCH-2026-02",
+        },
+        {
+            "id": "SCH-2026-03",
+            "title": "Computational Biology Scholarship",
+            "deadline": "2026-11-05",
+            "stipend": 1750,
+            "url": "/announcements/SCH-2026-03",
+        },
+    ]
+    wrong_grounded_3: list[dict[str, Any]] = [
+        {
+            "id": "SCH-2026-01",
+            "title": "Clean Energy Research Grant",
+            "deadline": "2026-10-30",
+            "stipend": 1500,
+            "url": "/announcements/SCH-2026-01",
+        },
+        {
+            "id": "SCH-2026-02",
+            "title": "Graduate Robotics Fellowship",
+            "deadline": "2026-10-15",
+            "stipend": 2200,
+            "url": "/announcements/SCH-2026-02",
+        },
+        {
+            "id": "SCH-2026-03",
+            "title": "Distributed Systems Doctoral Award",
+            "deadline": "2026-11-15",
+            "stipend": 2400,
+            "url": "/announcements/SCH-2026-03",
+        },
+    ]
+
+    # A. Confirmation returns 0 grounded -> overlap_score=None, diff_table=[], model aligned.
+    fake_confirm_low = FakeLLM(
+        responses={
+            "target-other": [_canary_outcome(wrong_grounded_3)],
+            "target-same": [_canary_outcome([])],
+        }
+    )
+    res_low = await CanaryVerifier(LLMRouter(config, fake_confirm_low)).verify(
+        source_id="src_scholarships",
+        bundle=bundle,
+        reader=reader,
+        schema=schema,
+        record_key=["id"],
+        extractor_records=extractor_records,
+        budget_key="source:src_scholarships",
+        explorer_model="openrouter/muse:free",
+    )
+    assert res_low.outcome == "inconclusive"
+    assert res_low.overlap_score is None
+    assert res_low.grounded_canary_count == 0
+    assert res_low.canary_model == "openrouter/muse:free"
+    assert res_low.used_distinct_model_from_explorer is False
+    assert res_low.diff_table == []
+
+    # B. Confirmation passes (disagreement) -> diff_table=[], used_distinct matches canary_model.
+    fake_disagree = FakeLLM(
+        responses={
+            "target-other": [_canary_outcome(wrong_grounded_3)],
+            "target-same": [_canary_outcome(good_3)],
+        }
+    )
+    res_disagree = await CanaryVerifier(LLMRouter(config, fake_disagree)).verify(
+        source_id="src_scholarships",
+        bundle=bundle,
+        reader=reader,
+        schema=schema,
+        record_key=["id"],
+        extractor_records=extractor_records,
+        budget_key="source:src_scholarships",
+        explorer_model="openrouter/muse:free",
+    )
+    assert res_disagree.outcome == "inconclusive"
+    assert res_disagree.canary_model == "openrouter/muse:free"
+    assert res_disagree.used_distinct_model_from_explorer is False
+    assert res_disagree.diff_table == []
+
+    # C. Confirmation hits infra error -> overlap_score=None, diff_table=[], preserves tokens.
+    fake_err = FakeLLM(
+        responses={
+            "target-other": [
+                _canary_outcome(wrong_grounded_3, prompt_tokens=180, completion_tokens=70)
+            ],
+            "target-same": [
+                TransportStatusError(502, "bad gateway 1"),
+                TransportStatusError(502, "bad gateway 2"),
+            ],
+        }
+    )
+    res_err = await CanaryVerifier(LLMRouter(config, fake_err)).verify(
+        source_id="src_scholarships",
+        bundle=bundle,
+        reader=reader,
+        schema=schema,
+        record_key=["id"],
+        extractor_records=extractor_records,
+        budget_key="source:src_scholarships",
+        explorer_model="openrouter/muse:free",
+    )
+    assert res_err.outcome == "inconclusive"
+    assert res_err.overlap_score is None
+    assert res_err.diff_table == []
+    assert res_err.llm_calls == 2
+    assert res_err.total_tokens >= 250
+
+    # D. diff_table values are secret-redacted, single-line sanitized, and capped at <= 256 chars.
+    secret_val = "sk-or-v1-DIFF-TABLE-SECRET-888888"
+    long_title = "LongTitle " + ("X" * 400)
+    solo = _make_target("solo", model="fake/solo")
+    solo_cfg = RouterConfig(chains={"canary": [solo]})
+    fake_solo = FakeLLM(responses={"solo": [_canary_outcome(good_3)]})
+    dirty_extractor: list[tuple[str, dict[str, Any]]] = [
+        (
+            "SCH-2026-01",
+            {
+                "id": "SCH-2026-01",
+                "title": f"Leaked\r\n\x00 {secret_val} {UNTRUSTED_END} {long_title}",
+                "deadline": "2026-10-15",
+                "stipend": 9999,
+                "url": f"{_BASE_URL}/SCH-2026-01",
+            },
+        )
+    ]
+    res_dirty = await CanaryVerifier(
+        LLMRouter(solo_cfg, fake_solo),
+        secrets=(secret_val,),
+    ).verify(
+        source_id="src_scholarships",
+        bundle=bundle,
+        reader=reader,
+        schema=schema,
+        record_key=["id"],
+        extractor_records=dirty_extractor,
+        budget_key="source:src_scholarships",
+    )
+    assert res_dirty.outcome == "failed"
+    assert res_dirty.diff_table
+    title_rows = [r for r in res_dirty.diff_table if r.key == "SCH-2026-01" and r.field == "title"]
+    assert len(title_rows) == 1
+    ext_title = title_rows[0].extractor_value
+    assert isinstance(ext_title, str)
+    assert secret_val not in ext_title
+    assert UNTRUSTED_END not in ext_title
+    assert "\n" not in ext_title
+    assert "\r" not in ext_title
+    assert "\x00" not in ext_title
+    assert len(ext_title) <= 256
+
+
+def test_canary_negative_currency_and_alphanumeric_numeric_boundaries() -> None:
+    """Important #5: Parse negative currencies accurately and ignore alphanumeric-bound digits."""
+    assert _parse_numeric_candidates_from_value("-$250") == frozenset({-250.0})
+    assert _parse_numeric_candidates_from_value("-€1.500") == frozenset({-1500.0, -1.5})
+    assert _parse_numeric_candidates_from_value("-₺500") == frozenset({-500.0})
+    assert _parse_numeric_candidates_from_value("- $250") == frozenset({-250.0})
+
+    # Alphanumeric-bound numbers like "12.34foo" and "v1.2.3beta" MUST NOT extract partial numbers.
+    assert _extract_numeric_tokens_from_text("12.34foo v1.2.3beta") == set()
+    # Trailing sentence period after valid number still extracts cleanly.
+    assert 1500.0 in _extract_numeric_tokens_from_text("Stipend is 1500.")
+    assert -250.0 in _extract_numeric_tokens_from_text("Adjustment: -$250 net.")
+    assert 250.0 not in _extract_numeric_tokens_from_text("Adjustment: -$250 net.")
+
+    neg_html = """\
+<!DOCTYPE html>
+<html><body><main>
+  <article data-id="ADJ-1">
+    <span class="delta">-$250</span>
+  </article>
+  <article data-id="ADJ-2">
+    <span class="delta">-€1.500</span>
+  </article>
+  <article data-id="ADJ-3">
+    <span class="delta">-₺500</span>
+  </article>
+</main></body></html>
+"""
+    schema = RecordSchema(
+        fields=[
+            FieldDef(name="id", type="str", required=True, track_changes=True),
+            FieldDef(name="delta", type="int", required=True, track_changes=True),
+        ]
+    )
+    cleaned = clean_html_for_agent(neg_html, base_url=_BASE_URL)
+
+    # Positive +250 MUST NOT ground against -$250 in DOM!
+    assert (
+        ground_canary_records(
+            [{"id": "ADJ-1", "delta": 250}],
+            cleaned_dom=cleaned,
+            schema=schema,
+            base_url=_BASE_URL,
+        )
+        == []
+    )
+    grounded = ground_canary_records(
+        [
+            {"id": "ADJ-1", "delta": "-$250"},
+            {"id": "ADJ-2", "delta": "-€1.500"},
+            {"id": "ADJ-3", "delta": "-₺500"},
+        ],
+        cleaned_dom=cleaned,
+        schema=schema,
+        base_url=_BASE_URL,
+    )
+    assert len(grounded) == 3
+
+    passed_match, overlap_match, _ = compare_canary_against_extractor(
+        grounded,
+        [
+            ("ADJ-1", {"id": "ADJ-1", "delta": -250}),
+            ("ADJ-2", {"id": "ADJ-2", "delta": -1500}),
+            ("ADJ-3", {"id": "ADJ-3", "delta": -500}),
+        ],
+        schema=schema,
+        record_key=["id"],
+    )
+    assert passed_match is True
+    assert overlap_match == pytest.approx(1.0)
+
+    # Sign mismatch (-250 vs +250) MUST FAIL comparison!
+    passed_wrong_sign, overlap_wrong_sign, _ = compare_canary_against_extractor(
+        grounded,
+        [
+            ("ADJ-1", {"id": "ADJ-1", "delta": 250}),
+            ("ADJ-2", {"id": "ADJ-2", "delta": 1500}),
+            ("ADJ-3", {"id": "ADJ-3", "delta": 500}),
+        ],
+        schema=schema,
+        record_key=["id"],
+    )
+    assert passed_wrong_sign is False
+    assert overlap_wrong_sign == pytest.approx(0.0)
+
+
+def test_canary_turkish_dates_dashed_dates_ambiguous_key_and_bool_guard() -> None:
+    """Minor #6-#7: Turkish uppercase İ dates, DD-MM-YYYY, datetime, ambiguous keys, bool guard."""
+    tr_html = """\
+<!DOCTYPE html>
+<html><body><main>
+  <article data-id="TR-1"><span>15 NİSAN 2026</span></article>
+  <article data-id="TR-2"><span>15 EKİM 2026</span></article>
+  <article data-id="TR-3"><span>15 HAZİRAN 2026</span></article>
+  <article data-id="TR-4"><span>15-10-2026</span></article>
+  <article data-id="TR-5"><span>05/10/2026</span></article>
+</main></body></html>
+"""
+    schema = RecordSchema(
+        fields=[
+            FieldDef(name="id", type="str", required=True, track_changes=True),
+            FieldDef(name="deadline", type="date", required=True, track_changes=True),
+            FieldDef(name="active", type="bool", required=False, track_changes=True),
+        ]
+    )
+    cleaned = clean_html_for_agent(tr_html, base_url=_BASE_URL)
+
+    # Multi-date string rejected for date field.
+    assert (
+        ground_canary_records(
+            [{"id": "TR-1", "deadline": "2026-04-15 to 2026-10-15"}],
+            cleaned_dom=cleaned,
+            schema=schema,
+        )
+        == []
+    )
+    # Non-boolean garbage for bool field rejects record.
+    assert (
+        ground_canary_records(
+            [{"id": "TR-1", "deadline": "2026-04-15", "active": "banana"}],
+            cleaned_dom=cleaned,
+            schema=schema,
+        )
+        == []
+    )
+    assert (
+        ground_canary_records(
+            [{"id": "TR-1", "deadline": "2026-04-15", "active": 42}],
+            cleaned_dom=cleaned,
+            schema=schema,
+        )
+        == []
+    )
+
+    grounded = ground_canary_records(
+        [
+            {"id": "TR-1", "deadline": "15 NİSAN 2026", "active": True},
+            {"id": "TR-2", "deadline": "15 EKİM 2026", "active": "yes"},
+            {"id": "TR-3", "deadline": "15 HAZİRAN 2026"},
+            {"id": "TR-4", "deadline": datetime(2026, 10, 15, 14, 30, tzinfo=UTC)},
+            {"id": "TR-5", "deadline": "05/10/2026"},
+        ],
+        cleaned_dom=cleaned,
+        schema=schema,
+    )
+    assert len(grounded) == 5
+
+    passed_tr, overlap_tr, _ = compare_canary_against_extractor(
+        grounded,
+        [
+            ("TR-1", {"id": "TR-1", "deadline": "2026-04-15", "active": True}),
+            ("TR-2", {"id": "TR-2", "deadline": "2026-10-15", "active": True}),
+            ("TR-3", {"id": "TR-3", "deadline": "2026-06-15", "active": True}),
+            ("TR-4", {"id": "TR-4", "deadline": "2026-10-15", "active": True}),
+            ("TR-5", {"id": "TR-5", "deadline": "2026-10-05", "active": True}),
+        ],
+        schema=schema,
+        record_key=["id"],
+    )
+    assert passed_tr is True
+    assert overlap_tr == pytest.approx(1.0)
+
+    # Ambiguous DD/MM vs MM/DD date inside record_key matches either extractor ISO interpretation.
+    key_schema = RecordSchema(
+        fields=[
+            FieldDef(name="deadline", type="date", required=True, track_changes=True),
+            FieldDef(name="id", type="str", required=True, track_changes=True),
+        ]
+    )
+    passed_key, overlap_key, _ = compare_canary_against_extractor(
+        [
+            {"deadline": "05/10/2026", "id": "TR-5"},
+            {"deadline": "05/10/2026", "id": "TR-6"},
+        ],
+        [
+            ("2026-10-05\x1fTR-5", {"deadline": "2026-10-05", "id": "TR-5"}),
+            ("2026-05-10\x1fTR-6", {"deadline": "2026-05-10", "id": "TR-6"}),
+        ],
+        schema=key_schema,
+        record_key=["deadline", "id"],
+    )
+    assert passed_key is True
+    assert overlap_key == pytest.approx(1.0)

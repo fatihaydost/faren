@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
 import time
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any, Literal
 from urllib.parse import SplitResult, urljoin, urlsplit
 
@@ -41,6 +42,7 @@ from faren.records.models import (
     KEY_SEPARATOR,
     FieldDef,
     RecordSchema,
+    is_valid_http_url,
     normalize_key_value,
 )
 from faren.sandbox.base import SnapshotReader
@@ -56,20 +58,35 @@ CanaryOutcome = Literal["verified", "inconclusive", "failed"]
 
 _PRE_NETWORK_ATTEMPT_STATUSES: frozenset[str] = frozenset({"circuit_open", "rate_limited_local"})
 _MAX_NUMERIC_TOKEN_CHARS: int = 32
+_MAX_NUMERIC_VALUE_CHARS: int = 64
+_MAX_DIFF_VALUE_CHARS: int = 256
+_MAX_KEY_CANDIDATES: int = 16
 _TRUE_STRINGS: frozenset[str] = frozenset({"true", "1", "yes", "y", "on"})
 _FALSE_STRINGS: frozenset[str] = frozenset({"false", "0", "no", "n", "off"})
 
-# Strictly O(N) numeric extraction regexes (disjoint separators, zero nested quantifiers).
+_CURRENCY_PREFIX: str = r"(?:[$€£¥₺]|(?:USD|EUR|GBP|TRY|TL)\b)"
+
+# Strictly O(N) numeric extraction regexes (disjoint separators, bounded quantifiers, zero ReDoS).
 _NUMERIC_TOKEN_RE: re.Pattern[str] = re.compile(
-    r"(?<![A-Za-z0-9_])(?:(?<![A-Za-z0-9_.-])[+-])?\d+(?:[.,]\d+)*(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z0-9_])(?<![A-Za-z0-9_][.,])"
+    rf"(?:(?<![A-Za-z0-9_.-])[+-](?:[ \u00a0]?{_CURRENCY_PREFIX}[ \u00a0]?)?)?"
+    r"\d+(?:[.,]\d+)*"
+    r"(?![A-Za-z0-9_]|[.,][A-Za-z0-9_])",
+    re.IGNORECASE,
 )
 _NBSP_THOUSANDS_RE: re.Pattern[str] = re.compile(
-    r"(?<![A-Za-z0-9_.,-])\d{1,3}(?:\u00a0\d{3})+(?:[.,]\d{1,4})?(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z0-9_])(?<![A-Za-z0-9_][.,])"
+    rf"(?:(?<![A-Za-z0-9_.-])[+-](?:[ \u00a0]?{_CURRENCY_PREFIX}[ \u00a0]?)?)?"
+    r"\d{1,3}(?:\u00a0\d{3})+(?:[.,]\d{1,4})?"
+    r"(?![A-Za-z0-9_]|[.,][A-Za-z0-9_])",
+    re.IGNORECASE,
 )
 _SINGLE_SPACE_THOUSANDS_RE: re.Pattern[str] = re.compile(
-    r"^\s*(?:[$€£¥₺]|(?:USD|EUR|GBP|TRY|TL)\b)?\s*"
-    r"([+-]?\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,]\d{1,4})?)"
-    r"\s*(?:[$€£¥₺]|(?:USD|EUR|GBP|TRY|TL)\b)?(?:\s*/\s*[A-Za-z]{1,12})?\s*$",
+    rf"^(?:(?P<pre_sign>[+-])[ \u00a0]{{0,2}})?"
+    rf"(?:{_CURRENCY_PREFIX}[ \u00a0]{{0,4}})?"
+    r"(?P<num>[+-]?\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,]\d{1,4})?)"
+    rf"(?:[ \u00a0]{{0,4}}{_CURRENCY_PREFIX})?"
+    r"(?:[ \u00a0]{0,4}/[ \u00a0]{0,4}[A-Za-z]{1,12})?$",
     re.IGNORECASE,
 )
 
@@ -138,16 +155,15 @@ _MONTH_ALTERNATION: str = "|".join(
 _ISO_DATE_TOKEN_RE: re.Pattern[str] = re.compile(r"(?<![0-9])(\d{4})-(\d{1,2})-(\d{1,2})(?![0-9])")
 _SLASH_ISO_DATE_RE: re.Pattern[str] = re.compile(r"(?<![0-9])(\d{4})/(\d{1,2})/(\d{1,2})(?![0-9])")
 _DOT_DMY_DATE_RE: re.Pattern[str] = re.compile(r"(?<![0-9])(\d{1,2})\.(\d{1,2})\.(\d{4})(?![0-9])")
+_DASH_DMY_DATE_RE: re.Pattern[str] = re.compile(r"(?<![0-9])(\d{1,2})-(\d{1,2})-(\d{4})(?![0-9])")
 _SLASH_DMY_DATE_RE: re.Pattern[str] = re.compile(r"(?<![0-9])(\d{1,2})/(\d{1,2})/(\d{4})(?![0-9])")
 _MONTH_DAY_YEAR_RE: re.Pattern[str] = re.compile(
     rf"(?<![A-Za-z])({_MONTH_ALTERNATION})\.?\s{{1,4}}(\d{{1,2}})"
     r"(?:st|nd|rd|th)?(?:\s{0,2},\s{0,4}|\s{1,4})(\d{4})(?![0-9])",
-    re.IGNORECASE,
 )
 _DAY_MONTH_YEAR_RE: re.Pattern[str] = re.compile(
     rf"(?<![0-9])(\d{{1,2}})(?:st|nd|rd|th)?\s{{1,4}}({_MONTH_ALTERNATION})"
     r"\.?(?:\s{0,2},\s{0,4}|\s{1,4})(\d{4})(?![0-9])",
-    re.IGNORECASE,
 )
 
 
@@ -241,6 +257,16 @@ def _normalize_text(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).strip().split()).lower()
 
 
+def _fold_for_date_matching(text: str) -> str:
+    """Fold NFC text to lowercase while normalizing Turkish uppercase ``İ`` and ``I`` to ``i``."""
+    nfc = unicodedata.normalize("NFC", text)
+    return nfc.replace("İ", "i").replace("I", "i").lower()
+
+
+def _has_url_whitespace_or_control(value: str) -> bool:
+    return any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
 def _safe_urlsplit(url: str) -> SplitResult | None:
     try:
         parsed = urlsplit(url)
@@ -253,7 +279,7 @@ def _safe_urlsplit(url: str) -> SplitResult | None:
 
 def _safe_urljoin(base_url: str | None, raw_url: str) -> str | None:
     cleaned = raw_url.strip()
-    if not cleaned:
+    if not cleaned or _has_url_whitespace_or_control(cleaned):
         return None
     if base_url is not None:
         try:
@@ -283,15 +309,12 @@ def _canonicalize_url(raw_url: str, *, base_url: str | None = None) -> str | Non
         return None
     scheme = parsed.scheme.lower()
     hostname = parsed.hostname
-    if not scheme or hostname is None:
+    if scheme not in {"http", "https"} or hostname is None:
         return None
     host_lower = hostname.lower()
-    if ":" in host_lower:
-        host_rendered = f"[{host_lower}]"
-    else:
-        host_rendered = host_lower
+    host_rendered = f"[{host_lower}]" if ":" in host_lower else host_lower
     port = parsed.port
-    default_port = 80 if scheme == "http" else 443 if scheme == "https" else None
+    default_port = 80 if scheme == "http" else 443
     netloc = (
         f"{host_rendered}:{port}" if (port is not None and port != default_port) else host_rendered
     )
@@ -307,11 +330,36 @@ def _extract_path_and_query(parsed: SplitResult) -> tuple[str, str]:
     return _normalize_url_path(path), parsed.query
 
 
+def _strip_currency_from_numeric_match(raw_match: str) -> str:
+    sign = ""
+    rest = raw_match
+    if rest and rest[0] in "+-":
+        sign = rest[0]
+        rest = rest[1:]
+    idx = 0
+    while idx < len(rest) and not rest[idx].isdigit():
+        idx += 1
+    return f"{sign}{rest[idx:]}"
+
+
+def _parse_grouped_thousands(int_part: str, sep: str) -> str | None:
+    groups = int_part.split(sep)
+    if (
+        len(groups) >= 2
+        and 1 <= len(groups[0]) <= 3
+        and not groups[0].startswith("0")
+        and all(len(g) == 3 and g.isdigit() for g in groups[1:])
+    ):
+        return "".join(groups)
+    return None
+
+
 def _parse_numeric_token(token: str) -> frozenset[float]:
-    if not token or len(token) > _MAX_NUMERIC_TOKEN_CHARS:
+    cleaned = _strip_currency_from_numeric_match(token)
+    if not cleaned or len(cleaned) > _MAX_NUMERIC_TOKEN_CHARS:
         return frozenset()
-    sign = -1.0 if token.startswith("-") else 1.0
-    body = token[1:] if token[0] in "+-" else token
+    sign = -1.0 if cleaned.startswith("-") else 1.0
+    body = cleaned[1:] if cleaned[0] in "+-" else cleaned
     if not body:
         return frozenset()
 
@@ -327,51 +375,22 @@ def _parse_numeric_token(token: str) -> frozenset[float]:
     elif has_dot and has_comma:
         last_dot = body.rfind(".")
         last_comma = body.rfind(",")
-        if last_dot > last_comma:
-            int_part = body[:last_dot]
-            frac_part = body[last_dot + 1 :]
-            if "." not in int_part and "," not in frac_part and frac_part.isdigit():
-                groups = int_part.split(",")
-                if (
-                    len(groups) >= 2
-                    and 1 <= len(groups[0]) <= 3
-                    and not groups[0].startswith("0")
-                    and all(len(g) == 3 and g.isdigit() for g in groups[1:])
-                ):
-                    raw_candidates.append(float(f"{''.join(groups)}.{frac_part}"))
-        else:
-            int_part = body[:last_comma]
-            frac_part = body[last_comma + 1 :]
-            if "," not in int_part and "." not in frac_part and frac_part.isdigit():
-                groups = int_part.split(".")
-                if (
-                    len(groups) >= 2
-                    and 1 <= len(groups[0]) <= 3
-                    and not groups[0].startswith("0")
-                    and all(len(g) == 3 and g.isdigit() for g in groups[1:])
-                ):
-                    raw_candidates.append(float(f"{''.join(groups)}.{frac_part}"))
-    elif has_comma:
-        parts = body.split(",")
-        if (
-            len(parts) >= 2
-            and 1 <= len(parts[0]) <= 3
-            and not parts[0].startswith("0")
-            and all(len(p) == 3 for p in parts[1:])
-        ):
-            raw_candidates.append(float("".join(parts)))
-        if len(parts) == 2:
-            raw_candidates.append(float(f"{parts[0]}.{parts[1]}"))
+        dec_idx = max(last_dot, last_comma)
+        thousands_sep = "," if last_dot > last_comma else "."
+        dec_sep = "." if last_dot > last_comma else ","
+        int_part = body[:dec_idx]
+        frac_part = body[dec_idx + 1 :]
+        if dec_sep not in int_part and thousands_sep not in frac_part and frac_part.isdigit():
+            grouped = _parse_grouped_thousands(int_part, thousands_sep)
+            if grouped is not None:
+                raw_candidates.append(float(f"{grouped}.{frac_part}"))
     else:
-        parts = body.split(".")
-        if (
-            len(parts) >= 2
-            and 1 <= len(parts[0]) <= 3
-            and not parts[0].startswith("0")
-            and all(len(p) == 3 for p in parts[1:])
-        ):
-            raw_candidates.append(float("".join(parts)))
-        if len(parts) == 2:
+        sep = "," if has_comma else "."
+        grouped = _parse_grouped_thousands(body, sep)
+        if grouped is not None:
+            raw_candidates.append(float(grouped))
+        parts = body.split(sep)
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
             raw_candidates.append(float(f"{parts[0]}.{parts[1]}"))
 
     resolved: set[float] = set()
@@ -383,7 +402,8 @@ def _parse_numeric_token(token: str) -> frozenset[float]:
 
 
 def _parse_space_thousands_token(token: str) -> frozenset[float]:
-    compact = token.replace("\u00a0", "").replace(" ", "")
+    cleaned = _strip_currency_from_numeric_match(token)
+    compact = cleaned.replace("\u00a0", "").replace(" ", "")
     if "," in compact and "." not in compact:
         compact = compact.replace(",", ".")
     elif "." in compact and "," in compact:
@@ -408,11 +428,15 @@ def _parse_numeric_candidates_from_value(value: Any) -> frozenset[float]:
     if not isinstance(value, str):
         return frozenset()
     stripped = unicodedata.normalize("NFC", value).strip()
-    if not stripped:
+    if not stripped or len(stripped) > _MAX_NUMERIC_VALUE_CHARS:
         return frozenset()
     space_match = _SINGLE_SPACE_THOUSANDS_RE.fullmatch(stripped)
     if space_match is not None:
-        return _parse_space_thousands_token(space_match.group(1))
+        pre_sign = space_match.group("pre_sign") or ""
+        num_part = space_match.group("num")
+        if pre_sign and num_part[0] in "+-":
+            return frozenset()
+        return _parse_space_thousands_token(f"{pre_sign}{num_part}")
     tokens = _NUMERIC_TOKEN_RE.findall(stripped)
     if len(tokens) != 1:
         return frozenset()
@@ -424,10 +448,14 @@ def _extract_numeric_tokens_from_text(text: str) -> set[float]:
         return set()
     normalized = unicodedata.normalize("NFC", text)
     results: set[float] = set()
-    for match in _NUMERIC_TOKEN_RE.finditer(normalized):
-        results.update(_parse_numeric_token(match.group(0)))
-    for match in _NBSP_THOUSANDS_RE.finditer(normalized):
+
+    def _consume_nbsp(match: re.Match[str]) -> str:
         results.update(_parse_space_thousands_token(match.group(0)))
+        return " "
+
+    remaining = _NBSP_THOUSANDS_RE.sub(_consume_nbsp, normalized)
+    for match in _NUMERIC_TOKEN_RE.finditer(remaining):
+        results.update(_parse_numeric_token(match.group(0)))
     return results
 
 
@@ -440,65 +468,86 @@ def _safe_make_date(year: int, month: int, day: int) -> date | None:
         return None
 
 
-def _extract_dates_from_text(text: str) -> set[date]:
-    if not text:
-        return set()
-    normalized = unicodedata.normalize("NFC", text)
+def _parse_ambiguous_dmy_or_mdy(first: int, second: int, year: int) -> frozenset[date]:
+    if first > 12:
+        dt = _safe_make_date(year, second, first)
+        return frozenset({dt}) if dt is not None else frozenset()
+    if second > 12:
+        dt = _safe_make_date(year, first, second)
+        return frozenset({dt}) if dt is not None else frozenset()
     found: set[date] = set()
+    dmy = _safe_make_date(year, second, first)
+    if dmy is not None:
+        found.add(dmy)
+    mdy = _safe_make_date(year, first, second)
+    if mdy is not None:
+        found.add(mdy)
+    return frozenset(found)
 
-    for match in _ISO_DATE_TOKEN_RE.finditer(normalized):
+
+def _extract_date_matches(text: str) -> list[frozenset[date]]:
+    """Extract each date token occurrence as a frozenset of candidate calendar dates."""
+    if not text:
+        return []
+    folded = _fold_for_date_matching(text)
+    matches: list[frozenset[date]] = []
+
+    for match in _ISO_DATE_TOKEN_RE.finditer(folded):
         dt = _safe_make_date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
         if dt is not None:
-            found.add(dt)
+            matches.append(frozenset({dt}))
 
-    for match in _SLASH_ISO_DATE_RE.finditer(normalized):
+    for match in _SLASH_ISO_DATE_RE.finditer(folded):
         dt = _safe_make_date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
         if dt is not None:
-            found.add(dt)
+            matches.append(frozenset({dt}))
 
-    for match in _DOT_DMY_DATE_RE.finditer(normalized):
+    for match in _DOT_DMY_DATE_RE.finditer(folded):
         dt = _safe_make_date(int(match.group(3)), int(match.group(2)), int(match.group(1)))
         if dt is not None:
-            found.add(dt)
+            matches.append(frozenset({dt}))
 
-    for match in _SLASH_DMY_DATE_RE.finditer(normalized):
-        first = int(match.group(1))
-        second = int(match.group(2))
-        year = int(match.group(3))
-        if first > 12:
-            dt = _safe_make_date(year, second, first)
-            if dt is not None:
-                found.add(dt)
-        elif second > 12:
-            dt = _safe_make_date(year, first, second)
-            if dt is not None:
-                found.add(dt)
-        else:
-            dmy = _safe_make_date(year, second, first)
-            if dmy is not None:
-                found.add(dmy)
-            mdy = _safe_make_date(year, first, second)
-            if mdy is not None:
-                found.add(mdy)
+    for match in _DASH_DMY_DATE_RE.finditer(folded):
+        cands = _parse_ambiguous_dmy_or_mdy(
+            int(match.group(1)), int(match.group(2)), int(match.group(3))
+        )
+        if cands:
+            matches.append(cands)
 
-    for match in _MONTH_DAY_YEAR_RE.finditer(normalized):
-        month = _MONTH_MAP.get(match.group(1).lower())
+    for match in _SLASH_DMY_DATE_RE.finditer(folded):
+        cands = _parse_ambiguous_dmy_or_mdy(
+            int(match.group(1)), int(match.group(2)), int(match.group(3))
+        )
+        if cands:
+            matches.append(cands)
+
+    for match in _MONTH_DAY_YEAR_RE.finditer(folded):
+        month = _MONTH_MAP.get(match.group(1))
         if month is not None:
             dt = _safe_make_date(int(match.group(3)), month, int(match.group(2)))
             if dt is not None:
-                found.add(dt)
+                matches.append(frozenset({dt}))
 
-    for match in _DAY_MONTH_YEAR_RE.finditer(normalized):
-        month = _MONTH_MAP.get(match.group(2).lower())
+    for match in _DAY_MONTH_YEAR_RE.finditer(folded):
+        month = _MONTH_MAP.get(match.group(2))
         if month is not None:
             dt = _safe_make_date(int(match.group(3)), month, int(match.group(1)))
             if dt is not None:
-                found.add(dt)
+                matches.append(frozenset({dt}))
 
+    return matches
+
+
+def _extract_dates_from_text(text: str) -> set[date]:
+    found: set[date] = set()
+    for candidates in _extract_date_matches(text):
+        found.update(candidates)
     return found
 
 
 def _parse_date_candidates_from_value(value: Any) -> frozenset[date]:
+    if isinstance(value, datetime):
+        return frozenset({value.date()})
     if isinstance(value, date):
         return frozenset({value})
     if not isinstance(value, str):
@@ -506,7 +555,10 @@ def _parse_date_candidates_from_value(value: Any) -> frozenset[date]:
     stripped = unicodedata.normalize("NFC", value).strip()
     if not stripped:
         return frozenset()
-    return frozenset(_extract_dates_from_text(stripped))
+    matches = _extract_date_matches(stripped)
+    if len(matches) != 1:
+        return frozenset()
+    return matches[0]
 
 
 def _parse_bool_value(value: Any) -> bool | None:
@@ -526,11 +578,8 @@ def _parse_bool_value(value: Any) -> bool | None:
 @dataclass(frozen=True, slots=True)
 class _DomGroundingIndex:
     plain_text_norm: str
-    plain_text_tokens: frozenset[str]
     attr_values_norm: tuple[str, ...]
-    attr_values_set: frozenset[str]
     resolved_hrefs_norm: tuple[str, ...]
-    resolved_hrefs_set: frozenset[str]
     canonical_resolved_hrefs: frozenset[str]
     resolved_href_path_queries: frozenset[tuple[str, str]]
     numeric_tokens: frozenset[float]
@@ -544,7 +593,6 @@ def _build_dom_grounding_index(
     need_dates: bool = True,
 ) -> _DomGroundingIndex:
     plain_text_norm = _normalize_text(cleaned_dom.plain_text)
-    plain_text_tokens = frozenset(plain_text_norm.split())
     attr_values_norm = tuple(_normalize_text(v) for v in cleaned_dom.attribute_values if v.strip())
     resolved_hrefs_norm = tuple(_normalize_text(h) for h in cleaned_dom.resolved_hrefs if h.strip())
 
@@ -572,11 +620,8 @@ def _build_dom_grounding_index(
 
     return _DomGroundingIndex(
         plain_text_norm=plain_text_norm,
-        plain_text_tokens=plain_text_tokens,
         attr_values_norm=attr_values_norm,
-        attr_values_set=frozenset(attr_values_norm),
         resolved_hrefs_norm=resolved_hrefs_norm,
-        resolved_hrefs_set=frozenset(resolved_hrefs_norm),
         canonical_resolved_hrefs=frozenset(canonical_hrefs),
         resolved_href_path_queries=frozenset(href_path_queries),
         numeric_tokens=frozenset(numeric_tokens),
@@ -596,7 +641,7 @@ def _is_field_grounded(
     base_url: str | None = None,
 ) -> bool:
     if field_def.type == "bool":
-        return True
+        return _parse_bool_value(value) is not None
     if not _is_scalar_non_bool(value):
         return False
 
@@ -615,8 +660,6 @@ def _is_field_grounded(
         return any(norm_val in href for href in index.resolved_hrefs_norm)
 
     if field_def.type in {"int", "float"}:
-        if norm_val in index.plain_text_tokens or norm_val in index.attr_values_set:
-            return True
         candidates = _parse_numeric_candidates_from_value(value)
         if not candidates:
             return False
@@ -630,37 +673,41 @@ def _is_field_grounded(
 
     if field_def.type == "date":
         date_candidates = _parse_date_candidates_from_value(value)
-        if date_candidates:
-            if date_candidates & index.date_tokens:
-                return True
-            return norm_val in index.attr_values_set or norm_val in index.plain_text_tokens
-        if norm_val in index.attr_values_set or norm_val in index.plain_text_tokens:
-            return True
-        return len(norm_val) >= 6 and norm_val in index.plain_text_norm
+        return bool(date_candidates and (date_candidates & index.date_tokens))
 
     if field_def.type == "url":
-        if not isinstance(value, str):
+        if not isinstance(value, str) or _has_url_whitespace_or_control(raw_str):
             return False
-        if norm_val in index.attr_values_set or norm_val in index.resolved_hrefs_set:
-            return True
-        if (
-            norm_val.startswith(("http://", "https://")) and norm_val in index.plain_text_norm
-        ) or norm_val in index.plain_text_tokens:
-            return True
-        canon = _canonicalize_url(raw_str, base_url=base_url)
-        if canon is not None and canon in index.canonical_resolved_hrefs:
-            return True
         parsed_raw = _safe_urlsplit(raw_str)
-        if parsed_raw is not None and not parsed_raw.scheme and not parsed_raw.netloc:
-            rel_path, rel_query = _extract_path_and_query(parsed_raw)
-            if (rel_path, rel_query) in index.resolved_href_path_queries:
+        if parsed_raw is None:
+            return False
+
+        is_relative = not parsed_raw.scheme and not parsed_raw.netloc
+        if not is_relative:
+            if not is_valid_http_url(raw_str):
+                return False
+            canon = _canonicalize_url(raw_str)
+            if canon is not None and canon in index.canonical_resolved_hrefs:
                 return True
-            if rel_path != "/":
-                for href_path, href_query in index.resolved_href_path_queries:
-                    if href_query == rel_query and (
-                        href_path == rel_path or href_path.endswith(rel_path)
-                    ):
-                        return True
+            return norm_val in index.plain_text_norm
+
+        # Relative URL: when base_url is provided and resolves cleanly, enforce origin match!
+        canon = _canonicalize_url(raw_str, base_url=base_url) if base_url is not None else None
+        if canon is not None:
+            return canon in index.canonical_resolved_hrefs
+
+        # Host-stripped path+query fallback ONLY when base_url is absent or unresolvable.
+        if "/" not in raw_str and "?" not in raw_str:
+            return False
+        rel_path, rel_query = _extract_path_and_query(parsed_raw)
+        if (rel_path, rel_query) in index.resolved_href_path_queries:
+            return True
+        if rel_path != "/":
+            for href_path, href_query in index.resolved_href_path_queries:
+                if href_query == rel_query and (
+                    href_path == rel_path or href_path.endswith(rel_path)
+                ):
+                    return True
         return False
 
     return False  # pragma: no cover
@@ -675,9 +722,10 @@ def ground_canary_records(
 ) -> list[dict[str, Any]]:
     """Filter raw Canary records against ``cleaned_dom`` BEFORE type coercion (C7).
 
-    Keeps only declared schema fields, strips null/blank values, skips literal grounding for
-    ``bool`` fields, requires every present non-bool field to ground in ``cleaned_dom`` (and at
-    least 1 non-bool grounded field per record), deduplicates, and caps at ``CANARY_SAMPLE_LIMIT``.
+    Keeps only declared schema fields, strips null/blank values, validates boolean-typed values
+    without literal text grounding, requires every present non-bool field to ground in
+    ``cleaned_dom`` (and at least 1 non-bool grounded field per record), deduplicates, and caps
+    at ``CANARY_SAMPLE_LIMIT``.
     """
     fields_by_name = schema.field_map()
     field_types = {f.type for f in schema.fields}
@@ -715,6 +763,9 @@ def ground_canary_records(
                 kept_val = raw_val
 
             if field_def.type == "bool":
+                if _parse_bool_value(kept_val) is None:
+                    record_valid = False
+                    break
                 cleaned_record[field_name] = kept_val
                 continue
 
@@ -779,17 +830,27 @@ def _values_match_tolerantly(
     if field_def.type == "url":
         if not isinstance(canary_val, str) or not isinstance(extractor_val, str):
             return False
-        canon_a = _canonicalize_url(canary_val, base_url=base_url)
-        canon_b = _canonicalize_url(extractor_val, base_url=base_url)
+        raw_a = canary_val.strip()
+        raw_b = extractor_val.strip()
+        if (
+            not raw_a
+            or not raw_b
+            or _has_url_whitespace_or_control(raw_a)
+            or _has_url_whitespace_or_control(raw_b)
+        ):
+            return False
+        canon_a = _canonicalize_url(raw_a, base_url=base_url)
+        canon_b = _canonicalize_url(raw_b, base_url=base_url)
         if canon_a is not None and canon_b is not None:
             return canon_a == canon_b
-        parsed_a = _safe_urlsplit(canary_val.strip())
-        parsed_b = _safe_urlsplit(extractor_val.strip())
+        parsed_a = _safe_urlsplit(raw_a)
+        parsed_b = _safe_urlsplit(raw_b)
         if parsed_a is None or parsed_b is None:
             return False
         a_is_rel = not parsed_a.scheme and not parsed_a.netloc
         b_is_rel = not parsed_b.scheme and not parsed_b.netloc
-        if a_is_rel != b_is_rel:
+        # Only compare relative paths against each other; never match relative to arbitrary host!
+        if a_is_rel and b_is_rel:
             return _extract_path_and_query(parsed_a) == _extract_path_and_query(parsed_b)
         return False
 
@@ -801,14 +862,14 @@ def _values_match_tolerantly(
     return False  # pragma: no cover
 
 
-def _coerce_key_component(
+def _coerce_key_component_candidates(
     field_def: FieldDef,
     raw_value: Any,
     *,
     base_url: str | None = None,
-) -> str | None:
+) -> tuple[str, ...]:
     if not _is_scalar_non_bool(raw_value):
-        return None
+        return ()
     if field_def.type == "int":
         candidates = _parse_numeric_candidates_from_value(raw_value)
         int_candidates = [
@@ -817,47 +878,52 @@ def _coerce_key_component(
             if math.isclose(c, round(c), rel_tol=0.0, abs_tol=1e-9)
         ]
         if int_candidates:
-            # Prefer largest-magnitude int when thousands-formatted (e.g. "1.500" -> 1500).
             chosen = max(int_candidates, key=abs)
-            return normalize_key_value(chosen)
+            return (normalize_key_value(chosen),)
     elif field_def.type == "date":
         date_candidates = _parse_date_candidates_from_value(raw_value)
-        if len(date_candidates) == 1:
-            return next(iter(date_candidates)).isoformat()
+        if date_candidates:
+            return tuple(sorted(dt.isoformat() for dt in date_candidates))
     elif field_def.type == "url" and isinstance(raw_value, str):
         joined = _safe_urljoin(base_url, raw_value)
         if joined is not None:
-            return normalize_key_value(joined)
-        return None
+            return (normalize_key_value(joined),)
+        return ()
 
     try:
         normalized = normalize_key_value(raw_value)
     except ValueError:
-        return None
-    return normalized if normalized else None
+        return ()
+    return (normalized,) if normalized else ()
 
 
-def _build_canary_canonical_key(
+def _build_canary_canonical_key_candidates(
     record: Mapping[str, Any],
     *,
     record_key: Sequence[str],
     fields_by_name: Mapping[str, FieldDef],
     base_url: str | None = None,
-) -> str | None:
+) -> tuple[str, ...]:
     if not record_key:
-        return None
-    parts: list[str] = []
+        return ()
+    per_field_candidates: list[tuple[str, ...]] = []
     for key_field in record_key:
         if key_field not in record or record[key_field] is None:
-            return None
+            return ()
         field_def = fields_by_name.get(key_field)
         if field_def is None:
-            return None
-        component = _coerce_key_component(field_def, record[key_field], base_url=base_url)
-        if component is None:
-            return None
-        parts.append(component)
-    return KEY_SEPARATOR.join(parts)
+            return ()
+        options = _coerce_key_component_candidates(field_def, record[key_field], base_url=base_url)
+        if not options:
+            return ()
+        per_field_candidates.append(options)
+
+    combined: list[str] = []
+    for combo in itertools.product(*per_field_candidates):
+        combined.append(KEY_SEPARATOR.join(combo))
+        if len(combined) >= _MAX_KEY_CANDIDATES:
+            break
+    return tuple(combined)
 
 
 def _extractor_keys_are_ungrounded(
@@ -896,9 +962,37 @@ def _extractor_keys_are_ungrounded(
     return (grounded_count / len(extractor_records)) < 0.5
 
 
+def _lookup_extractor_entry(
+    key_candidates: Sequence[str],
+    *,
+    ext_by_key: Mapping[str, tuple[int, str, Mapping[str, Any]]],
+    ext_by_lower: Mapping[str, Sequence[tuple[int, str, Mapping[str, Any]]]],
+    ext_by_canon_url: Mapping[str, Sequence[tuple[int, str, Mapping[str, Any]]]],
+    used_ext_indices: set[int],
+    single_url_key: bool,
+    base_url: str | None,
+) -> tuple[str, tuple[int, str, Mapping[str, Any]]] | None:
+    for candidate_key in key_candidates:
+        exact = ext_by_key.get(candidate_key)
+        if exact is not None and exact[0] not in used_ext_indices:
+            return candidate_key, exact
+    for candidate_key in key_candidates:
+        for entry in ext_by_lower.get(candidate_key.lower(), ()):
+            if entry[0] not in used_ext_indices:
+                return candidate_key, entry
+    if single_url_key:
+        for candidate_key in key_candidates:
+            canary_canon = _canonicalize_url(candidate_key, base_url=base_url)
+            if canary_canon is not None:
+                for entry in ext_by_canon_url.get(canary_canon, ()):
+                    if entry[0] not in used_ext_indices:
+                        return candidate_key, entry
+    return None
+
+
 def _compare_primary_key_mode(
     grounded_canary: Sequence[Mapping[str, Any]],
-    canary_keys: Sequence[str | None],
+    canary_key_candidates: Sequence[tuple[str, ...]],
     extractor_records: Sequence[tuple[str, Mapping[str, Any]]],
     *,
     schema: RecordSchema,
@@ -930,8 +1024,10 @@ def _compare_primary_key_mode(
     used_ext_indices: set[int] = set()
     diff_rows: list[CanaryDiffRow] = []
 
-    for idx, (canary_rec, canary_key) in enumerate(zip(grounded_canary, canary_keys, strict=True)):
-        if canary_key is None:
+    for idx, (canary_rec, key_candidates) in enumerate(
+        zip(grounded_canary, canary_key_candidates, strict=True)
+    ):
+        if not key_candidates:
             diff_rows.append(
                 CanaryDiffRow(
                     key=f"canary[{idx}]",
@@ -943,36 +1039,29 @@ def _compare_primary_key_mode(
             )
             continue
 
-        matched_entry: tuple[int, str, Mapping[str, Any]] | None = None
-        exact = ext_by_key.get(canary_key)
-        if exact is not None and exact[0] not in used_ext_indices:
-            matched_entry = exact
-        else:
-            for candidate in ext_by_lower.get(canary_key.lower(), ()):
-                if candidate[0] not in used_ext_indices:
-                    matched_entry = candidate
-                    break
-            if matched_entry is None and single_url_key:
-                canary_canon = _canonicalize_url(canary_key, base_url=base_url)
-                if canary_canon is not None:
-                    for candidate in ext_by_canon_url.get(canary_canon, ()):
-                        if candidate[0] not in used_ext_indices:
-                            matched_entry = candidate
-                            break
-
-        if matched_entry is None:
+        found = _lookup_extractor_entry(
+            key_candidates,
+            ext_by_key=ext_by_key,
+            ext_by_lower=ext_by_lower,
+            ext_by_canon_url=ext_by_canon_url,
+            used_ext_indices=used_ext_indices,
+            single_url_key=single_url_key,
+            base_url=base_url,
+        )
+        if found is None:
+            primary_key = key_candidates[0]
             diff_rows.append(
                 CanaryDiffRow(
-                    key=canary_key,
+                    key=primary_key,
                     field=key_label,
-                    canary_value=canary_key,
+                    canary_value=primary_key,
                     extractor_value=None,
                     status="missing",
                 )
             )
             continue
 
-        ext_idx, ext_key, ext_data = matched_entry
+        matched_key, (ext_idx, ext_key, ext_data) = found
         used_ext_indices.add(ext_idx)
         present_tracked = [
             f for f in tracked_fields if f.name in canary_rec and canary_rec[f.name] is not None
@@ -982,9 +1071,9 @@ def _compare_primary_key_mode(
             matched_count += 1
             diff_rows.append(
                 CanaryDiffRow(
-                    key=canary_key,
+                    key=matched_key,
                     field=key_label,
-                    canary_value=canary_key,
+                    canary_value=matched_key,
                     extractor_value=ext_key,
                     status="matched",
                 )
@@ -999,7 +1088,7 @@ def _compare_primary_key_mode(
                 all_fields_matched = False
                 diff_rows.append(
                     CanaryDiffRow(
-                        key=canary_key,
+                        key=matched_key,
                         field=field_def.name,
                         canary_value=c_val,
                         extractor_value=None,
@@ -1009,7 +1098,7 @@ def _compare_primary_key_mode(
             elif _values_match_tolerantly(field_def, c_val, e_val, base_url=base_url):
                 diff_rows.append(
                     CanaryDiffRow(
-                        key=canary_key,
+                        key=matched_key,
                         field=field_def.name,
                         canary_value=c_val,
                         extractor_value=e_val,
@@ -1020,7 +1109,7 @@ def _compare_primary_key_mode(
                 all_fields_matched = False
                 diff_rows.append(
                     CanaryDiffRow(
-                        key=canary_key,
+                        key=matched_key,
                         field=field_def.name,
                         canary_value=c_val,
                         extractor_value=e_val,
@@ -1153,8 +1242,8 @@ def compare_canary_against_extractor(
     if not non_key_compare_fields:
         non_key_compare_fields = [f for f in schema.fields if f.name not in key_set]
 
-    canary_keys = [
-        _build_canary_canonical_key(
+    canary_key_candidates = [
+        _build_canary_canonical_key_candidates(
             rec,
             record_key=key_list,
             fields_by_name=fields_by_name,
@@ -1162,7 +1251,7 @@ def compare_canary_against_extractor(
         )
         for rec in grounded_canary
     ]
-    canary_lacks_keys = all(key is None for key in canary_keys)
+    canary_lacks_keys = all(not cands for cands in canary_key_candidates)
     extractor_keys_synthetic = cleaned_dom is not None and _extractor_keys_are_ungrounded(
         extractor_records,
         record_key=key_list,
@@ -1184,7 +1273,7 @@ def compare_canary_against_extractor(
     else:
         matched_count, diff_rows = _compare_primary_key_mode(
             grounded_canary,
-            canary_keys,
+            canary_key_candidates,
             extractor_records,
             schema=schema,
             record_key=key_list,
@@ -1298,6 +1387,82 @@ def _build_canary_user_message(
     )
 
 
+def _sanitize_diff_value(
+    value: Any,
+    *,
+    secrets: Sequence[str],
+    max_chars: int = _MAX_DIFF_VALUE_CHARS,
+) -> Any:
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    raw_text = value if isinstance(value, str) else str(value)
+    return sanitize_single_line_summary(raw_text, secrets=secrets, max_chars=max_chars)
+
+
+def _sanitize_diff_table(
+    rows: Sequence[CanaryDiffRow],
+    *,
+    secrets: Sequence[str],
+    max_chars: int = _MAX_DIFF_VALUE_CHARS,
+) -> list[CanaryDiffRow]:
+    return [
+        CanaryDiffRow(
+            key=sanitize_single_line_summary(row.key, secrets=secrets, max_chars=max_chars),
+            field=sanitize_single_line_summary(row.field, secrets=secrets, max_chars=max_chars),
+            canary_value=_sanitize_diff_value(
+                row.canary_value, secrets=secrets, max_chars=max_chars
+            ),
+            extractor_value=_sanitize_diff_value(
+                row.extractor_value, secrets=secrets, max_chars=max_chars
+            ),
+            status=row.status,
+        )
+        for row in rows
+    ]
+
+
+@dataclass(slots=True)
+class _CanaryRunState:
+    """Mutable telemetry and context accumulated across a single ``CanaryVerifier.verify`` call."""
+
+    llm: Any
+    messages: list[dict[str, str]]
+    budget_key: str
+    deadline: float
+    deadline_budget_s: float
+    cleaned_dom: CleanedDomResult
+    base_url: str
+    schema: RecordSchema
+    record_key: list[str]
+    extractor_records: Sequence[tuple[str, Mapping[str, Any]]]
+    canary_chain: list[Any]
+    initial_exclude: frozenset[str]
+    explorer_model: str | None
+    llm_calls: int = 0
+    total_tokens: int = 0
+    tried_targets: set[str] = field(default_factory=set)
+    exhausted_attempt1_targets: set[str] = field(default_factory=set)
+
+    @property
+    def has_chain_metadata(self) -> bool:
+        return bool(self.canary_chain)
+
+    def has_target_outside(self, excluded: frozenset[str]) -> bool:
+        return any(target.name not in excluded for target in self.canary_chain)
+
+    def is_distinct_model(self, model_name: str | None) -> bool | None:
+        if self.explorer_model is None or model_name is None:
+            return None
+        return model_name != self.explorer_model
+
+
+_InvokeResult = tuple[
+    RouterResult[CanaryExtractionResponse] | None,
+    LLMRouterError | None,
+    str | None,
+]
+
+
 class CanaryVerifier:
     """Independent attribute-preserving DOM Canary verifier (C4, C7, R4)."""
 
@@ -1335,6 +1500,296 @@ class CanaryVerifier:
 
     def _clean_detail(self, text: str) -> str:
         return sanitize_single_line_summary(text, secrets=self._secrets, max_chars=500)
+
+    def _make_inconclusive(
+        self,
+        state: _CanaryRunState,
+        *,
+        detail: str,
+        grounded_canary_count: int = 0,
+        overlap_score: float | None = None,
+        canary_model: str | None = None,
+    ) -> CanaryVerificationResult:
+        return CanaryVerificationResult(
+            outcome="inconclusive",
+            overlap_score=overlap_score,
+            grounded_canary_count=grounded_canary_count,
+            canary_model=canary_model,
+            used_distinct_model_from_explorer=state.is_distinct_model(canary_model),
+            llm_calls=state.llm_calls,
+            total_tokens=state.total_tokens,
+            diff_table=[],
+            detail=self._clean_detail(detail),
+        )
+
+    async def _invoke_canary(
+        self,
+        state: _CanaryRunState,
+        exclude: frozenset[str],
+    ) -> _InvokeResult:
+        remaining_s = state.deadline - self._clock()
+        if remaining_s <= 0.0:
+            return None, None, f"Canary call deadline ({state.deadline_budget_s:.1f}s) exceeded"
+        try:
+            result: RouterResult[CanaryExtractionResponse] = await state.llm.complete_structured(
+                role="canary",
+                messages=state.messages,
+                response_model=CanaryExtractionResponse,
+                budget_key=state.budget_key,
+                daily_token_budget=self._daily_token_budget,
+                validator=None,
+                call_deadline_s=remaining_s,
+                exclude_target_names=exclude,
+            )
+        except LLMRouterError as exc:
+            calls_delta, tokens_delta = _account_router_error(exc, state.messages)
+            state.llm_calls += calls_delta
+            state.total_tokens += tokens_delta
+            return None, exc, self._clean_detail(f"{type(exc).__name__}: {exc}")
+
+        state.llm_calls += 1
+        state.total_tokens += _tokens_for_result(result, state.messages)
+        state.tried_targets.add(result.target_name)
+        return result, None, None
+
+    async def _ground_with_retry(
+        self,
+        state: _CanaryRunState,
+    ) -> tuple[
+        RouterResult[CanaryExtractionResponse] | None,
+        list[dict[str, Any]],
+        CanaryVerificationResult | None,
+    ]:
+        """Run Attempt 1 (with distinct-model exhaustion fallback) and <=1 grounding retry."""
+        res1, exc1, err1 = await self._invoke_canary(state, state.initial_exclude)
+
+        # If distinct-model targets exhausted (not budget/billing), fall back once to excluded
+        # targets in an isolated Canary context (architecture.md:199) while deadline remains.
+        if (
+            res1 is None
+            and state.initial_exclude
+            and isinstance(exc1, LLMChainExhaustedError)
+            and (state.deadline - self._clock()) > 0.0
+        ):
+            exhausted_distinct = frozenset(
+                target.name
+                for target in state.canary_chain
+                if target.name not in state.initial_exclude
+            )
+            state.exhausted_attempt1_targets.update(exhausted_distinct)
+            res_fb, _exc_fb, err_fb = await self._invoke_canary(state, exhausted_distinct)
+            if res_fb is None:
+                return (
+                    None,
+                    [],
+                    self._make_inconclusive(
+                        state,
+                        detail=f"Canary unavailable after fallback: {err_fb}",
+                    ),
+                )
+            res1 = res_fb
+        elif res1 is None:
+            return (
+                None,
+                [],
+                self._make_inconclusive(state, detail=f"Canary unavailable: {err1}"),
+            )
+
+        grounded1 = ground_canary_records(
+            res1.parsed.records,
+            cleaned_dom=state.cleaned_dom,
+            schema=state.schema,
+            base_url=state.base_url,
+        )
+
+        # Zero-record extractor edge case: 0 grounded -> inconclusive; >=1 grounded -> compare.
+        if not state.extractor_records:
+            if not grounded1:
+                return (
+                    None,
+                    [],
+                    self._make_inconclusive(
+                        state,
+                        grounded_canary_count=0,
+                        canary_model=res1.model,
+                        detail="Canary extracted 0 grounded records for empty extractor output",
+                    ),
+                )
+            return res1, grounded1, None
+
+        min_grounded = (
+            CANARY_MIN_GROUNDED_RECORDS
+            if len(state.extractor_records) >= CANARY_MIN_GROUNDED_RECORDS
+            else 1
+        )
+        if len(grounded1) >= min_grounded:
+            return res1, grounded1, None
+
+        # Prefer another distinct model when available (3+ targets); otherwise fall back to
+        # excluding tried/exhausted targets so a 2-target chain still gets its 1 grounding retry.
+        already_used = frozenset(state.tried_targets | state.exhausted_attempt1_targets)
+        preferred_retry_exclude = state.initial_exclude | already_used
+        if state.has_chain_metadata:
+            if state.has_target_outside(preferred_retry_exclude):
+                retry_exclude = preferred_retry_exclude
+            elif state.has_target_outside(already_used):
+                retry_exclude = already_used
+            else:
+                return (
+                    None,
+                    [],
+                    self._make_inconclusive(
+                        state,
+                        grounded_canary_count=len(grounded1),
+                        canary_model=res1.model,
+                        detail=(
+                            f"Canary grounded {len(grounded1)}/{min_grounded} required records "
+                            "with no alternate target for retry"
+                        ),
+                    ),
+                )
+        else:
+            retry_exclude = already_used
+
+        res_retry, _exc_retry, err_retry = await self._invoke_canary(state, retry_exclude)
+        if res_retry is None:
+            return (
+                None,
+                [],
+                self._make_inconclusive(
+                    state,
+                    grounded_canary_count=len(grounded1),
+                    canary_model=res1.model,
+                    detail=f"Canary grounding retry failed: {err_retry}",
+                ),
+            )
+
+        grounded_retry = ground_canary_records(
+            res_retry.parsed.records,
+            cleaned_dom=state.cleaned_dom,
+            schema=state.schema,
+            base_url=state.base_url,
+        )
+        if len(grounded_retry) < min_grounded:
+            return (
+                None,
+                [],
+                self._make_inconclusive(
+                    state,
+                    grounded_canary_count=len(grounded_retry),
+                    canary_model=res_retry.model,
+                    detail=(
+                        f"Canary grounded {len(grounded_retry)}/{min_grounded} required records "
+                        "after retry"
+                    ),
+                ),
+            )
+
+        return res_retry, grounded_retry, None
+
+    async def _confirm_failure(
+        self,
+        state: _CanaryRunState,
+        *,
+        active_result: RouterResult[CanaryExtractionResponse],
+        active_grounded: Sequence[Mapping[str, Any]],
+        overlap: float,
+        sanitized_diff: list[CanaryDiffRow],
+    ) -> CanaryVerificationResult:
+        """Confirm a first comparison failure on a distinct second target when configured."""
+        confirm_exclude = frozenset(state.tried_targets)
+        has_second_target = state.has_chain_metadata and state.has_target_outside(confirm_exclude)
+        if not has_second_target:
+            return CanaryVerificationResult(
+                outcome="failed",
+                overlap_score=overlap,
+                grounded_canary_count=len(active_grounded),
+                canary_model=active_result.model,
+                used_distinct_model_from_explorer=state.is_distinct_model(active_result.model),
+                llm_calls=state.llm_calls,
+                total_tokens=state.total_tokens,
+                diff_table=sanitized_diff,
+                detail=self._clean_detail(
+                    f"Canary mismatch ({overlap:.0%} < {self._min_overlap:.0%}) across "
+                    f"{len(active_grounded)} grounded record(s)"
+                ),
+            )
+
+        res_confirm, _exc_confirm, err_confirm = await self._invoke_canary(state, confirm_exclude)
+        if res_confirm is None:
+            return self._make_inconclusive(
+                state,
+                grounded_canary_count=len(active_grounded),
+                canary_model=active_result.model,
+                detail=f"Canary confirmation unavailable: {err_confirm}",
+            )
+
+        grounded_confirm = ground_canary_records(
+            res_confirm.parsed.records,
+            cleaned_dom=state.cleaned_dom,
+            schema=state.schema,
+            base_url=state.base_url,
+        )
+        confirm_min_grounded = (
+            CANARY_MIN_GROUNDED_RECORDS
+            if len(state.extractor_records) >= CANARY_MIN_GROUNDED_RECORDS
+            else 1
+        )
+        if len(grounded_confirm) < confirm_min_grounded:
+            return self._make_inconclusive(
+                state,
+                overlap_score=None,
+                grounded_canary_count=len(grounded_confirm),
+                canary_model=res_confirm.model,
+                detail=(
+                    f"Canary confirmation grounded only "
+                    f"{len(grounded_confirm)}/{confirm_min_grounded} required record(s)"
+                ),
+            )
+
+        confirm_passed, confirm_overlap, _confirm_diff = compare_canary_against_extractor(
+            grounded_confirm,
+            state.extractor_records,
+            schema=state.schema,
+            record_key=state.record_key,
+            min_overlap=self._min_overlap,
+            base_url=state.base_url,
+            cleaned_dom=state.cleaned_dom,
+        )
+        if confirm_passed:
+            return self._make_inconclusive(
+                state,
+                overlap_score=confirm_overlap,
+                grounded_canary_count=len(grounded_confirm),
+                canary_model=res_confirm.model,
+                detail=(
+                    f"Canary targets disagreed (initial={overlap:.0%}, "
+                    f"confirmation={confirm_overlap:.0%})"
+                ),
+            )
+
+        confirmed_distinct: bool | None = (
+            (
+                active_result.model != state.explorer_model
+                or res_confirm.model != state.explorer_model
+            )
+            if state.explorer_model is not None
+            else None
+        )
+        return CanaryVerificationResult(
+            outcome="failed",
+            overlap_score=overlap,
+            grounded_canary_count=len(active_grounded),
+            canary_model=active_result.model,
+            used_distinct_model_from_explorer=confirmed_distinct,
+            llm_calls=state.llm_calls,
+            total_tokens=state.total_tokens,
+            diff_table=sanitized_diff,
+            detail=self._clean_detail(
+                f"Confirmed canary mismatch across 2 targets "
+                f"(initial={overlap:.0%}, confirmation={confirm_overlap:.0%})"
+            ),
+        )
 
     async def verify(
         self,
@@ -1379,8 +1834,6 @@ class CanaryVerifier:
             )
 
         start_time = self._clock()
-        deadline = start_time + deadline_budget_s
-
         primary_doc = reader.bundle.documents[0]
         raw_bytes = reader.read_bytes(primary_doc)
         raw_html = decode_snapshot_bytes(raw_bytes, content_type=primary_doc.content_type)
@@ -1405,14 +1858,11 @@ class CanaryVerifier:
         ]
 
         canary_chain = self._get_canary_chain()
-        has_chain_metadata = bool(canary_chain)
         normalized_explorer_model = (
             explorer_model.strip()
             if isinstance(explorer_model, str) and explorer_model.strip()
             else None
         )
-
-        # Distinct-model preference on attempt 1 when another model exists on the canary chain.
         initial_exclude: frozenset[str] = frozenset()
         if (
             normalized_explorer_model is not None
@@ -1423,139 +1873,28 @@ class CanaryVerifier:
                 target.name for target in canary_chain if target.model == normalized_explorer_model
             )
 
-        llm_calls = 0
-        total_tokens = 0
-        tried_targets: set[str] = set()
-
-        async def _invoke_canary(
-            exclude: frozenset[str],
-        ) -> tuple[RouterResult[CanaryExtractionResponse] | None, str | None]:
-            nonlocal llm_calls, total_tokens
-            remaining_s = deadline - self._clock()
-            if remaining_s <= 0.0:
-                return None, f"Canary call deadline ({deadline_budget_s:.1f}s) exceeded"
-            try:
-                result: RouterResult[CanaryExtractionResponse] = await llm.complete_structured(
-                    role="canary",
-                    messages=messages,
-                    response_model=CanaryExtractionResponse,
-                    budget_key=budget_key,
-                    daily_token_budget=self._daily_token_budget,
-                    validator=None,
-                    call_deadline_s=remaining_s,
-                    exclude_target_names=exclude,
-                )
-            except LLMRouterError as exc:
-                calls_delta, tokens_delta = _account_router_error(exc, messages)
-                llm_calls += calls_delta
-                total_tokens += tokens_delta
-                return None, self._clean_detail(f"{type(exc).__name__}: {exc}")
-
-            llm_calls += 1
-            total_tokens += _tokens_for_result(result, messages)
-            tried_targets.add(result.target_name)
-            return result, None
-
-        def _is_distinct(model_name: str | None) -> bool | None:
-            if normalized_explorer_model is None or model_name is None:
-                return None
-            return model_name != normalized_explorer_model
-
-        # Attempt 1.
-        res1, err1 = await _invoke_canary(initial_exclude)
-        if res1 is None:
-            return CanaryVerificationResult(
-                outcome="inconclusive",
-                llm_calls=llm_calls,
-                total_tokens=total_tokens,
-                detail=self._clean_detail(f"Canary unavailable: {err1}"),
-            )
-
-        grounded1 = ground_canary_records(
-            res1.parsed.records,
+        state = _CanaryRunState(
+            llm=llm,
+            messages=messages,
+            budget_key=budget_key,
+            deadline=start_time + deadline_budget_s,
+            deadline_budget_s=deadline_budget_s,
             cleaned_dom=cleaned_dom,
-            schema=schema,
             base_url=primary_doc.url,
+            schema=schema,
+            record_key=record_key_list,
+            extractor_records=extractor_records,
+            canary_chain=canary_chain,
+            initial_exclude=initial_exclude,
+            explorer_model=normalized_explorer_model,
         )
 
-        # Handle zero-record extractor edge case cleanly.
-        if not extractor_records:
-            if not grounded1:
-                return CanaryVerificationResult(
-                    outcome="inconclusive",
-                    overlap_score=None,
-                    grounded_canary_count=0,
-                    canary_model=res1.model,
-                    used_distinct_model_from_explorer=_is_distinct(res1.model),
-                    llm_calls=llm_calls,
-                    total_tokens=total_tokens,
-                    detail="Canary extracted 0 grounded records for empty extractor output",
-                )
-            active_result = res1
-            active_grounded = grounded1
-        else:
-            min_grounded = (
-                CANARY_MIN_GROUNDED_RECORDS
-                if len(extractor_records) >= CANARY_MIN_GROUNDED_RECORDS
-                else 1
-            )
-            if len(grounded1) < min_grounded:
-                retry_exclude = initial_exclude | frozenset({res1.target_name})
-                if has_chain_metadata and not any(
-                    target.name not in retry_exclude for target in canary_chain
-                ):
-                    return CanaryVerificationResult(
-                        outcome="inconclusive",
-                        overlap_score=None,
-                        grounded_canary_count=len(grounded1),
-                        canary_model=res1.model,
-                        used_distinct_model_from_explorer=_is_distinct(res1.model),
-                        llm_calls=llm_calls,
-                        total_tokens=total_tokens,
-                        detail=(
-                            f"Canary grounded {len(grounded1)}/{min_grounded} required records "
-                            "with no alternate target for retry"
-                        ),
-                    )
-                res_retry, err_retry = await _invoke_canary(retry_exclude)
-                if res_retry is None:
-                    return CanaryVerificationResult(
-                        outcome="inconclusive",
-                        overlap_score=None,
-                        grounded_canary_count=len(grounded1),
-                        canary_model=res1.model,
-                        used_distinct_model_from_explorer=_is_distinct(res1.model),
-                        llm_calls=llm_calls,
-                        total_tokens=total_tokens,
-                        detail=self._clean_detail(f"Canary grounding retry failed: {err_retry}"),
-                    )
-                grounded_retry = ground_canary_records(
-                    res_retry.parsed.records,
-                    cleaned_dom=cleaned_dom,
-                    schema=schema,
-                    base_url=primary_doc.url,
-                )
-                if len(grounded_retry) < min_grounded:
-                    return CanaryVerificationResult(
-                        outcome="inconclusive",
-                        overlap_score=None,
-                        grounded_canary_count=len(grounded_retry),
-                        canary_model=res_retry.model,
-                        used_distinct_model_from_explorer=_is_distinct(res_retry.model),
-                        llm_calls=llm_calls,
-                        total_tokens=total_tokens,
-                        detail=(
-                            f"Canary grounded {len(grounded_retry)}/{min_grounded} required "
-                            "records after retry"
-                        ),
-                    )
-                active_result = res_retry
-                active_grounded = grounded_retry
-            else:
-                active_result = res1
-                active_grounded = grounded1
+        active_result, active_grounded, early_result = await self._ground_with_retry(state)
+        if early_result is not None or active_result is None:
+            assert early_result is not None
+            return early_result
 
-        passed, overlap, diff_table = compare_canary_against_extractor(
+        passed, overlap, raw_diff_table = compare_canary_against_extractor(
             active_grounded,
             extractor_records,
             schema=schema,
@@ -1564,7 +1903,7 @@ class CanaryVerifier:
             base_url=primary_doc.url,
             cleaned_dom=cleaned_dom,
         )
-        active_distinct = _is_distinct(active_result.model)
+        sanitized_diff = _sanitize_diff_table(raw_diff_table, secrets=self._secrets)
 
         if passed:
             return CanaryVerificationResult(
@@ -1572,124 +1911,22 @@ class CanaryVerifier:
                 overlap_score=overlap,
                 grounded_canary_count=len(active_grounded),
                 canary_model=active_result.model,
-                used_distinct_model_from_explorer=active_distinct,
-                llm_calls=llm_calls,
-                total_tokens=total_tokens,
-                diff_table=diff_table,
-                detail=(
+                used_distinct_model_from_explorer=state.is_distinct_model(active_result.model),
+                llm_calls=state.llm_calls,
+                total_tokens=state.total_tokens,
+                diff_table=sanitized_diff,
+                detail=self._clean_detail(
                     f"Verified {overlap:.0%} overlap across "
                     f"{len(active_grounded)} grounded canary record(s)"
                 ),
             )
 
-        # First failure: confirm on a distinct second target when available on the canary chain.
-        confirm_exclude = frozenset(tried_targets)
-        has_second_target = has_chain_metadata and any(
-            target.name not in confirm_exclude for target in canary_chain
-        )
-        if not has_second_target:
-            return CanaryVerificationResult(
-                outcome="failed",
-                overlap_score=overlap,
-                grounded_canary_count=len(active_grounded),
-                canary_model=active_result.model,
-                used_distinct_model_from_explorer=active_distinct,
-                llm_calls=llm_calls,
-                total_tokens=total_tokens,
-                diff_table=diff_table,
-                detail=(
-                    f"Canary mismatch ({overlap:.0%} < {self._min_overlap:.0%}) across "
-                    f"{len(active_grounded)} grounded record(s)"
-                ),
-            )
-
-        res_confirm, err_confirm = await _invoke_canary(confirm_exclude)
-        if res_confirm is None:
-            return CanaryVerificationResult(
-                outcome="inconclusive",
-                overlap_score=overlap,
-                grounded_canary_count=len(active_grounded),
-                canary_model=active_result.model,
-                used_distinct_model_from_explorer=active_distinct,
-                llm_calls=llm_calls,
-                total_tokens=total_tokens,
-                diff_table=diff_table,
-                detail=self._clean_detail(f"Canary confirmation unavailable: {err_confirm}"),
-            )
-
-        grounded_confirm = ground_canary_records(
-            res_confirm.parsed.records,
-            cleaned_dom=cleaned_dom,
-            schema=schema,
-            base_url=primary_doc.url,
-        )
-        confirm_min_grounded = (
-            CANARY_MIN_GROUNDED_RECORDS
-            if len(extractor_records) >= CANARY_MIN_GROUNDED_RECORDS
-            else 1
-        )
-        if len(grounded_confirm) < confirm_min_grounded:
-            return CanaryVerificationResult(
-                outcome="inconclusive",
-                overlap_score=overlap,
-                grounded_canary_count=len(grounded_confirm),
-                canary_model=res_confirm.model,
-                used_distinct_model_from_explorer=active_distinct,
-                llm_calls=llm_calls,
-                total_tokens=total_tokens,
-                diff_table=[],
-                detail=(
-                    f"Canary confirmation grounded only "
-                    f"{len(grounded_confirm)}/{confirm_min_grounded} required record(s)"
-                ),
-            )
-
-        confirm_passed, confirm_overlap, _confirm_diff = compare_canary_against_extractor(
-            grounded_confirm,
-            extractor_records,
-            schema=schema,
-            record_key=record_key_list,
-            min_overlap=self._min_overlap,
-            base_url=primary_doc.url,
-            cleaned_dom=cleaned_dom,
-        )
-        if confirm_passed:
-            return CanaryVerificationResult(
-                outcome="inconclusive",
-                overlap_score=confirm_overlap,
-                grounded_canary_count=len(grounded_confirm),
-                canary_model=res_confirm.model,
-                used_distinct_model_from_explorer=active_distinct,
-                llm_calls=llm_calls,
-                total_tokens=total_tokens,
-                diff_table=[],
-                detail=(
-                    f"Canary targets disagreed (initial={overlap:.0%}, "
-                    f"confirmation={confirm_overlap:.0%})"
-                ),
-            )
-
-        confirmed_distinct: bool | None = (
-            (
-                active_result.model != normalized_explorer_model
-                or res_confirm.model != normalized_explorer_model
-            )
-            if normalized_explorer_model is not None
-            else None
-        )
-        return CanaryVerificationResult(
-            outcome="failed",
-            overlap_score=overlap,
-            grounded_canary_count=len(active_grounded),
-            canary_model=active_result.model,
-            used_distinct_model_from_explorer=confirmed_distinct,
-            llm_calls=llm_calls,
-            total_tokens=total_tokens,
-            diff_table=diff_table,
-            detail=(
-                f"Confirmed canary mismatch across 2 targets "
-                f"(initial={overlap:.0%}, confirmation={confirm_overlap:.0%})"
-            ),
+        return await self._confirm_failure(
+            state,
+            active_result=active_result,
+            active_grounded=active_grounded,
+            overlap=overlap,
+            sanitized_diff=sanitized_diff,
         )
 
 
