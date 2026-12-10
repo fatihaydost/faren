@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from faren.llm.models import BudgetExceededError, CircuitBreakerConfig, LLMValidationError
 
@@ -135,28 +135,61 @@ class CircuitBreaker:
             self._states.pop(key, None)
 
 
+@dataclass(frozen=True)
+class _BudgetReservation:
+    day: str
+    estimated: int
+    source_key: str | None
+    global_key: str | None
+
+
+def _normalize_day_str(raw: date | datetime | str, field_name: str = "day_utc") -> str:
+    if isinstance(raw, datetime):
+        if raw.tzinfo is not None and raw.utcoffset() is not None:
+            return raw.astimezone(UTC).date().isoformat()
+        return raw.date().isoformat()
+    if isinstance(raw, date):
+        return raw.isoformat()
+    if not isinstance(raw, str):
+        raise ValueError(f"{field_name} must be a date, datetime, or YYYY-MM-DD str")
+    _require_non_blank(raw, field_name)
+    if len(raw) != 10 or date.fromisoformat(raw).isoformat() != raw:
+        raise ValueError(f"{field_name} must be an ISO YYYY-MM-DD date string, got {raw!r}")
+    return raw
+
+
 class TokenBudgetTracker:
     """In-memory reserve-then-settle daily token budget guard keyed by ``budget_key`` (R5, C5)."""
 
-    def __init__(self, *, today_fn: Callable[[], date | str] | None = None) -> None:
-        self._today_fn: Callable[[], date | str] = today_fn or (lambda: datetime.now(UTC).date())
+    def __init__(self, *, today_fn: Callable[[], date | datetime | str] | None = None) -> None:
+        self._today_fn: Callable[[], date | datetime | str] = today_fn or (
+            lambda: datetime.now(UTC).date()
+        )
         self._used: dict[tuple[str, str], int] = {}
-        self._reservations: dict[str, tuple[str, str, int]] = {}
+        self._global_used: dict[tuple[str, str], int] = {}
+        self._reservations: dict[str, _BudgetReservation] = {}
         self._lock = threading.Lock()
 
     def _current_day(self) -> str:
         raw = self._today_fn()
-        if isinstance(raw, datetime):
-            return raw.date().isoformat()
-        if isinstance(raw, date):
-            return raw.isoformat()
-        return _require_non_blank(str(raw), "day")
+        return _normalize_day_str(raw, "day")
 
-    def _reserved_for_locked(self, budget_key: str, day: str) -> int:
+    def _reserved_for_locked(
+        self,
+        scope: Literal["source", "global"],
+        budget_key: str,
+        day: str,
+    ) -> int:
+        if scope == "source":
+            return sum(
+                res.estimated
+                for res in self._reservations.values()
+                if res.source_key == budget_key and res.day == day
+            )
         return sum(
-            estimated
-            for res_key, res_day, estimated in self._reservations.values()
-            if res_key == budget_key and res_day == day
+            res.estimated
+            for res in self._reservations.values()
+            if res.global_key == budget_key and res.day == day
         )
 
     def used_today(self, budget_key: str) -> int:
@@ -171,7 +204,25 @@ class TokenBudgetTracker:
         _require_non_blank(budget_key, "budget_key")
         with self._lock:
             day = self._current_day()
-            return self._reserved_for_locked(budget_key, day)
+            return self._reserved_for_locked("source", budget_key, day)
+
+    def daily_total(
+        self,
+        scope: Literal["source", "global"],
+        budget_key: str,
+        *,
+        day_utc: str | None = None,
+    ) -> int:
+        """Return active reserved + settled tokens for ``(scope, budget_key, day_utc)``."""
+        if scope not in ("source", "global"):
+            raise ValueError(f"scope must be 'source' or 'global', got {scope!r}")
+        _require_non_blank(budget_key, "budget_key")
+        with self._lock:
+            day = self._current_day() if day_utc is None else _normalize_day_str(day_utc, "day_utc")
+            used_map = self._used if scope == "source" else self._global_used
+            return used_map.get((budget_key, day), 0) + self._reserved_for_locked(
+                scope, budget_key, day
+            )
 
     def reserve(self, budget_key: str, estimated_tokens: int, daily_limit: int) -> str:
         """Reserve ``estimated_tokens`` against ``daily_limit`` before calling a provider.
@@ -179,35 +230,96 @@ class TokenBudgetTracker:
         Raises ``BudgetExceededError`` without mutating state if ``used + reserved >= daily_limit``
         or ``used + reserved + estimated_tokens > daily_limit``.
         """
-        _require_non_blank(budget_key, "budget_key")
-        est = _require_int_not_bool(estimated_tokens, "estimated_tokens")
         limit = _require_int_not_bool(daily_limit, "daily_limit")
-        if est < 0:
-            raise ValueError("estimated_tokens must be >= 0")
         if limit < 0:
             raise ValueError("daily_limit must be >= 0")
+        return self.reserve_scoped(
+            budget_key,
+            estimated_tokens,
+            source_daily_limit=limit,
+            global_daily_limit=None,
+        )
+
+    def reserve_scoped(
+        self,
+        budget_key: str,
+        estimated_tokens: int,
+        *,
+        source_daily_limit: int | None,
+        global_daily_limit: int | None,
+        global_key: str = "global",
+    ) -> str:
+        """Atomically check and reserve tokens against per-source and/or global daily caps."""
+        _require_non_blank(budget_key, "budget_key")
+        _require_non_blank(global_key, "global_key")
+        est = _require_int_not_bool(estimated_tokens, "estimated_tokens")
+        if est < 0:
+            raise ValueError("estimated_tokens must be >= 0")
+
+        src_limit: int | None = None
+        if source_daily_limit is not None:
+            src_limit = _require_int_not_bool(source_daily_limit, "source_daily_limit")
+            if src_limit < 0:
+                raise ValueError("source_daily_limit must be >= 0")
+
+        glb_limit: int | None = None
+        if global_daily_limit is not None:
+            glb_limit = _require_int_not_bool(global_daily_limit, "global_daily_limit")
+            if glb_limit < 0:
+                raise ValueError("global_daily_limit must be >= 0")
+
+        if src_limit is None and glb_limit is None:
+            raise ValueError(
+                "At least one of source_daily_limit or global_daily_limit must be provided"
+            )
 
         with self._lock:
             day = self._current_day()
-            used = self._used.get((budget_key, day), 0)
-            reserved = self._reserved_for_locked(budget_key, day)
-            if used + reserved >= limit or used + reserved + est > limit:
-                raise BudgetExceededError(
-                    budget_key,
-                    used=used,
-                    reserved=reserved,
-                    requested=est,
-                    daily_limit=limit,
-                )
+
+            if src_limit is not None:
+                used_src = self._used.get((budget_key, day), 0)
+                reserved_src = self._reserved_for_locked("source", budget_key, day)
+                if (
+                    used_src + reserved_src >= src_limit
+                    or used_src + reserved_src + est > src_limit
+                ):
+                    raise BudgetExceededError(
+                        budget_key,
+                        used=used_src,
+                        reserved=reserved_src,
+                        requested=est,
+                        daily_limit=src_limit,
+                    )
+
+            if glb_limit is not None:
+                used_glb = self._global_used.get((global_key, day), 0)
+                reserved_glb = self._reserved_for_locked("global", global_key, day)
+                if (
+                    used_glb + reserved_glb >= glb_limit
+                    or used_glb + reserved_glb + est > glb_limit
+                ):
+                    raise BudgetExceededError(
+                        global_key,
+                        used=used_glb,
+                        reserved=reserved_glb,
+                        requested=est,
+                        daily_limit=glb_limit,
+                    )
+
             reservation_id = f"res_{uuid.uuid4().hex}"
-            self._reservations[reservation_id] = (budget_key, day, est)
+            self._reservations[reservation_id] = _BudgetReservation(
+                day=day,
+                estimated=est,
+                source_key=budget_key if src_limit is not None else None,
+                global_key=global_key if glb_limit is not None else None,
+            )
             return reservation_id
 
     def settle(self, reservation_id: str, actual_tokens: int) -> int:
-        """Release ``reservation_id`` and record ``max(0, actual_tokens)`` to daily usage.
+        """Finalize ``reservation_id`` and record ``max(0, actual_tokens)`` on its original day.
 
-        Idempotent: calling ``settle`` again for an already-settled or unknown reservation
-        leaves usage unchanged and returns ``0``.
+        Idempotent: calling ``settle`` again for an already-settled, released, or unknown
+        reservation leaves usage unchanged and returns ``0``.
         """
         _require_non_blank(reservation_id, "reservation_id")
         actual = _require_int_not_bool(actual_tokens, "actual_tokens")
@@ -217,9 +329,25 @@ class TokenBudgetTracker:
             entry = self._reservations.pop(reservation_id, None)
             if entry is None:
                 return 0
-            budget_key, day, _estimated = entry
-            self._used[(budget_key, day)] = self._used.get((budget_key, day), 0) + applied
+            if entry.source_key is not None:
+                key = (entry.source_key, entry.day)
+                self._used[key] = self._used.get(key, 0) + applied
+            if entry.global_key is not None:
+                key = (entry.global_key, entry.day)
+                self._global_used[key] = self._global_used.get(key, 0) + applied
             return applied
+
+    def release(self, reservation_id: str) -> int:
+        """Release ``reservation_id`` strictly for pre-network failures without charging usage.
+
+        Idempotent: returns released token count, or ``0`` if already settled/released/unknown.
+        """
+        _require_non_blank(reservation_id, "reservation_id")
+        with self._lock:
+            entry = self._reservations.pop(reservation_id, None)
+            if entry is None:
+                return 0
+            return entry.estimated
 
 
 def normalize_finish_reason(reason: str | None) -> str | None:

@@ -13,6 +13,7 @@ from typing import Any, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from faren.errors import ModelCorrectableError
+from faren.llm.budget_store import InMemoryTokenBudgetStore, TokenBudgetStore
 from faren.llm.guards import (
     CircuitBreaker,
     TokenBudgetTracker,
@@ -317,6 +318,22 @@ def _is_target_eligible_for_pass2(
     return True
 
 
+async def _finalize_reservation(
+    store: TokenBudgetStore,
+    reservation_id: str,
+    *,
+    entered_network: bool,
+    provider_usage_tokens: int | None,
+    estimated_prompt_tokens: int,
+) -> None:
+    if not entered_network:
+        await store.release(reservation_id)
+    elif provider_usage_tokens is not None:
+        await store.settle(reservation_id, provider_usage_tokens)
+    else:
+        await store.settle(reservation_id, estimated_prompt_tokens)
+
+
 class LLMRouter:
     """Thin, zero-LangChain structured completion router with failover, CB, and budget guards."""
 
@@ -327,14 +344,33 @@ class LLMRouter:
         budget_tracker: TokenBudgetTracker | None = None,
         clock: Callable[[], float] | None = None,
         *,
+        budget_store: TokenBudgetStore | None = None,
+        global_daily_token_budget: int | None = None,
         circuit_breaker: CircuitBreaker | None = None,
         sleep_fn: Callable[[float], Awaitable[None]] | None = None,
         rpm_limiter: KeyedRpmLimiter | None = None,
     ) -> None:
+        if budget_tracker is not None and budget_store is not None:
+            raise ValueError(
+                "Cannot pass both budget_tracker and budget_store to LLMRouter; supply at most one"
+            )
+        if global_daily_token_budget is not None:
+            global_daily_token_budget = _require_int_at_least(
+                global_daily_token_budget,
+                0,
+                "global_daily_token_budget",
+            )
+
         self._config: RouterConfig = config
         self._transport: LLMTransport = transport
         self._clock: Callable[[], float] = clock or time.monotonic
-        self._budget: TokenBudgetTracker = budget_tracker or TokenBudgetTracker()
+        if budget_store is not None:
+            self._budget_store: TokenBudgetStore = budget_store
+        elif budget_tracker is not None:
+            self._budget_store = InMemoryTokenBudgetStore(tracker=budget_tracker)
+        else:
+            self._budget_store = InMemoryTokenBudgetStore()
+        self._global_daily_token_budget: int | None = global_daily_token_budget
         self._circuit_breaker: CircuitBreaker = circuit_breaker or CircuitBreaker(
             config.circuit_breaker,
             clock=self._clock,
@@ -349,9 +385,21 @@ class LLMRouter:
         return self._config
 
     @property
-    def budget_tracker(self) -> TokenBudgetTracker:
-        """Return the reserve-then-settle token budget tracker."""
-        return self._budget
+    def budget_store(self) -> TokenBudgetStore:
+        """Return the unified async reserve-then-settle token budget store."""
+        return self._budget_store
+
+    @property
+    def budget_tracker(self) -> TokenBudgetTracker | None:
+        """Return the backing in-memory ``TokenBudgetTracker`` if configured, else ``None``."""
+        if isinstance(self._budget_store, InMemoryTokenBudgetStore):
+            return self._budget_store.tracker
+        return None
+
+    @property
+    def global_daily_token_budget(self) -> int | None:
+        """Return the optional global daily UTC token cap across all sources."""
+        return self._global_daily_token_budget
 
     @property
     def circuit_breaker(self) -> CircuitBreaker:
@@ -558,7 +606,6 @@ class LLMRouter:
                             deadline_exceeded = True
                             break
 
-                    attempt_timeout_s = min(target.timeout_s, remaining)
                     request_messages = _prepare_messages_for_target(
                         target_messages,
                         target,
@@ -567,23 +614,38 @@ class LLMRouter:
 
                     # Reserve before network invoke; BudgetExceededError propagates directly (R5).
                     reservation_id: str | None = None
-                    if daily_token_budget is not None:
-                        estimated_tokens = (
-                            estimate_messages_tokens(request_messages) + effective_max_tokens
-                        )
-                        reservation_id = self._budget.reserve(
+                    estimated_prompt_tokens = estimate_messages_tokens(request_messages)
+                    if (
+                        daily_token_budget is not None
+                        or self._global_daily_token_budget is not None
+                    ):
+                        estimated_tokens = estimated_prompt_tokens + effective_max_tokens
+                        reservation_id = await self._budget_store.reserve(
                             budget_key,
                             estimated_tokens,
-                            daily_token_budget,
+                            source_daily_limit=daily_token_budget,
+                            global_daily_limit=self._global_daily_token_budget,
                         )
 
-                    network_attempts += 1
-                    attempt_start = self._clock()
+                    entered_network = False
                     actual_tokens = 0
+                    provider_usage_tokens: int | None = None
                     outcome: RawLLMOutcome | None = None
                     transport_exc: TransportError | None = None
+                    attempt_start = 0.0
+                    attempt_timeout_s = target.timeout_s
 
                     try:
+                        attempt_start = self._clock()
+                        remaining = deadline - attempt_start
+                        if remaining <= 0.0:
+                            last_error = f"Call deadline of {effective_deadline_s:.3f}s exceeded"
+                            deadline_exceeded = True
+                            break
+
+                        attempt_timeout_s = min(target.timeout_s, remaining)
+                        network_attempts += 1
+                        entered_network = True
                         async with asyncio.timeout(attempt_timeout_s):
                             outcome = await self._transport.invoke(
                                 target,
@@ -593,7 +655,10 @@ class LLMRouter:
                                 timeout_s=attempt_timeout_s,
                                 response_format=response_format,
                             )
-                        actual_tokens = _resolve_total_tokens(outcome)
+                        resolved_tokens = _resolve_total_tokens(outcome)
+                        actual_tokens = resolved_tokens
+                        if resolved_tokens > 0:
+                            provider_usage_tokens = resolved_tokens
                     except TimeoutError:
                         transport_exc = TransportTimeoutError(
                             f"LLM target {target.name!r} timed out after {attempt_timeout_s:.3f}s"
@@ -602,7 +667,15 @@ class LLMRouter:
                         transport_exc = exc
                     finally:
                         if reservation_id is not None:
-                            self._budget.settle(reservation_id, actual_tokens)
+                            await asyncio.shield(
+                                _finalize_reservation(
+                                    self._budget_store,
+                                    reservation_id,
+                                    entered_network=entered_network,
+                                    provider_usage_tokens=provider_usage_tokens,
+                                    estimated_prompt_tokens=estimated_prompt_tokens,
+                                )
+                            )
 
                     attempt_end = self._clock()
                     latency_ms = max(0.0, (attempt_end - attempt_start) * 1000.0)

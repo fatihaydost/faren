@@ -11,7 +11,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from faren.llm.fake import FakeInvocation, FakeLLM, FakeScriptedStep
-from faren.llm.guards import TokenBudgetTracker
+from faren.llm.guards import TokenBudgetTracker, estimate_messages_tokens
 from faren.llm.models import (
     BudgetExceededError,
     CircuitBreakerConfig,
@@ -154,8 +154,10 @@ async def test_429_primary_fails_over_deterministically_to_secondary_without_net
     assert result.attempts[1].http_status == 200
     assert result.attempts[1].attempt_number == 2
 
-    # Budget settled accurately and caller messages untouched.
-    assert budget.used_today("source:src_429") == 150
+    # Budget settled conservatively (primary 429 settles to estimated_prompt_tokens per R7b + 150)
+    # and caller messages untouched.
+    expected_prompt_tokens = estimate_messages_tokens(original_messages)
+    assert budget.used_today("source:src_429") == 150 + expected_prompt_tokens
     assert budget.reserved_today("source:src_429") == 0
     assert original_messages == messages_snapshot
 
@@ -237,7 +239,12 @@ async def test_provider_error_empty_choices_or_200_error_body_fails_over_and_log
     assert result.attempts[2].target_name == "healthy"
     assert result.attempts[2].status == "ok"
     assert result.total_tokens == 190
-    assert budget.used_today("source:src_provider_err") == 190
+    # gw-empty raised TransportProviderError without usage -> settles to estimated_prompt_tokens
+    # per Spec v1.4 R7b; gw-body-err settled 50 + healthy settled 140.
+    expected_explorer_prompt = estimate_messages_tokens(
+        [{"role": "user", "content": "Explore target"}]
+    )
+    assert budget.used_today("source:src_provider_err") == 190 + expected_explorer_prompt
     assert len(router.telemetry) == 3
 
     # Verify provider_error recorded a circuit-breaker failure (1 more failure trips threshold=2).
@@ -647,7 +654,9 @@ async def test_attempt_cap_enforces_chain_len_times_two_and_accounts_all_tokens(
     ]
     assert [a.total_tokens for a in err.attempts] == [700, 250, 0, 600]
     assert sum(a.total_tokens for a in err.attempts) == 1550
-    assert budget.used_today("source:src_cap") == 1550
+    # Attempt 3 (HTTP 503 without usage) settles conservatively to estimated_prompt_tokens (R7b).
+    expected_cap_prompt = estimate_messages_tokens([{"role": "user", "content": "Repair"}])
+    assert budget.used_today("source:src_cap") == 1550 + expected_cap_prompt
     assert budget.reserved_today("source:src_cap") == 0
     assert len(router.telemetry) == 4
 
@@ -989,7 +998,8 @@ async def test_concurrent_calls_respect_reserve_then_settle_daily_budget() -> No
     assert budget.used_today("radar:rad_1") == 220
     assert budget.reserved_today("radar:rad_1") == 0
 
-    # Part 2: Transport failure settles reservation to 0 so failover/retry is not blocked.
+    # Part 2: Transport failure settles conservatively to estimated_prompt_tokens (R7b),
+    # freeing unused completion headroom so failover still fits within daily_token_budget.
     fake_fail = FakeLLM(
         responses={
             "primary": [TransportConnectionError("connection reset by peer")],
@@ -1007,9 +1017,10 @@ async def test_concurrent_calls_respect_reserve_then_settle_daily_budget() -> No
     budget_fail = TokenBudgetTracker()
     router_fail = LLMRouter(config, fake_fail, budget_tracker=budget_fail)
 
+    failover_messages = [{"role": "user", "content": "Recover after reset"}]
     res_failover = await router_fail.complete_structured(
         role="analyst",
-        messages=[{"role": "user", "content": "Recover after reset"}],
+        messages=failover_messages,
         response_model=_SampleOutput,
         budget_key="radar:rad_2",
         daily_token_budget=500,
@@ -1018,9 +1029,10 @@ async def test_concurrent_calls_respect_reserve_then_settle_daily_budget() -> No
     assert res_failover.target_name == "secondary"
     assert res_failover.parsed == _SampleOutput(summary="settled-zero-then-ok", count=3)
     assert budget_fail.reserved_today("radar:rad_2") == 0
-    assert budget_fail.used_today("radar:rad_2") == 90
+    assert budget_fail.used_today("radar:rad_2") == 90 + estimate_messages_tokens(failover_messages)
 
-    # Full chain transport failure settles every reservation to 0 (zero leaked usage).
+    # Full chain transport failure settles every in-flight attempt conservatively to
+    # estimated_prompt_tokens (zero stranded reservations; R7b).
     fake_all_fail = FakeLLM(
         responses={
             "primary": [
@@ -1035,17 +1047,20 @@ async def test_concurrent_calls_respect_reserve_then_settle_daily_budget() -> No
     )
     budget_all_fail = TokenBudgetTracker()
     router_all_fail = LLMRouter(config, fake_all_fail, budget_tracker=budget_all_fail)
+    all_fail_messages = [{"role": "user", "content": "All fail"}]
     with pytest.raises(LLMChainExhaustedError):
         await router_all_fail.complete_structured(
             role="analyst",
-            messages=[{"role": "user", "content": "All fail"}],
+            messages=all_fail_messages,
             response_model=_SampleOutput,
             budget_key="radar:rad_3",
             daily_token_budget=500,
             max_tokens=400,
         )
     assert budget_all_fail.reserved_today("radar:rad_3") == 0
-    assert budget_all_fail.used_today("radar:rad_3") == 0
+    assert budget_all_fail.used_today("radar:rad_3") == 4 * estimate_messages_tokens(
+        all_fail_messages
+    )
 
 
 async def test_hanging_transport_enforces_asyncio_timeout_with_failover_and_deadline_exhaustion() -> (  # noqa: E501
@@ -1057,8 +1072,8 @@ async def test_hanging_transport_enforces_asyncio_timeout_with_failover_and_dead
         await asyncio.sleep(5.0)
         return _ok_outcome(summary="too-late", count=99)
 
-    # Part 1: Primary target times out under asyncio.timeout, settles budget to 0, records CB
-    # failure, and fails over cleanly to healthy secondary.
+    # Part 1: Primary target times out under asyncio.timeout, settles conservatively to
+    # estimated_prompt_tokens (R7b), records CB failure, and fails over cleanly to secondary.
     primary = _make_target("hang-primary", timeout_s=0.08)
     secondary = _make_target("fast-secondary", timeout_s=1.0)
     config_failover = RouterConfig(
@@ -1084,10 +1099,11 @@ async def test_hanging_transport_enforces_asyncio_timeout_with_failover_and_dead
     budget_failover = TokenBudgetTracker()
     router_failover = LLMRouter(config_failover, fake_failover, budget_tracker=budget_failover)
 
+    hang_failover_messages = [{"role": "user", "content": "Repair"}]
     t0 = time.monotonic()
     result = await router_failover.complete_structured(
         role="repairer",
-        messages=[{"role": "user", "content": "Repair"}],
+        messages=hang_failover_messages,
         response_model=_SampleOutput,
         budget_key="source:src_hang_failover",
         daily_token_budget=5_000,
@@ -1099,14 +1115,16 @@ async def test_hanging_transport_enforces_asyncio_timeout_with_failover_and_dead
     assert result.parsed == _SampleOutput(summary="recovered-after-hang", count=5)
     assert [a.status for a in result.attempts] == ["timeout", "ok"]
     assert budget_failover.reserved_today("source:src_hang_failover") == 0
-    assert budget_failover.used_today("source:src_hang_failover") == 100
+    assert budget_failover.used_today("source:src_hang_failover") == 100 + estimate_messages_tokens(
+        hang_failover_messages
+    )
     # One more failure opens circuit breaker (threshold=2), proving timeout recorded a CB failure.
     assert router_failover.circuit_breaker.is_open("hang-primary") is False
     assert router_failover.circuit_breaker.record_failure("hang-primary") is True
     assert router_failover.circuit_breaker.is_open("hang-primary") is True
 
-    # Part 2: Hanging transport exceeds call_deadline_s=0.1 -> exhausts in < 0.5s with 0 leaked
-    # tokens and never calls secondary once deadline has elapsed.
+    # Part 2: Hanging transport exceeds call_deadline_s=0.1 -> exhausts in < 0.5s with conservative
+    # estimated_prompt_tokens settlement (zero stranded reservation; R7b) and skips secondary.
     slow_a = _make_target("hang-deadline-a", timeout_s=30.0)
     slow_b = _make_target("hang-deadline-b", timeout_s=30.0)
     config_deadline = RouterConfig(
@@ -1124,11 +1142,12 @@ async def test_hanging_transport_enforces_asyncio_timeout_with_failover_and_dead
     budget_deadline = TokenBudgetTracker()
     router_deadline = LLMRouter(config_deadline, fake_deadline, budget_tracker=budget_deadline)
 
+    hang_deadline_messages = [{"role": "user", "content": "Repair under tight deadline"}]
     t1 = time.monotonic()
     with pytest.raises(LLMChainExhaustedError) as exc_info:
         await router_deadline.complete_structured(
             role="repairer",
-            messages=[{"role": "user", "content": "Repair under tight deadline"}],
+            messages=hang_deadline_messages,
             response_model=_SampleOutput,
             budget_key="source:src_hang_deadline",
             daily_token_budget=5_000,
@@ -1142,7 +1161,9 @@ async def test_hanging_transport_enforces_asyncio_timeout_with_failover_and_dead
     assert len(exc_info.value.attempts) == 1
     assert exc_info.value.attempts[0].status == "timeout"
     assert budget_deadline.reserved_today("source:src_hang_deadline") == 0
-    assert budget_deadline.used_today("source:src_hang_deadline") == 0
+    assert budget_deadline.used_today("source:src_hang_deadline") == estimate_messages_tokens(
+        hang_deadline_messages
+    )
     assert router_deadline.circuit_breaker.record_failure("hang-deadline-a") is True
     assert router_deadline.circuit_breaker.is_open("hang-deadline-a") is True
 
