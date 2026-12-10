@@ -15,7 +15,9 @@ import asyncio
 import hashlib
 import logging
 import os
+import sqlite3
 import sys
+import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -848,13 +850,30 @@ async def test_explore_service_concurrency_sync_validation_approve_reset_and_shu
             for ev in spy.events
         )
 
-        # 9b. Pre-entry immediate close() (no intermediate await before close) ALSO transitions
+        # 9b. Calling start on an already-closed ExploreService fails fast with conflict.
+        with pytest.raises(ExploreConflictError, match="shutting down"):
+            await cancel_service.start_new_source_explore(
+                name="After Close",
+                seed_url="https://example.org/after-close",
+            )
+
+        # 9c. Pre-entry immediate close() (no intermediate await before close) ALSO transitions
         #     the DB session to 'failed' and releases the per-source lock cleanly!
-        immediate_src, immediate_sess = await cancel_service.start_new_source_explore(
+        immediate_service = ExploreService(
+            db=db,
+            fetcher=cancel_fetcher,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            orchestrator=orchestrator,
+            fetch_policy=fetch_policy,
+            event_publisher=spy,
+            llm=_make_fake_explorer_router([]),
+        )
+        immediate_src, immediate_sess = await immediate_service.start_new_source_explore(
             name="Cancelled Before First Tick",
             seed_url="https://example.org/cancel-immediate",
         )
-        await cancel_service.close()
+        await immediate_service.close()
         after_immediate = await db.run(
             lambda conn: ExploreSessionRepository.get(conn, immediate_sess.session_id)
         )
@@ -865,7 +884,7 @@ async def test_explore_service_concurrency_sync_validation_approve_reset_and_shu
 
         # Missing session lookup raises ExploreSessionNotFoundError (404).
         with pytest.raises(ExploreSessionNotFoundError):
-            await cancel_service.approve_session("exp_does_not_exist")
+            await service.approve_session("exp_does_not_exist")
 
         # 10. Seed a stale 'running' explore session to test SQLite-level conflict guard AND
         #     startup sweep in create_app lifespan.
@@ -879,8 +898,8 @@ async def test_explore_service_concurrency_sync_validation_approve_reset_and_shu
         )
         await db.run(lambda conn: ExploreSessionRepository.insert(conn, stale_sess))
         # Even with no in-memory active task, SQLite has_any_running blocks a new explore (C9).
-        with pytest.raises(ExploreConflictError):
-            await cancel_service.start_new_source_explore(
+        with pytest.raises(ExploreConflictError, match="already running"):
+            await service.start_new_source_explore(
                 name="Blocked By DB Running Row",
                 seed_url="https://example.org/db-guard",
             )
@@ -1268,3 +1287,320 @@ async def test_app_health_pin_source_separate_rundir_lock_and_cli_lock_error(
         assert "Traceback" not in demo_captured.err
     finally:
         holder.release()
+
+
+async def test_default_create_app_in_non_live_tests_is_isolated_from_host_secrets(
+    tmp_path: Path,
+) -> None:
+    """Critical #1: default create_app in non-llm_live tests never reads host ~/.config/faren/.env."""  # noqa: E501
+    from faren.llm.model_config import DEFAULT_SECRETS_ENV_PATH
+
+    assert DEFAULT_SECRETS_ENV_PATH == Path("~/.config/faren/.env")
+    app = create_app(db_path=tmp_path / "isolated_default.db")
+    async with _lifespan_client(app) as client:
+        assert (await client.get("/api/health")).status_code == 200
+        assert app.state.llm is None
+        assert app.state.llm_configured is False
+        assert app.state.llm_transport is None
+
+
+async def test_explore_persist_snapshot_tx_failure_marks_session_failed_without_fk_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Important #1: _persist_snapshot_tx failure marks session 'failed' with bundle_id=None."""
+    db = Database(tmp_path / "snap_tx_fail.db")
+    await db.initialize()
+    try:
+        store = SnapshotStore(tmp_path / "snapshots")
+        spy = _SpyPublisher()
+        fetch_policy = FetchPolicy()
+        fetcher = _StubFetcher()
+        sandbox = _StubSandboxRunner()
+        orchestrator = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            event_publisher=spy,
+            llm=ForbiddenLLM(),
+        )
+        service = ExploreService(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            orchestrator=orchestrator,
+            fetch_policy=fetch_policy,
+            event_publisher=spy,
+            llm=_make_fake_explorer_router([]),
+        )
+
+        def _failing_snapshot_insert(*_args: Any, **_kwargs: Any) -> Any:
+            raise sqlite3.OperationalError("simulated snapshot insert error")
+
+        monkeypatch.setattr(SnapshotRepository, "insert", staticmethod(_failing_snapshot_insert))
+
+        src, sess = await service.start_new_source_explore(
+            name="Snapshot Insert Fails",
+            seed_url="https://example.org/snap-fail",
+        )
+        terminal = await service.wait_for_session(sess.session_id, timeout_s=5.0)
+        assert terminal.state == "failed"
+        assert terminal.snapshot_bundle_id is None
+        assert terminal.failure_reason is not None
+        assert "simulated snapshot insert error" in terminal.failure_reason
+        assert await db.run(ExploreSessionRepository.has_any_running) is False
+        assert not orchestrator.get_source_lock(src.source_id).locked()
+    finally:
+        await db.close()
+
+
+async def test_explore_close_during_inflight_start_and_cancel_during_db_run_clean_up_running_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Important #2 & #3 + Minor #1/#2: close/cancel mid-db.run cleans up, delete survives disk err."""  # noqa: E501
+    db = Database(tmp_path / "inflight_close.db")
+    await db.initialize()
+    try:
+        store = SnapshotStore(tmp_path / "snapshots")
+        spy = _SpyPublisher()
+        fetch_policy = FetchPolicy()
+        fetcher = _StubFetcher()
+        sandbox = _StubSandboxRunner()
+        orchestrator = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            event_publisher=spy,
+            llm=ForbiddenLLM(),
+        )
+
+        # (1) close() called while start_new_source_explore is awaiting db.run -> prevents task
+        #     spawn, marks inserted row 'failed', releases lock, and raises ExploreConflictError.
+        service1 = ExploreService(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            orchestrator=orchestrator,
+            fetch_policy=fetch_policy,
+            event_publisher=spy,
+            llm=_make_fake_explorer_router([]),
+        )
+        orig_db_run = db.run
+        tx_entered = asyncio.Event()
+        release_tx = threading.Event()
+        intercepted_once = False
+
+        async def _gated_db_run(fn: Any) -> Any:
+            nonlocal intercepted_once
+            if not intercepted_once and getattr(fn, "__name__", "") == "_create_tx":
+                intercepted_once = True
+                loop = asyncio.get_running_loop()
+
+                def _wrapped_tx(conn: sqlite3.Connection) -> Any:
+                    result = fn(conn)
+                    loop.call_soon_threadsafe(tx_entered.set)
+                    assert release_tx.wait(timeout=5.0)
+                    return result
+
+                return await orig_db_run(_wrapped_tx)
+            return await orig_db_run(fn)
+
+        monkeypatch.setattr(db, "run", _gated_db_run)
+
+        start_task = asyncio.create_task(
+            service1.start_new_source_explore(
+                name="Mid Start Close",
+                seed_url="https://example.org/mid-close",
+            )
+        )
+        await asyncio.wait_for(tx_entered.wait(), timeout=2.0)
+        close_task = asyncio.create_task(service1.close())
+        await asyncio.sleep(0)
+        release_tx.set()
+
+        with pytest.raises(ExploreConflictError, match="shutting down"):
+            await asyncio.wait_for(start_task, timeout=5.0)
+        await asyncio.wait_for(close_task, timeout=5.0)
+
+        assert service1._active_task is None
+        assert await orig_db_run(ExploreSessionRepository.has_any_running) is False
+        all_sources = await orig_db_run(SourceRepository.list_all)
+        assert len(all_sources) == 1
+        latest_s1 = await orig_db_run(
+            lambda conn: ExploreSessionRepository.latest_for_source(conn, all_sources[0].source_id)
+        )
+        assert latest_s1 is not None and latest_s1.state == "failed"
+        assert not orchestrator.get_source_lock(all_sources[0].source_id).locked()
+
+        # (2) CancelledError arriving during await db.run after worker thread commits cleans up
+        #     the orphaned 'running' row via shielded cleanup!
+        monkeypatch.setattr(db, "run", orig_db_run)
+        service2 = ExploreService(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            orchestrator=orchestrator,
+            fetch_policy=fetch_policy,
+            event_publisher=spy,
+            llm=_make_fake_explorer_router([]),
+        )
+        cancel_tx_entered = asyncio.Event()
+        release_cancel_tx = threading.Event()
+        cancel_intercepted = False
+
+        async def _cancel_gated_run(fn: Any) -> Any:
+            nonlocal cancel_intercepted
+            if not cancel_intercepted and getattr(fn, "__name__", "") == "_create_tx":
+                cancel_intercepted = True
+                loop = asyncio.get_running_loop()
+
+                def _wrapped_cancel_tx(conn: sqlite3.Connection) -> Any:
+                    result = fn(conn)
+                    loop.call_soon_threadsafe(cancel_tx_entered.set)
+                    assert release_cancel_tx.wait(timeout=5.0)
+                    return result
+
+                return await orig_db_run(_wrapped_cancel_tx)
+            return await orig_db_run(fn)
+
+        monkeypatch.setattr(db, "run", _cancel_gated_run)
+        cancel_start_task = asyncio.create_task(
+            service2.start_new_source_explore(
+                name="Mid Start Cancel",
+                seed_url="https://example.org/mid-cancel",
+            )
+        )
+        await asyncio.wait_for(cancel_tx_entered.wait(), timeout=2.0)
+        cancel_start_task.cancel()
+        release_cancel_tx.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(cancel_start_task, timeout=5.0)
+
+        monkeypatch.setattr(db, "run", orig_db_run)
+        assert service2._active_task is None
+        assert await db.run(ExploreSessionRepository.has_any_running) is False
+        sources_after_cancel = await db.run(SourceRepository.list_all)
+        assert len(sources_after_cancel) == 2
+        newest_src = next(s for s in sources_after_cancel if s.name == "Mid Start Cancel")
+        newest_sess = await db.run(
+            lambda conn: ExploreSessionRepository.latest_for_source(conn, newest_src.source_id)
+        )
+        assert newest_sess is not None and newest_sess.state == "failed"
+        assert not orchestrator.get_source_lock(newest_src.source_id).locked()
+
+        # (3) Minor #1: delete_unapproved_source swallows post-commit disk cleanup error cleanly.
+        def _boom_cleanup(*_args: Any, **_kwargs: Any) -> list[str]:
+            raise OSError("simulated disk permission error")
+
+        monkeypatch.setattr(store, "cleanup_pruned_and_orphan_files", _boom_cleanup)
+        await service2.delete_unapproved_source(newest_src.source_id)
+        assert await db.run(lambda conn: SourceRepository.get(conn, newest_src.source_id)) is None
+
+        # (4) Minor #2: schema_locked without active spec fails fast with ExploreConflictError,
+        #     and reject_session(retry=True) resets non-exploring source back to 'exploring'.
+        now_ts = datetime.now(UTC)
+        locked_no_spec_src = all_sources[0]
+        await db.run(
+            lambda conn: SourceRepository.update(
+                conn,
+                locked_no_spec_src.model_copy(update={"schema_locked": True, "updated_at": now_ts}),
+            )
+        )
+        with pytest.raises(ExploreConflictError, match="Schema Lock"):
+            await service2.start_reexplore(locked_no_spec_src.source_id, confirm_schema_reset=False)
+
+        # Unlock schema, place source in probation with an awaiting_approval session ->
+        # reject_session(retry=True) transitions source back to 'exploring' and emits graduation.
+        await db.run(
+            lambda conn: (
+                SourceRepository.update(
+                    conn,
+                    locked_no_spec_src.model_copy(
+                        update={
+                            "schema_locked": False,
+                            "graduation_state": "probation",
+                            "probation_verified_runs": 1,
+                            "updated_at": now_ts + timedelta(seconds=1),
+                        }
+                    ),
+                ),
+                ExploreSessionRepository.insert(
+                    conn,
+                    ExploreSessionRow(
+                        session_id="exp_retry_grad_check",
+                        source_id=locked_no_spec_src.source_id,
+                        state="awaiting_approval",
+                        seed_url=locked_no_spec_src.seed_url,
+                        created_at=now_ts + timedelta(seconds=1),
+                        updated_at=now_ts + timedelta(seconds=1),
+                        finished_at=now_ts + timedelta(seconds=1),
+                    ),
+                ),
+            )
+        )
+        spy.events.clear()
+        _, retried_sess = await service2.reject_session(
+            "exp_retry_grad_check",
+            feedback_note="Retry extraction",
+            retry=True,
+        )
+        assert retried_sess is not None
+        updated_retry_src = await db.run(
+            lambda conn: SourceRepository.get(conn, locked_no_spec_src.source_id)
+        )
+        assert updated_retry_src is not None
+        assert updated_retry_src.graduation_state == "exploring"
+        assert updated_retry_src.probation_verified_runs == 0
+        assert any(
+            isinstance(ev, GraduationChangedEvent)
+            and ev.payload.previous_state == "probation"
+            and ev.payload.new_state == "exploring"
+            for ev in spy.events
+        )
+        await service2.close()
+    finally:
+        await db.close()
+
+
+async def test_app_lifespan_mid_startup_failure_closes_llm_transport_and_uninstalls_redaction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mid-startup failure after LLM wiring still awaits llm_transport.aclose() & restores logs."""
+    import faren.api.app as api_app_mod
+
+    synthetic_key = "sk-or-v1-mid-startup-fail-secret-abcdef0123456789"
+    env_file = tmp_path / "mid_fail.env"
+    env_file.write_text(f"{OPENROUTER_API_KEY_ENV}={synthetic_key}\n", encoding="utf-8")
+
+    orig_factory = logging.getLogRecordFactory()
+    aclose_calls = 0
+    orig_aclose = OpenAICompatTransport.aclose
+
+    async def _spy_aclose(self: OpenAICompatTransport) -> None:
+        nonlocal aclose_calls
+        aclose_calls += 1
+        await orig_aclose(self)
+
+    def _boom_explore_service(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("boom after llm wiring")
+
+    monkeypatch.setattr(OpenAICompatTransport, "aclose", _spy_aclose)
+    monkeypatch.setattr(api_app_mod, "ExploreService", _boom_explore_service)
+
+    app = create_app(db_path=tmp_path / "mid_fail.db", secrets_env_path=env_file)
+    with pytest.raises(RuntimeError, match="boom after llm wiring"):
+        async with _lifespan_client(app):
+            pass
+
+    assert aclose_calls == 1
+    assert logging.getLogRecordFactory() is orig_factory
+    assert app.state.llm is None
+    assert app.state.llm_transport is None
+    assert app.state.llm_configured is False

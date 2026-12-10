@@ -42,16 +42,20 @@ def _probe_app_instance_locks(state: Any) -> None:
     )
     if data_dir is not None:
         lock = DataDirInstanceLock(data_dir / INSTANCE_LOCK_FILENAME)
-        lock.acquire()
-        lock.release()
+        try:
+            lock.acquire()
+        finally:
+            lock.release()
 
     raw_run_dir: Any = getattr(state, "sandbox_run_base_dir", None)
     if isinstance(raw_run_dir, Path):
         resolved_run_dir = raw_run_dir.expanduser().resolve()
         if data_dir is None or not resolved_run_dir.is_relative_to(data_dir):
             run_lock = DataDirInstanceLock(resolved_run_dir / INSTANCE_LOCK_FILENAME)
-            run_lock.acquire()
-            run_lock.release()
+            try:
+                run_lock.acquire()
+            finally:
+                run_lock.release()
 
 
 class _FarenUvicornServer(uvicorn.Server):

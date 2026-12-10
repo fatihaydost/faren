@@ -380,7 +380,9 @@ class ExploreService:
         self._shutdown_timeout_s = float(shutdown_timeout_s)
         self._radar_id = radar_id
 
+        self._closed: bool = False
         self._starting_explore: bool = False
+        self._start_done_event: asyncio.Event | None = None
         self._active_task: asyncio.Task[None] | None = None
         self._active_session_id: str | None = None
         self._active_source_id: str | None = None
@@ -492,6 +494,37 @@ class ExploreService:
         task.add_done_callback(_on_task_done)
         return task
 
+    async def _cleanup_unspawned_session(
+        self,
+        session_id: str,
+        *,
+        failure_reason: str,
+    ) -> None:
+        """Best-effort shielded cleanup marking an unspawned running session as failed."""
+        cleanup_task = asyncio.create_task(
+            self._mark_session_failed(session_id, failure_reason=failure_reason),
+            name=f"faren-explore-cleanup-{session_id}",
+        )
+
+        def _consume_cleanup_result(done: asyncio.Task[ExploreSessionRow | None]) -> None:
+            if not done.cancelled():
+                exc = done.exception()
+                if exc is not None:
+                    logger.warning(
+                        "Best-effort cleanup of unspawned explore session %s failed: %s",
+                        session_id,
+                        exc,
+                    )
+
+        cleanup_task.add_done_callback(_consume_cleanup_result)
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(cleanup_task),
+                timeout=min(2.0, self._shutdown_timeout_s),
+            )
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass
+
     async def start_new_source_explore(
         self,
         *,
@@ -508,6 +541,8 @@ class ExploreService:
             raise LLMNotConfiguredError(
                 "No LLM provider is configured; set OPENROUTER_API_KEY or configure model_configs"
             )
+        if self._closed:
+            raise ExploreConflictError("ExploreService is shutting down")
         if self._has_active_explore():
             raise ExploreConflictError("Another exploration session is already running")
 
@@ -517,9 +552,12 @@ class ExploreService:
         if source_lock.locked():
             raise ExploreConflictError(f"Source {source_id!r} is currently busy")
 
+        start_done = asyncio.Event()
         self._starting_explore = True
+        self._start_done_event = start_done
         owned_lock: _OwnedLock | None = None
         task_spawned = False
+        cleaned_up = False
         try:
             await source_lock.acquire()
             owned_lock = _OwnedLock(source_lock)
@@ -559,6 +597,14 @@ class ExploreService:
                 return source_row, session_row
 
             source_row, session_row = await self._db.run(_create_tx)
+            if self._closed:
+                cleaned_up = True
+                await self._cleanup_unspawned_session(
+                    session_id,
+                    failure_reason=SHUTDOWN_CANCEL_FAILURE_REASON,
+                )
+                raise ExploreConflictError("ExploreService is shutting down")
+
             self._emit_explore_updated(session_row)
             self._spawn_explore_task(
                 session=session_row,
@@ -569,8 +615,29 @@ class ExploreService:
             )
             task_spawned = True
             return source_row, session_row
+        except BaseException as exc:
+            if (
+                not task_spawned
+                and not cleaned_up
+                and not isinstance(
+                    exc,
+                    (ExploreConflictError, ExploreSessionNotFoundError, ExploreValidationError),
+                )
+            ):
+                await self._cleanup_unspawned_session(
+                    session_id,
+                    failure_reason=(
+                        SHUTDOWN_CANCEL_FAILURE_REASON
+                        if isinstance(exc, asyncio.CancelledError)
+                        else f"Exploration aborted before start: {type(exc).__name__}: {exc}"
+                    ),
+                )
+            raise
         finally:
             self._starting_explore = False
+            if self._start_done_event is start_done:
+                self._start_done_event = None
+            start_done.set()
             if owned_lock is not None and not task_spawned:
                 owned_lock.release()
 
@@ -678,7 +745,6 @@ class ExploreService:
                 documents,
                 fetched_at=fetched_at,
             )
-            bundle_id = bundle.bundle_id
 
             def _persist_snapshot_tx(conn: sqlite3.Connection) -> None:
                 SnapshotRepository.insert(conn, bundle, pinned=False)
@@ -698,6 +764,7 @@ class ExploreService:
                     )
 
             await self._db.run(_persist_snapshot_tx)
+            bundle_id = bundle.bundle_id
             reader = await asyncio.to_thread(_open_snapshot_reader, self._snapshot_store, bundle)
 
             # Step 3: Execute bounded ExplorerAgent with post-commit progress updates.
@@ -1041,14 +1108,20 @@ class ExploreService:
             raise LLMNotConfiguredError(
                 "No LLM provider is configured; set OPENROUTER_API_KEY or configure model_configs"
             )
+        if self._closed:
+            raise ExploreConflictError("ExploreService is shutting down")
         if self._has_active_explore():
             raise ExploreConflictError("Another exploration session is already running")
         if source_lock.locked():
             raise ExploreConflictError(f"Source {source_id!r} is currently busy")
 
+        new_session_id = f"exp_{new_ulid()}"
+        start_done = asyncio.Event()
         self._starting_explore = True
+        self._start_done_event = start_done
         owned_lock: _OwnedLock | None = None
         task_spawned = False
+        cleaned_up = False
         try:
             await source_lock.acquire()
             owned_lock = _OwnedLock(source_lock)
@@ -1056,6 +1129,8 @@ class ExploreService:
             def _reject_and_retry_tx(
                 conn: sqlite3.Connection,
             ) -> tuple[
+                SourceRow,
+                GraduationState,
                 ExploreSessionRow,
                 ExploreSessionRow,
                 int,
@@ -1080,9 +1155,13 @@ class ExploreService:
                 locked_key: list[str] | None = None
                 if source.schema_locked and not current.confirm_schema_reset:
                     active_spec = SourceSpecRepository.get_active(conn, source.source_id)
-                    if active_spec is not None:
-                        locked_schema = active_spec.record_schema
-                        locked_key = list(active_spec.record_key)
+                    if active_spec is None:
+                        raise ExploreConflictError(
+                            f"Cannot enforce Schema Lock for source {source.source_id!r}: "
+                            "active SourceSpec is missing"
+                        )
+                    locked_schema = active_spec.record_schema
+                    locked_key = list(active_spec.record_key)
 
                 now = self._now()
                 finished_at = _effective_ts(now, current.created_at)
@@ -1099,8 +1178,24 @@ class ExploreService:
                         }
                     ),
                 )
+                prev_graduation = source.graduation_state
+                updated_source = source
+                if source.graduation_state != "exploring":
+                    updated_source = SourceRepository.update(
+                        conn,
+                        source.model_copy(
+                            update={
+                                "graduation_state": "exploring",
+                                "probation_verified_runs": 0,
+                                "updated_at": _effective_ts(
+                                    now, source.created_at, source.updated_at
+                                ),
+                            }
+                        ),
+                    )
+
                 new_session = ExploreSessionRow(
-                    session_id=f"exp_{new_ulid()}",
+                    session_id=new_session_id,
                     source_id=source.source_id,
                     state="running",
                     goal=current.goal,
@@ -1114,9 +1209,19 @@ class ExploreService:
                 )
                 ExploreSessionRepository.insert(conn, new_session)
                 next_ver = (SourceSpecRepository.latest_version(conn, source.source_id) or 0) + 1
-                return rejected, new_session, next_ver, locked_schema, locked_key
+                return (
+                    updated_source,
+                    prev_graduation,
+                    rejected,
+                    new_session,
+                    next_ver,
+                    locked_schema,
+                    locked_key,
+                )
 
             (
+                updated_source,
+                prev_graduation,
                 rejected_row,
                 new_session_row,
                 next_version,
@@ -1125,6 +1230,20 @@ class ExploreService:
             ) = await self._db.run(_reject_and_retry_tx)
 
             self._emit_explore_updated(rejected_row)
+            if prev_graduation != "exploring":
+                self._emit_graduation_changed(
+                    updated_source,
+                    previous_state=prev_graduation,
+                    reason="reexplore_started",
+                )
+            if self._closed:
+                cleaned_up = True
+                await self._cleanup_unspawned_session(
+                    new_session_id,
+                    failure_reason=SHUTDOWN_CANCEL_FAILURE_REASON,
+                )
+                raise ExploreConflictError("ExploreService is shutting down")
+
             self._emit_explore_updated(new_session_row)
             self._spawn_explore_task(
                 session=new_session_row,
@@ -1135,8 +1254,29 @@ class ExploreService:
             )
             task_spawned = True
             return rejected_row, new_session_row
+        except BaseException as exc:
+            if (
+                not task_spawned
+                and not cleaned_up
+                and not isinstance(
+                    exc,
+                    (ExploreConflictError, ExploreSessionNotFoundError, ExploreValidationError),
+                )
+            ):
+                await self._cleanup_unspawned_session(
+                    new_session_id,
+                    failure_reason=(
+                        SHUTDOWN_CANCEL_FAILURE_REASON
+                        if isinstance(exc, asyncio.CancelledError)
+                        else f"Exploration aborted before start: {type(exc).__name__}: {exc}"
+                    ),
+                )
+            raise
         finally:
             self._starting_explore = False
+            if self._start_done_event is start_done:
+                self._start_done_event = None
+            start_done.set()
             if owned_lock is not None and not task_spawned:
                 owned_lock.release()
 
@@ -1158,6 +1298,8 @@ class ExploreService:
             raise LLMNotConfiguredError(
                 "No LLM provider is configured; set OPENROUTER_API_KEY or configure model_configs"
             )
+        if self._closed:
+            raise ExploreConflictError("ExploreService is shutting down")
         if self._has_active_explore():
             raise ExploreConflictError("Another exploration session is already running")
 
@@ -1165,9 +1307,13 @@ class ExploreService:
         if source_lock.locked():
             raise ExploreConflictError(f"Source {source_id!r} is currently busy")
 
+        new_session_id = f"exp_{new_ulid()}"
+        start_done = asyncio.Event()
         self._starting_explore = True
+        self._start_done_event = start_done
         owned_lock: _OwnedLock | None = None
         task_spawned = False
+        cleaned_up = False
         try:
             await source_lock.acquire()
             owned_lock = _OwnedLock(source_lock)
@@ -1211,9 +1357,13 @@ class ExploreService:
                 locked_key: list[str] | None = None
                 if source.schema_locked and not confirm_schema_reset:
                     active_spec = SourceSpecRepository.get_active(conn, source.source_id)
-                    if active_spec is not None:
-                        locked_schema = active_spec.record_schema
-                        locked_key = list(active_spec.record_key)
+                    if active_spec is None:
+                        raise ExploreConflictError(
+                            f"Cannot enforce Schema Lock for source {source.source_id!r}: "
+                            "active SourceSpec is missing"
+                        )
+                    locked_schema = active_spec.record_schema
+                    locked_key = list(active_spec.record_key)
 
                 rejected_priors: list[ExploreSessionRow] = []
                 while True:
@@ -1259,7 +1409,7 @@ class ExploreService:
                     )
 
                 new_session = ExploreSessionRow(
-                    session_id=f"exp_{new_ulid()}",
+                    session_id=new_session_id,
                     source_id=source.source_id,
                     state="running",
                     goal=inherited_goal,
@@ -1301,6 +1451,14 @@ class ExploreService:
                     previous_state=prev_graduation,
                     reason="reexplore_started",
                 )
+            if self._closed:
+                cleaned_up = True
+                await self._cleanup_unspawned_session(
+                    new_session_id,
+                    failure_reason=SHUTDOWN_CANCEL_FAILURE_REASON,
+                )
+                raise ExploreConflictError("ExploreService is shutting down")
+
             self._emit_explore_updated(session_row)
             self._spawn_explore_task(
                 session=session_row,
@@ -1311,8 +1469,29 @@ class ExploreService:
             )
             task_spawned = True
             return session_row
+        except BaseException as exc:
+            if (
+                not task_spawned
+                and not cleaned_up
+                and not isinstance(
+                    exc,
+                    (ExploreConflictError, ExploreSessionNotFoundError, ExploreValidationError),
+                )
+            ):
+                await self._cleanup_unspawned_session(
+                    new_session_id,
+                    failure_reason=(
+                        SHUTDOWN_CANCEL_FAILURE_REASON
+                        if isinstance(exc, asyncio.CancelledError)
+                        else f"Exploration aborted before start: {type(exc).__name__}: {exc}"
+                    ),
+                )
+            raise
         finally:
             self._starting_explore = False
+            if self._start_done_event is start_done:
+                self._start_done_event = None
+            start_done.set()
             if owned_lock is not None and not task_spawned:
                 owned_lock.release()
 
@@ -1343,12 +1522,19 @@ class ExploreService:
 
             bundle_ids = await self._db.run(_delete_tx)
 
-        await asyncio.to_thread(
-            _cleanup_source_snapshot_files_confined,
-            self._snapshot_store,
-            source_id,
-            bundle_ids,
-        )
+        try:
+            await asyncio.to_thread(
+                _cleanup_source_snapshot_files_confined,
+                self._snapshot_store,
+                source_id,
+                bundle_ids,
+            )
+        except Exception:
+            logger.warning(
+                "Best-effort snapshot disk cleanup failed after deleting source %s",
+                source_id,
+                exc_info=True,
+            )
 
     async def wait_for_session(
         self,
@@ -1382,6 +1568,12 @@ class ExploreService:
 
     async def close(self) -> None:
         """Cancel any active explore task on shutdown and ensure DB session is marked failed."""
+        self._closed = True
+        start_done = self._start_done_event
+        if start_done is not None and not start_done.is_set():
+            with suppress(TimeoutError):
+                await asyncio.wait_for(start_done.wait(), timeout=self._shutdown_timeout_s)
+
         task = self._active_task
         session_id = self._active_session_id
         owned_lock = self._active_owned_lock
