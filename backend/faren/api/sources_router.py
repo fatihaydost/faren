@@ -1,4 +1,4 @@
-"""M1 REST routes for inspecting monitored sources, records, change events, and manual runs."""
+"""REST routes for inspecting monitored sources, records, change events, and manual runs."""
 
 from __future__ import annotations
 
@@ -8,8 +8,14 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from faren.api.dto import (
+    CanaryDiffRowDTO,
     ChangeEventDTO,
     ChangeEventsListResponse,
+    ExploreCandidateSpecSummaryDTO,
+    ExploreSessionDTO,
+    ExtractorKind,
+    LatestRunSummaryDTO,
+    ProbationVerificationDTO,
     RecordDTO,
     RecordsListResponse,
     RunTriggerRequest,
@@ -18,18 +24,25 @@ from faren.api.dto import (
     SourceSummaryDTO,
 )
 from faren.radar.models import HealthState
+from faren.sources.models import SourceSpec
 from faren.sources.orchestrator import (
     RunAlreadyInProgressError,
     SourceNotFoundError,
+    SourceNotReadyError,
     SourceRunOrchestrator,
 )
 from faren.storage.db import Database
 from faren.storage.repositories import (
     ChangeEventRepository,
+    ExploreSessionRepository,
+    ExploreSessionRow,
     InvalidCursorError,
+    ProbationVerificationRepository,
+    ProbationVerificationRow,
     RecordRepository,
     RunRepository,
     SourceRepository,
+    SourceRow,
     SourceSpecRepository,
 )
 
@@ -51,8 +64,204 @@ def _require_orchestrator(request: Request) -> SourceRunOrchestrator:
     return orchestrator
 
 
+def build_probation_verification_dto(
+    row: ProbationVerificationRow,
+) -> ProbationVerificationDTO:
+    """Project a persisted ``ProbationVerificationRow`` into ``ProbationVerificationDTO``."""
+    diff_rows = [CanaryDiffRowDTO.model_validate(item) for item in (row.diff_table or [])]
+    return ProbationVerificationDTO(
+        verification_id=row.verification_id,
+        source_id=row.source_id,
+        spec_version=row.spec_version,
+        run_id=row.run_id,
+        bundle_id=row.bundle_id,
+        record_set_fingerprint=row.record_set_fingerprint,
+        outcome=row.outcome,
+        overlap_score=row.overlap_score,
+        grounded_canary_count=row.grounded_canary_count,
+        canary_model=row.canary_model,
+        used_distinct_model=row.used_distinct_model,
+        llm_calls=row.llm_calls,
+        total_tokens=row.total_tokens,
+        diff_table=diff_rows,
+        detail=row.detail or "",
+        created_at=row.created_at,
+    )
+
+
+def build_explore_session_dto(row: ExploreSessionRow) -> ExploreSessionDTO:
+    """Project a persisted ``ExploreSessionRow`` into ``ExploreSessionDTO`` (omitting raw code)."""
+    candidate_summary: ExploreCandidateSpecSummaryDTO | None = None
+    if row.candidate_spec is not None:
+        candidate_summary = ExploreCandidateSpecSummaryDTO(
+            version=row.candidate_spec.version,
+            record_schema=row.candidate_spec.record_schema,
+            record_key=list(row.candidate_spec.record_key),
+            expectations=row.candidate_spec.expectations,
+            extractor_kind=row.candidate_spec.extractor.kind,
+            summary=row.candidate_spec.summary,
+        )
+    return ExploreSessionDTO(
+        session_id=row.session_id,
+        source_id=row.source_id,
+        state=row.state,
+        goal=row.goal,
+        feedback_note=row.feedback_note,
+        confirm_schema_reset=row.confirm_schema_reset,
+        snapshot_bundle_id=row.snapshot_bundle_id,
+        candidate_spec=candidate_summary,
+        preview_records=list(row.preview_records or []),
+        preview_record_count=row.preview_record_count,
+        explorer_model=row.explorer_model,
+        turns_used=row.turns_used,
+        total_tokens=row.total_tokens,
+        failure_reason=row.failure_reason,
+        started_at=row.created_at,
+        finished_at=row.finished_at,
+        updated_at=row.updated_at,
+    )
+
+
+def build_source_summary_dto(
+    conn: sqlite3.Connection,
+    source: SourceRow,
+    *,
+    active_record_count: int | None = None,
+) -> SourceSummaryDTO:
+    """Build ``SourceSummaryDTO`` for a source, supporting nullable ``active_spec_version``."""
+    active_spec: SourceSpec | None = None
+    if source.active_spec_version is not None:
+        active_spec = SourceSpecRepository.get(
+            conn,
+            source.source_id,
+            source.active_spec_version,
+        )
+        if active_spec is None:
+            raise SourceNotFoundError(
+                source.source_id,
+                f"Active SourceSpec (version {source.active_spec_version}) not found "
+                f"for source {source.source_id!r}",
+            )
+
+    seed_url = active_spec.fetch_plan.seed_urls[0] if active_spec is not None else source.seed_url
+    extractor_kind: ExtractorKind | None = (
+        active_spec.extractor.kind if active_spec is not None else None
+    )
+    count = (
+        active_record_count
+        if active_record_count is not None
+        else SourceRepository.get_active_record_count(conn, source.source_id)
+    )
+    latest_run = RunRepository.latest_for_source(conn, source.source_id)
+    latest_explore = ExploreSessionRepository.latest_for_source(conn, source.source_id)
+
+    return SourceSummaryDTO(
+        source_id=source.source_id,
+        name=source.name,
+        seed_url=seed_url,
+        active_spec_version=source.active_spec_version,
+        extractor_kind=extractor_kind,
+        graduation_state=source.graduation_state,
+        health_state=source.health_state,
+        is_stale=source.is_stale,
+        baseline_established=source.baseline_established,
+        consecutive_suspect_runs=source.consecutive_suspect_runs,
+        active_record_count=count,
+        probation_verified_runs=source.probation_verified_runs,
+        probation_required_runs=source.probation_required_runs,
+        latest_explore_state=latest_explore.state if latest_explore is not None else None,
+        last_run_at=source.last_run_at,
+        last_healthy_at=source.last_healthy_at,
+        last_run_status=latest_run.status if latest_run is not None else None,
+    )
+
+
+def build_source_detail_dto(
+    conn: sqlite3.Connection,
+    source: SourceRow,
+) -> SourceDetailDTO | None:
+    """Build ``SourceDetailDTO`` for a source, returning ``None`` if active spec row is missing."""
+    active_spec: SourceSpec | None = None
+    if source.active_spec_version is not None:
+        active_spec = SourceSpecRepository.get(
+            conn,
+            source.source_id,
+            source.active_spec_version,
+        )
+        if active_spec is None:
+            return None
+
+    seed_url = active_spec.fetch_plan.seed_urls[0] if active_spec is not None else source.seed_url
+    extractor_kind: ExtractorKind | None = (
+        active_spec.extractor.kind if active_spec is not None else None
+    )
+    active_count = SourceRepository.get_active_record_count(conn, source.source_id)
+    latest_run = RunRepository.latest_for_source(conn, source.source_id)
+    latest_explore = ExploreSessionRepository.latest_for_source(conn, source.source_id)
+
+    raw_summary = ChangeEventRepository.latest_run_summary(
+        conn,
+        source.source_id,
+        last_run_at=source.last_run_at,
+    )
+    latest_run_summary = (
+        LatestRunSummaryDTO(
+            new_count=raw_summary.new_count,
+            changed_count=raw_summary.changed_count,
+            gone_count=raw_summary.gone_count,
+            bulk_summary=False,
+            total_events=(
+                raw_summary.new_count + raw_summary.changed_count + raw_summary.gone_count
+            ),
+        )
+        if raw_summary is not None
+        else None
+    )
+
+    latest_failure_row = (
+        ProbationVerificationRepository.latest_failure_for_source(
+            conn,
+            source.source_id,
+            spec_version=source.active_spec_version,
+        )
+        if source.active_spec_version is not None
+        else None
+    )
+    latest_probation_failure = (
+        build_probation_verification_dto(latest_failure_row)
+        if latest_failure_row is not None
+        else None
+    )
+
+    return SourceDetailDTO(
+        source_id=source.source_id,
+        name=source.name,
+        seed_url=seed_url,
+        active_spec_version=source.active_spec_version,
+        extractor_kind=extractor_kind,
+        graduation_state=source.graduation_state,
+        health_state=source.health_state,
+        is_stale=source.is_stale,
+        baseline_established=source.baseline_established,
+        consecutive_suspect_runs=source.consecutive_suspect_runs,
+        active_record_count=active_count,
+        probation_verified_runs=source.probation_verified_runs,
+        probation_required_runs=source.probation_required_runs,
+        latest_explore_state=latest_explore.state if latest_explore is not None else None,
+        last_run_at=source.last_run_at,
+        last_healthy_at=source.last_healthy_at,
+        last_run_status=latest_run.status if latest_run is not None else None,
+        record_schema=active_spec.record_schema if active_spec is not None else None,
+        record_key=list(active_spec.record_key) if active_spec is not None else [],
+        schema_locked=source.schema_locked,
+        last_error_message=latest_run.error_message if latest_run is not None else None,
+        latest_run_summary=latest_run_summary,
+        latest_probation_failure=latest_probation_failure,
+    )
+
+
 def create_sources_router() -> APIRouter:
-    """Create the FastAPI router exposing the 5 M1 source inspection and run trigger routes."""
+    """Create the FastAPI router exposing the 5 source inspection and run trigger routes."""
     router = APIRouter(tags=["sources"])
 
     @router.get("/api/sources", response_model=list[SourceSummaryDTO])
@@ -62,44 +271,14 @@ def create_sources_router() -> APIRouter:
         def _load_sources(conn: sqlite3.Connection) -> list[SourceSummaryDTO]:
             sources = SourceRepository.list_all(conn)
             active_counts = SourceRepository.get_active_record_counts(conn)
-            summaries: list[SourceSummaryDTO] = []
-            for source in sources:
-                if source.active_spec_version is None:
-                    raise SourceNotFoundError(
-                        source.source_id,
-                        f"Active SourceSpec (version None) not found "
-                        f"for source {source.source_id!r}",
-                    )
-                active_spec = SourceSpecRepository.get(
+            return [
+                build_source_summary_dto(
                     conn,
-                    source.source_id,
-                    source.active_spec_version,
+                    source,
+                    active_record_count=active_counts.get(source.source_id, 0),
                 )
-                if active_spec is None:
-                    raise SourceNotFoundError(
-                        source.source_id,
-                        f"Active SourceSpec (version {source.active_spec_version}) not found "
-                        f"for source {source.source_id!r}",
-                    )
-                latest_run = RunRepository.latest_for_source(conn, source.source_id)
-                summaries.append(
-                    SourceSummaryDTO(
-                        source_id=source.source_id,
-                        name=source.name,
-                        seed_url=active_spec.fetch_plan.seed_urls[0],
-                        active_spec_version=source.active_spec_version,
-                        graduation_state=source.graduation_state,
-                        health_state=source.health_state,
-                        is_stale=source.is_stale,
-                        baseline_established=source.baseline_established,
-                        consecutive_suspect_runs=source.consecutive_suspect_runs,
-                        active_record_count=active_counts.get(source.source_id, 0),
-                        last_run_at=source.last_run_at,
-                        last_healthy_at=source.last_healthy_at,
-                        last_run_status=latest_run.status if latest_run is not None else None,
-                    )
-                )
-            return summaries
+                for source in sources
+            ]
 
         try:
             return await db.run(_load_sources)
@@ -116,35 +295,9 @@ def create_sources_router() -> APIRouter:
 
         def _load_detail(conn: sqlite3.Connection) -> SourceDetailDTO | None:
             source = SourceRepository.get(conn, source_id)
-            if source is None or source.active_spec_version is None:
+            if source is None:
                 return None
-            active_spec = SourceSpecRepository.get(
-                conn,
-                source.source_id,
-                source.active_spec_version,
-            )
-            if active_spec is None:
-                return None
-            active_count = SourceRepository.get_active_record_count(conn, source.source_id)
-            latest_run = RunRepository.latest_for_source(conn, source.source_id)
-            return SourceDetailDTO(
-                source_id=source.source_id,
-                name=source.name,
-                seed_url=active_spec.fetch_plan.seed_urls[0],
-                active_spec_version=source.active_spec_version,
-                graduation_state=source.graduation_state,
-                health_state=source.health_state,
-                is_stale=source.is_stale,
-                baseline_established=source.baseline_established,
-                consecutive_suspect_runs=source.consecutive_suspect_runs,
-                active_record_count=active_count,
-                last_run_at=source.last_run_at,
-                last_healthy_at=source.last_healthy_at,
-                record_schema=active_spec.record_schema,
-                record_key=list(active_spec.record_key),
-                last_run_status=latest_run.status if latest_run is not None else None,
-                last_error_message=latest_run.error_message if latest_run is not None else None,
-            )
+            return build_source_detail_dto(conn, source)
 
         detail = await db.run(_load_detail)
         if detail is None:
@@ -258,7 +411,12 @@ def create_sources_router() -> APIRouter:
         response_model=RunTriggerResponse,
         responses={
             404: {"description": "Source or active SourceSpec not found."},
-            409: {"description": "A run is already in progress for this source."},
+            409: {
+                "description": (
+                    "Source is in 'exploring' state or a run is already in progress "
+                    "for this source."
+                )
+            },
         },
     )
     async def trigger_source_run(
@@ -274,7 +432,7 @@ def create_sources_router() -> APIRouter:
             run_result = await orchestrator.run_source(source_id)
         except SourceNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except RunAlreadyInProgressError as exc:
+        except (SourceNotReadyError, RunAlreadyInProgressError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         health_state: HealthState
@@ -301,5 +459,9 @@ def create_sources_router() -> APIRouter:
 __all__ = [
     "DEFAULT_PAGE_LIMIT",
     "MAX_PAGE_LIMIT",
+    "build_explore_session_dto",
+    "build_probation_verification_dto",
+    "build_source_detail_dto",
+    "build_source_summary_dto",
     "create_sources_router",
 ]

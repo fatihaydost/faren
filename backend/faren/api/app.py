@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import TypeAdapter
@@ -27,16 +27,33 @@ from faren.agent.service import (
     ExploreService,
 )
 from faren.api.dto import (
+    CanaryDiffRowDTO,
     ChangeEventDTO,
     ChangeEventsListResponse,
+    ExploreApproveRequest,
+    ExploreApproveResponse,
+    ExploreCandidateSpecSummaryDTO,
+    ExploreRejectRequest,
+    ExploreRejectResponse,
+    ExploreSessionDTO,
+    ExploreStartRequest,
+    ExploreStartResponse,
     HealthResponse,
+    LatestRunSummaryDTO,
+    ProbationStatusResponse,
+    ProbationVerificationDTO,
     RecordDTO,
     RecordsListResponse,
+    ReExploreRequest,
+    ReplayRequest,
+    ReplayVerificationResponse,
     RunTriggerRequest,
     RunTriggerResponse,
+    SandboxImagePinSource,
     SourceDetailDTO,
     SourceSummaryDTO,
 )
+from faren.api.explore_router import create_explore_router
 from faren.api.security import (
     LocalhostGuardMiddleware,
     build_allowed_origin_ports,
@@ -96,15 +113,16 @@ from faren.testing.forbidden_llm import ForbiddenLLM
 
 logger = logging.getLogger(__name__)
 
-SandboxImagePinSource = Literal["env", "file", "none"]
-
 DEFAULT_LLM_REQUESTS_PER_MINUTE: float = 20.0
 DEFAULT_LLM_RPM_BURST: int = 4
 
 _SSE_UNION_ADAPTER: TypeAdapter[SSEEvent] = TypeAdapter(SSEEvent)
 
-_M1_DTO_MODELS: tuple[type[Any], ...] = (
+_API_DTO_MODELS: tuple[type[Any], ...] = (
     HealthResponse,
+    LatestRunSummaryDTO,
+    CanaryDiffRowDTO,
+    ProbationVerificationDTO,
     SourceSummaryDTO,
     SourceDetailDTO,
     RecordDTO,
@@ -113,6 +131,18 @@ _M1_DTO_MODELS: tuple[type[Any], ...] = (
     ChangeEventsListResponse,
     RunTriggerRequest,
     RunTriggerResponse,
+    ExploreCandidateSpecSummaryDTO,
+    ExploreSessionDTO,
+    ExploreStartRequest,
+    ExploreStartResponse,
+    ExploreApproveRequest,
+    ExploreApproveResponse,
+    ExploreRejectRequest,
+    ExploreRejectResponse,
+    ReExploreRequest,
+    ReplayRequest,
+    ReplayVerificationResponse,
+    ProbationStatusResponse,
 )
 
 
@@ -351,7 +381,7 @@ class _FarenFastAPI(FastAPI):
         schemas["SSEEvent"] = sse_union_schema
 
         _, dto_defs_container = models_json_schema(
-            [(model, "serialization") for model in _M1_DTO_MODELS],
+            [(model, "serialization") for model in _API_DTO_MODELS],
             ref_template="#/components/schemas/{model}",
         )
         dto_defs: dict[str, Any] = dto_defs_container.get("$defs", {})
@@ -815,15 +845,24 @@ def create_app(
         journal_mode = await db.journal_mode()
         schema_version = await db.schema_version()
         dev_allow: list[str] = list(getattr(request.app.state, "dev_loopback_allow", []))
+        pin_source: SandboxImagePinSource = getattr(
+            request.app.state,
+            "sandbox_image_pin_source",
+            "none",
+        )
+        llm_configured = bool(getattr(request.app.state, "llm_configured", False))
         return HealthResponse(
             status="ok",
             version=__version__,
             db_journal_mode=journal_mode,
             schema_version=schema_version,
             dev_loopback_allow=dev_allow,
+            sandbox_image_pin_source=pin_source,
+            llm_configured=llm_configured,
         )
 
     app.include_router(create_sse_router())
+    app.include_router(create_explore_router())
     app.include_router(create_sources_router())
 
     return app

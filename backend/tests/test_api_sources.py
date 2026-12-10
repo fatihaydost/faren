@@ -246,6 +246,7 @@ async def test_all_get_endpoints_are_strictly_read_only_and_cursor_paginated(
         assert detail_alpha.source_id == "src_alpha"
         assert detail_alpha.seed_url == "http://127.0.0.1:8765/alpha"
         assert detail_alpha.record_key == ["id"]
+        assert detail_alpha.record_schema is not None
         assert len(detail_alpha.record_schema.fields) == 6
         assert detail_alpha.active_record_count == 3
         assert detail_alpha.is_stale is True

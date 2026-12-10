@@ -703,3 +703,49 @@ async def test_mutating_post_requires_origin_and_json_content_type(tmp_path: Pat
             headers={"Origin": "http://127.0.0.1:8000"},
         )
         assert rejected_get_default_port.status_code == 403
+
+
+async def test_m2c_mutating_routes_enforce_localhost_write_guard(tmp_path: Path) -> None:
+    """All M2c mutating POST/DELETE routes reject missing/foreign Origin (403) and non-JSON (415)."""  # noqa: E501
+    app = create_app(db_path=tmp_path / "m2c_guard.db")
+    routes: list[tuple[str, str, bytes]] = [
+        ("POST", "/api/sources/explore", b'{"name":"X","seed_url":"https://example.org"}'),
+        ("POST", "/api/explore-sessions/exp_1/approve", b"{}"),
+        ("POST", "/api/explore-sessions/exp_1/reject", b"{}"),
+        ("POST", "/api/sources/src_1/re-explore", b"{}"),
+        ("POST", "/api/sources/src_1/replay", b'{"bundle_id":"bnd_1"}'),
+        ("DELETE", "/api/sources/src_1", b""),
+    ]
+
+    async with _lifespan_client(app) as client:
+        for method, path, body in routes:
+            no_origin = await client.request(
+                method,
+                path,
+                headers={"Sec-Fetch-Site": "same-site", "Content-Type": "application/json"},
+                content=body,
+            )
+            assert no_origin.status_code == 403, f"{method} {path}"
+            assert not any(k.lower().startswith("access-control-allow-") for k in no_origin.headers)
+
+            no_ct = await client.request(
+                method,
+                path,
+                headers={"Origin": "http://127.0.0.1:5173"},
+                content=body,
+            )
+            assert no_ct.status_code == 415, f"{method} {path}"
+            assert not any(k.lower().startswith("access-control-allow-") for k in no_ct.headers)
+
+            allowed = await client.request(
+                method,
+                path,
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "Content-Type": "application/json",
+                },
+                content=body,
+            )
+            assert allowed.status_code not in (403, 415), (
+                f"{method} {path} -> {allowed.status_code}"
+            )
