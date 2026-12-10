@@ -2600,7 +2600,7 @@ describe("useSourceMonitor", () => {
         },
       };
 
-      const { fetchMock } = createRoutedFetch(state);
+      const { fetchMock, requests } = createRoutedFetch(state);
       vi.stubGlobal("fetch", fetchMock);
 
       const { result } = renderHook(() =>
@@ -2625,7 +2625,7 @@ describe("useSourceMonitor", () => {
       expect(result.current.probation).toEqual(probStatus);
       expect(result.current.error).toBeNull();
 
-      // Switch to exploring source with 404 explore-session -> null with zero error
+      // Switch to exploring source with latest_explore_state=null -> skips noisy 404 /explore-session GET
       await act(async () => {
         result.current.selectSource("src_no_session");
         await flushMicrotasks();
@@ -2633,6 +2633,13 @@ describe("useSourceMonitor", () => {
       expect(result.current.exploreSession).toBeNull();
       expect(result.current.probation).toBeNull();
       expect(result.current.error).toBeNull();
+      expect(
+        requests.some(
+          (r) =>
+            r.method === "GET" &&
+            r.url === "/api/sources/src_no_session/explore-session",
+        ),
+      ).toBe(false);
     });
 
     it("debounces explore.updated(running) and flushes immediately on awaiting_approval and graduation.changed", async () => {

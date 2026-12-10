@@ -194,7 +194,11 @@ interface SourceBundleResult {
 }
 
 function shouldFetchExploreSession(detail: SourceDetailDTO): boolean {
-  return detail.graduation_state === "exploring";
+  return (
+    detail.graduation_state === "exploring" &&
+    detail.latest_explore_state !== null &&
+    detail.latest_explore_state !== undefined
+  );
 }
 
 function shouldFetchProbation(detail: SourceDetailDTO): boolean {
