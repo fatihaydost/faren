@@ -227,6 +227,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Disable Docker layer cache during image build.",
     )
+    sandbox_build_parser.add_argument(
+        "--no-persist-id",
+        action="store_true",
+        default=False,
+        help="Do not write the built Image ID to the data directory pin file.",
+    )
     return parser
 
 
@@ -258,15 +264,34 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if getattr(args, "command", None) == "sandbox":
         if getattr(args, "sandbox_command", None) == "build":
-            from faren.sandbox.image_builder import SandboxImageBuildError, build_sandbox_image
+            from faren.sandbox.image_builder import (
+                SANDBOX_IMAGE_ID_FILENAME,
+                SandboxImageBuildError,
+                build_sandbox_image,
+            )
+            from faren.storage.db import resolve_default_db_path
+
+            persist_path: Path | None = None
+            if not args.no_persist_id:
+                target_db = args.db_path if args.db_path is not None else resolve_default_db_path()
+                if str(target_db) != ":memory:":
+                    persist_path = (
+                        target_db.expanduser().resolve().parent / SANDBOX_IMAGE_ID_FILENAME
+                    )
 
             try:
-                built = build_sandbox_image(tag=args.tag, no_cache=args.no_cache)
+                built = build_sandbox_image(
+                    tag=args.tag,
+                    no_cache=args.no_cache,
+                    persist_image_id_path=persist_path,
+                )
             except SandboxImageBuildError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 raise SystemExit(1) from exc
             print(f"Built sandbox image: {built.tag}")
             print(f"Image ID: {built.image_id}")
+            if persist_path is not None:
+                print(f"Persisted Image ID: {persist_path}")
             return
 
     app = create_app(

@@ -754,7 +754,7 @@ class DockerSandboxRunner:
             )
 
         if state.oom_killed:
-            captured_logs = _read_logs_safe(staged)
+            captured_logs = await asyncio.to_thread(_read_logs_safe, staged)
             duration_s = max(0.0, self._clock() - start)
             oom_stderr = (
                 stderr_text
@@ -772,7 +772,7 @@ class DockerSandboxRunner:
             )
 
         if state.exit_code != 0:
-            captured_logs = _read_logs_safe(staged)
+            captured_logs = await asyncio.to_thread(_read_logs_safe, staged)
             duration_s = max(0.0, self._clock() - start)
             if state.exit_code == _EXIT_VALIDATION_ERROR:
                 status: Literal["validation_error", "oversized_output", "extractor_error"] = (
@@ -797,7 +797,8 @@ class DockerSandboxRunner:
                 stderr_tail=_truncate_tail(err_stderr, self._max_stderr_tail_chars),
             )
 
-        parsed = read_sandbox_outputs(
+        parsed = await asyncio.to_thread(
+            read_sandbox_outputs,
             output_path=staged.output_path,
             logs_path=staged.logs_path,
             max_output_bytes=request.max_output_bytes,
@@ -847,7 +848,8 @@ class DockerSandboxRunner:
                 f"reader_factory must return SnapshotReader, got {type(reader).__name__}"
             )
 
-        staged = prepare_run_dir(
+        staged = await asyncio.to_thread(
+            prepare_run_dir,
             run_base_dir=self._config.run_base_dir,
             run_id=request.run_id,
             extractor_source=extractor_source,
@@ -905,7 +907,7 @@ class DockerSandboxRunner:
                 kill_result = await self._bounded_docker_kill(container_name)
                 may_have_pending_create = kill_result.no_such_container or not kill_result.daemon_ok
                 await self._kill_and_reap_process(run_proc, graceful_first=True)
-                captured_logs = _read_logs_safe(staged)
+                captured_logs = await asyncio.to_thread(_read_logs_safe, staged)
                 duration_s = max(0.0, self._clock() - start)
                 return SandboxRunResult(
                     status="timeout",
@@ -951,10 +953,17 @@ class DockerSandboxRunner:
                     cleanup_task.add_done_callback(self._background_cleanup_tasks.discard)
                     await asyncio.shield(cleanup_task)
             finally:
-                cleanup_run_dir(staged.run_dir)
-                self._active_containers.pop(container_name, None)
+                dir_cleanup_task = asyncio.create_task(
+                    asyncio.to_thread(cleanup_run_dir, staged.run_dir)
+                )
+                self._background_cleanup_tasks.add(dir_cleanup_task)
+                dir_cleanup_task.add_done_callback(self._background_cleanup_tasks.discard)
+                try:
+                    await asyncio.shield(dir_cleanup_task)
+                finally:
+                    self._active_containers.pop(container_name, None)
 
-    def _sweep_stale_run_dirs(self) -> int:
+    def _sweep_stale_run_dirs(self, active_paths: tuple[Path, ...] | None = None) -> int:
         """Delete stale ``faren-sb-*`` directories under ``run_base_dir`` not currently active."""
         try:
             base_dir = self._config.run_base_dir.expanduser().resolve()
@@ -965,7 +974,10 @@ class DockerSandboxRunner:
             return 0
 
         active_dirs: set[Path] = set()
-        for active_path in self._active_containers.values():
+        snapshot_paths = (
+            active_paths if active_paths is not None else tuple(self._active_containers.values())
+        )
+        for active_path in snapshot_paths:
             with suppress(OSError):
                 active_dirs.add(active_path.resolve())
 
@@ -1054,7 +1066,10 @@ class DockerSandboxRunner:
                 if rm_res.returncode == 0:
                     containers_removed += 1
 
-        run_dirs_removed = self._sweep_stale_run_dirs()
+        active_paths_snapshot = tuple(self._active_containers.values())
+        run_dirs_removed = await asyncio.to_thread(
+            self._sweep_stale_run_dirs, active_paths_snapshot
+        )
         return ReapReport(
             containers_removed=containers_removed,
             run_dirs_removed=run_dirs_removed,
@@ -1065,7 +1080,7 @@ class DockerSandboxRunner:
         try:
             await self._bounded_docker_rm(container_name)
         finally:
-            cleanup_run_dir(run_dir)
+            await asyncio.to_thread(cleanup_run_dir, run_dir)
 
     async def close(self) -> None:
         """Force-remove all active containers, clean their run dirs, and drain pending cleanups."""

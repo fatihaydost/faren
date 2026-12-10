@@ -16,6 +16,7 @@ from faren.sandbox.image_builder import (
     DEFAULT_SANDBOX_IMAGE_REPO,
     FAREN_SANDBOX_IMAGE_DIGEST_ENV,
     FAREN_SANDBOX_IMAGE_ENV,
+    read_persisted_sandbox_image_id,
 )
 
 FAREN_DOCKER_BIN_ENV: str = "FAREN_DOCKER_BIN"
@@ -212,9 +213,10 @@ class DockerSandboxConfig(BaseModel):
         env: Mapping[str, str] | None = None,
         image_ref: str | None = None,
         expected_image_id: str | None = None,
+        persisted_image_id_path: Path | None = None,
         docker_bin: str | None = None,
     ) -> DockerSandboxConfig:
-        """Build a ``DockerSandboxConfig`` from environment overrides and safe defaults."""
+        """Build a ``DockerSandboxConfig`` from environment overrides and persisted Image ID."""
         source_env: Mapping[str, str] = os.environ if env is None else env
 
         if image_ref is not None:
@@ -227,7 +229,14 @@ class DockerSandboxConfig(BaseModel):
             resolved_expected_image_id: str | None = expected_image_id
         else:
             env_digest = source_env.get(FAREN_SANDBOX_IMAGE_DIGEST_ENV, "").strip()
-            resolved_expected_image_id = env_digest or None
+            if env_digest:
+                resolved_expected_image_id = env_digest
+            elif persisted_image_id_path is not None:
+                resolved_expected_image_id = read_persisted_sandbox_image_id(
+                    persisted_image_id_path
+                )
+            else:
+                resolved_expected_image_id = None
 
         if docker_bin is not None:
             resolved_docker_bin = docker_bin
