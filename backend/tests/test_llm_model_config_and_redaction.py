@@ -356,6 +356,8 @@ async def test_paid_model_guard_allows_loopback_openai_compat_and_fake_and_expli
     assert is_openrouter_host(None) is True
     assert is_openrouter_host("https://openrouter.ai/api/v1") is True
     assert is_openrouter_host("https://OPENROUTER.AI/api/v1") is True
+    assert is_openrouter_host("http://openrouter.ai/api/v1") is False
+    assert is_openrouter_host("HTTP://OPENROUTER.AI/api/v1") is False
     assert is_openrouter_host("http://127.0.0.1:11434/v1") is False
     assert is_openrouter_host("https://evil.openrouter.ai/api/v1") is False
     assert is_openrouter_host("https://openrouter.ai.evil.com/api/v1") is False
@@ -489,13 +491,319 @@ def test_default_free_router_config_sets_reasoning_extra_body_and_distinct_canar
     assert explorer_primary.model != canary_primary.model
     assert explorer_primary.name != canary_primary.name
 
+    # Router accepts unmodified default_free_router_config under default strict guard (env={}).
+    router = LLMRouter(cfg, FakeLLM(), env={})
+    assert len(router.config.chains) == 4
+
     # Mutating one role's target extra_body must not leak into another role's target.
     cfg.chains["explorer"][0].extra_body["custom_flag"] = True
     assert "custom_flag" not in cfg.chains["repairer"][0].extra_body
+    with pytest.raises(PaidModelNotAllowedError):
+        assert_target_billing_allowed(cfg.chains["explorer"][0], env={})
+    assert_target_billing_allowed(cfg.chains["repairer"][0], env={})
 
-    # Router accepts default_free_router_config under default strict guard (env={}).
-    router = LLMRouter(cfg, FakeLLM(), env={})
-    assert len(router.config.chains) == 4
+
+async def test_paid_model_guard_enforces_extra_body_allowlist_strict_slug_and_https_openrouter(
+    tmp_path: Path,
+) -> None:
+    """I1: enforce extra_body allowlist, strict single-colon :free slug regex, and https host."""
+    fable_probes: list[tuple[str, ModelTarget]] = [
+        (
+            "extra-body-plugins",
+            ModelTarget(
+                name="or-plugins",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                base_url=DEFAULT_OPENROUTER_BASE_URL,
+                extra_body={"plugins": [{"id": "web"}]},
+            ),
+        ),
+        (
+            "extra-body-web-search-options",
+            ModelTarget(
+                name="or-web-search",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                base_url=DEFAULT_OPENROUTER_BASE_URL,
+                extra_body={"web_search_options": {"search_context_size": "low"}},
+            ),
+        ),
+        (
+            "extra-body-preset",
+            ModelTarget(
+                name="or-preset",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                base_url=DEFAULT_OPENROUTER_BASE_URL,
+                extra_body={"preset": "@preset/my-paid-preset"},
+            ),
+        ),
+        (
+            "multi-colon-online-free-model",
+            ModelTarget(
+                name="or-online-free",
+                provider="openrouter",
+                model="a/b:online:free",
+                base_url=DEFAULT_OPENROUTER_BASE_URL,
+            ),
+        ),
+        (
+            "multi-colon-online-free-in-extra-body-models",
+            ModelTarget(
+                name="or-models-online-free",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                base_url=DEFAULT_OPENROUTER_BASE_URL,
+                extra_body={"models": ["a/b:online:free"]},
+            ),
+        ),
+        (
+            "http-cleartext-openrouter-base-url",
+            ModelTarget(
+                name="or-http",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                base_url="http://openrouter.ai/api/v1",
+            ),
+        ),
+    ]
+
+    extra_rejected_variants: list[tuple[str, ModelTarget]] = [
+        (
+            "extra-body-plugins-padded-upper",
+            ModelTarget(
+                name="or-plugins-upper",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                extra_body={" PLUGINS ": [{"id": "web"}]},
+            ),
+        ),
+        (
+            "extra-body-unknown-key",
+            ModelTarget(
+                name="or-unknown-key",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                extra_body={"transforms": ["middle-out"]},
+            ),
+        ),
+        (
+            "slug-missing-vendor-slash",
+            ModelTarget(
+                name="or-no-slash",
+                provider="openrouter",
+                model="foo:free",
+            ),
+        ),
+        (
+            "slug-multi-colon-nitro",
+            ModelTarget(
+                name="or-nitro-free",
+                provider="openrouter",
+                model="a/b:nitro:free",
+            ),
+        ),
+        (
+            "slug-extra-slash",
+            ModelTarget(
+                name="or-extra-slash",
+                provider="openrouter",
+                model="a/b/c:free",
+            ),
+        ),
+        (
+            "slug-trailing-newline",
+            ModelTarget(
+                name="or-trailing-nl",
+                provider="openrouter",
+                model="a/b:free\n",
+            ),
+        ),
+        (
+            "slug-leading-whitespace",
+            ModelTarget(
+                name="or-leading-ws",
+                provider="openrouter",
+                model=" a/b:free",
+            ),
+        ),
+        (
+            "slug-uppercase-free",
+            ModelTarget(
+                name="or-upper-free",
+                provider="openrouter",
+                model="a/b:FREE",
+            ),
+        ),
+        (
+            "extra-body-models-no-slash",
+            ModelTarget(
+                name="or-models-no-slash",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                extra_body={"models": ["meta/muse-ember-1.1:free", "foo:free"]},
+            ),
+        ),
+        (
+            "extra-body-models-upper-multi-colon",
+            ModelTarget(
+                name="or-models-upper-online",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                extra_body={"MODELS": ["a/b:online:free"]},
+            ),
+        ),
+        (
+            "extra-body-models-padded-paid",
+            ModelTarget(
+                name="or-models-padded-paid",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                extra_body={" models ": ["openai/gpt-4o"]},
+            ),
+        ),
+    ]
+
+    # 1. All 5 Fable probes + edge variants are BLOCKED under default env={} at load/init time.
+    for label, bad_target in [*fable_probes, *extra_rejected_variants]:
+        with pytest.raises(PaidModelNotAllowedError, match=r".+"):
+            assert_target_billing_allowed(bad_target, env={})
+
+        spy = FakeLLM(responses={bad_target.name: [_ok_outcome()]})
+        with pytest.raises(PaidModelNotAllowedError):
+            LLMRouter(RouterConfig(chains={"explorer": [bad_target]}), spy, env={})
+        assert spy.invocations == [], f"0 calls expected on init rejection for {label}"
+
+    # 2. All 5 Fable probes are BLOCKED on SQLite load (ModelConfigRepository.list_chains)
+    #    with env={}, and ALLOWED with FAREN_ALLOW_PAID_MODELS="1".
+    db = Database(tmp_path / "i1_probes.db")
+    await db.initialize()
+    try:
+        for label, probe_target in fable_probes:
+
+            def _seed_probe(
+                conn: sqlite3.Connection,
+                target_to_seed: ModelTarget = probe_target,
+            ) -> None:
+                conn.execute("DELETE FROM model_configs")
+                ModelConfigRepository.upsert_targets(conn, "explorer", [target_to_seed])
+
+            await db.run(_seed_probe)
+            with pytest.raises(PaidModelNotAllowedError):
+                await db.run(lambda conn: ModelConfigRepository.list_chains(conn, env={}))
+
+            unlocked_cfg = await db.run(
+                lambda conn: ModelConfigRepository.list_chains(
+                    conn, env={FAREN_ALLOW_PAID_MODELS_ENV: "1"}
+                )
+            )
+            assert [t.name for t in unlocked_cfg.chains["explorer"]] == [probe_target.name], label
+    finally:
+        await db.close()
+
+    # 3. All 5 Fable probes are BLOCKED at invoke time after post-init mutation (0 calls/budget).
+    def _mut_plugins(target: ModelTarget) -> None:
+        target.extra_body["plugins"] = [{"id": "web"}]
+
+    def _mut_web_search(target: ModelTarget) -> None:
+        target.extra_body["web_search_options"] = {"search_context_size": "low"}
+
+    def _mut_preset(target: ModelTarget) -> None:
+        target.extra_body["preset"] = "@preset/my-paid-preset"
+
+    def _mut_online_slug(target: ModelTarget) -> None:
+        target.model = "a/b:online:free"
+
+    def _mut_models_online_slug(target: ModelTarget) -> None:
+        target.extra_body["models"] = ["a/b:online:free"]
+
+    def _mut_http_base_url(target: ModelTarget) -> None:
+        target.base_url = "http://openrouter.ai/api/v1"
+
+    def _mut_non_str_extra_key(target: ModelTarget) -> None:
+        raw_extra: dict[Any, Any] = target.extra_body
+        raw_extra[123] = "non-str"
+
+    invoke_mutations: list[tuple[str, Callable[[ModelTarget], None]]] = [
+        ("mutate-plugins", _mut_plugins),
+        ("mutate-web-search-options", _mut_web_search),
+        ("mutate-preset", _mut_preset),
+        ("mutate-online-slug", _mut_online_slug),
+        ("mutate-models-online-slug", _mut_models_online_slug),
+        ("mutate-http-base-url", _mut_http_base_url),
+        ("mutate-non-str-extra-key", _mut_non_str_extra_key),
+    ]
+    for label, mutate in invoke_mutations:
+        target = ModelTarget(
+            name="invoke-guard-target",
+            provider="openrouter",
+            model="meta/muse-ember-1.1:free",
+            base_url=DEFAULT_OPENROUTER_BASE_URL,
+            extra_body={"reasoning": {"effort": "low"}},
+        )
+        spy = FakeLLM(responses={"invoke-guard-target": [_ok_outcome("blocked")]})
+        router = LLMRouter(RouterConfig(chains={"explorer": [target]}), spy, env={})
+        mutate(target)
+
+        with pytest.raises(PaidModelNotAllowedError):
+            await router.complete_structured(
+                role="explorer",
+                messages=[{"role": "user", "content": "hi"}],
+                response_model=_Reply,
+                budget_key="src_i1_invoke_guard",
+                daily_token_budget=10_000,
+            )
+        assert spy.invocations == [], f"0 transport calls expected for {label}"
+        assert router.telemetry == [], f"0 telemetry records expected for {label}"
+        assert await router.budget_store.daily_total("source", "src_i1_invoke_guard") == 0
+
+    # 4. All 5 Fable probes are ALLOWED when FAREN_ALLOW_PAID_MODELS="1" (both direct & router).
+    for label, probe_target in fable_probes:
+        assert_target_billing_allowed(probe_target, env={FAREN_ALLOW_PAID_MODELS_ENV: "1"})
+        spy = FakeLLM(responses={probe_target.name: [_ok_outcome(f"ok-{label}")]})
+        unlocked_router = LLMRouter(
+            RouterConfig(chains={"analyst": [probe_target]}),
+            spy,
+            env={FAREN_ALLOW_PAID_MODELS_ENV: "1"},
+        )
+        result = await unlocked_router.complete_structured(
+            role="analyst",
+            messages=[{"role": "user", "content": "allowed with override"}],
+            response_model=_Reply,
+            budget_key=f"src_i1_allowed_{label}",
+        )
+        assert result.parsed == _Reply(answer=f"ok-{label}")
+
+    # 5. All 5 allowlisted extra_body keys + default_free_router_config remain ALLOWED under env={}.
+    allowlisted_target = ModelTarget(
+        name="or-allowlist-all",
+        provider="openrouter",
+        model="meta/muse-ember-1.1:free",
+        base_url=DEFAULT_OPENROUTER_BASE_URL,
+        extra_body={
+            "reasoning": {"effort": "low"},
+            "include_reasoning": False,
+            "usage": {"include": True},
+            "provider": {"allow_fallbacks": True},
+            "models": ["meta/muse-ember-1.1:free", "nvidia/nemotron-3.5-super-vl:free"],
+        },
+    )
+    assert_target_billing_allowed(allowlisted_target, env={})
+    allow_spy = FakeLLM(responses={"or-allowlist-all": [_ok_outcome("allowlist-ok")]})
+    allow_router = LLMRouter(
+        RouterConfig(chains={"explorer": [allowlisted_target]}), allow_spy, env={}
+    )
+    allow_res = await allow_router.complete_structured(
+        role="explorer",
+        messages=[{"role": "user", "content": "allowlist check"}],
+        response_model=_Reply,
+        budget_key="src_i1_allowlist",
+    )
+    assert allow_res.parsed == _Reply(answer="allowlist-ok")
+
+    default_cfg = default_free_router_config(api_key="sk-or-v1-SYNTHETIC-I1-DEFAULT")
+    default_router = LLMRouter(default_cfg, FakeLLM(), env={})
+    assert len(default_router.config.chains) == 4
 
 
 async def test_model_config_repository_round_trip_and_disabled_filtering(tmp_path: Path) -> None:

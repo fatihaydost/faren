@@ -47,6 +47,12 @@ DEFAULT_FREE_SECONDARY_MODEL: str = "nvidia/nemotron-3.5-super-vl:free"
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 _OPENROUTER_HOST: str = "openrouter.ai"
+_OPENROUTER_FREE_MODEL_SLUG_RE: re.Pattern[str] = re.compile(
+    r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+:free$"
+)
+_OPENROUTER_FREE_EXTRA_BODY_ALLOWLIST: frozenset[str] = frozenset(
+    {"reasoning", "include_reasoning", "usage", "provider", "models"}
+)
 _INLINE_COMMENT_RE: re.Pattern[str] = re.compile(r"\s+#")
 _EXPORT_PREFIX_RE: re.Pattern[str] = re.compile(r"^export\s+")
 _ROLE_ADAPTER: TypeAdapter[RoleName] = TypeAdapter(RoleName)
@@ -96,7 +102,7 @@ def _validate_optional_http_url(value: str | None) -> str | None:
     return value
 
 
-def _parse_http_hostname(base_url: str | None) -> str | None:
+def _parse_http_scheme_and_host(base_url: str | None) -> tuple[str, str] | None:
     if base_url is None or not isinstance(base_url, str) or not base_url.strip():
         return None
     if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in base_url):
@@ -106,19 +112,22 @@ def _parse_http_hostname(base_url: str | None) -> str | None:
         _ = parsed.port
     except ValueError:
         return None
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.netloc:
         return None
     hostname = parsed.hostname
-    return hostname.lower() if hostname is not None else None
+    if hostname is None:
+        return None
+    return scheme, hostname.lower()
+
+
+def _parse_http_hostname(base_url: str | None) -> str | None:
+    parsed = _parse_http_scheme_and_host(base_url)
+    return parsed[1] if parsed is not None else None
 
 
 def _is_valid_free_model_slug(slug: Any) -> bool:
-    if not isinstance(slug, str) or not slug.endswith(":free"):
-        return False
-    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in slug):
-        return False
-    prefix = slug[:-5]
-    return bool(prefix)
+    return isinstance(slug, str) and _OPENROUTER_FREE_MODEL_SLUG_RE.fullmatch(slug) is not None
 
 
 def is_loopback_base_url(base_url: str | None) -> bool:
@@ -128,11 +137,11 @@ def is_loopback_base_url(base_url: str | None) -> bool:
 
 
 def is_openrouter_host(base_url: str | None) -> bool:
-    """Return True iff ``base_url`` is ``None`` or targets ``openrouter.ai``."""
+    """Return True iff ``base_url`` is ``None`` or ``https://openrouter.ai``."""
     if base_url is None:
         return True
-    hostname = _parse_http_hostname(base_url)
-    return hostname == _OPENROUTER_HOST
+    parsed = _parse_http_scheme_and_host(base_url)
+    return parsed is not None and parsed[0] == "https" and parsed[1] == _OPENROUTER_HOST
 
 
 def assert_target_billing_allowed(
@@ -147,9 +156,12 @@ def assert_target_billing_allowed(
     2. ``FAREN_ALLOW_PAID_MODELS == "1"`` in ``env`` (or ``os.environ``) allows any target.
     3. ``provider == "openai_compat"`` is allowed ONLY when ``is_loopback_base_url`` is True;
        remote ``openai_compat`` targets always require the env override (B-R1a).
-    4. ``provider == "openrouter"`` is allowed ONLY when ``is_openrouter_host(target.base_url)``,
-       ``target.model`` ends with ``:free``, ``extra_body`` omits ``route`` and ``model``, and any
-       ``extra_body["models"]`` is a non-empty ``list[str]`` of ``:free`` slugs (B-R1b).
+    4. ``provider == "openrouter"`` is allowed ONLY when ``is_openrouter_host(target.base_url)``
+       (``None`` or ``https://openrouter.ai``), ``target.model`` matches the strict single-colon
+       ``<vendor>/<model>:free`` regex, every ``extra_body`` key (stripped, lowercased) is in
+       ``{"reasoning", "include_reasoning", "usage", "provider", "models"}``, and any
+       ``extra_body["models"]`` is a non-empty ``list[str]`` where every entry matches the same
+       strict ``:free`` slug regex (B-R1b).
     """
     if target.provider == "fake":
         return
@@ -173,7 +185,17 @@ def assert_target_billing_allowed(
 
     if target.provider == "openrouter":
         if not is_openrouter_host(target.base_url):
-            host = _parse_http_hostname(target.base_url) or "<invalid>"
+            parsed = _parse_http_scheme_and_host(target.base_url)
+            if parsed is not None and parsed[1] == _OPENROUTER_HOST and parsed[0] != "https":
+                raise PaidModelNotAllowedError(
+                    f"OpenRouter target {target.name!r} uses non-HTTPS scheme {parsed[0]!r} for "
+                    f"base_url {target.base_url!r}; use {DEFAULT_OPENROUTER_BASE_URL} or set "
+                    f"{FAREN_ALLOW_PAID_MODELS_ENV}=1",
+                    target_name=target.name,
+                    provider=target.provider,
+                    model=target.model,
+                )
+            host = parsed[1] if parsed is not None else "<invalid>"
             raise PaidModelNotAllowedError(
                 f"OpenRouter target {target.name!r} uses non-openrouter.ai host {host!r}; "
                 f"point base_url at {DEFAULT_OPENROUTER_BASE_URL} or set "
@@ -185,8 +207,9 @@ def assert_target_billing_allowed(
 
         if not _is_valid_free_model_slug(target.model):
             raise PaidModelNotAllowedError(
-                f"OpenRouter target {target.name!r} model {target.model!r} does not end with "
-                f"':free'; use a :free slug or set {FAREN_ALLOW_PAID_MODELS_ENV}=1",
+                f"OpenRouter target {target.name!r} model {target.model!r} is not a strict "
+                "single-colon '<vendor>/<model>:free' slug; use a strict :free slug or set "
+                f"{FAREN_ALLOW_PAID_MODELS_ENV}=1",
                 target_name=target.name,
                 provider=target.provider,
                 model=target.model,
@@ -202,12 +225,20 @@ def assert_target_billing_allowed(
 
         for key, value in target.extra_body.items():
             if not isinstance(key, str):
-                continue
-            key_lower = key.lower()
-            if key_lower in {"route", "model"}:
                 raise PaidModelNotAllowedError(
-                    f"OpenRouter target {target.name!r} sets extra_body[{key!r}], which can bypass "
-                    f":free routing; remove it or set {FAREN_ALLOW_PAID_MODELS_ENV}=1",
+                    f"OpenRouter target {target.name!r} has non-string extra_body key {key!r}; "
+                    f"remove it or set {FAREN_ALLOW_PAID_MODELS_ENV}=1",
+                    target_name=target.name,
+                    provider=target.provider,
+                    model=target.model,
+                )
+            key_lower = key.strip().lower()
+            if key_lower not in _OPENROUTER_FREE_EXTRA_BODY_ALLOWLIST:
+                raise PaidModelNotAllowedError(
+                    f"OpenRouter target {target.name!r} sets disallowed extra_body key {key!r}; "
+                    "only allowlisted keys "
+                    f"{sorted(_OPENROUTER_FREE_EXTRA_BODY_ALLOWLIST)} are permitted unless "
+                    f"{FAREN_ALLOW_PAID_MODELS_ENV}=1 is set",
                     target_name=target.name,
                     provider=target.provider,
                     model=target.model,
@@ -220,7 +251,7 @@ def assert_target_billing_allowed(
                 ):
                     raise PaidModelNotAllowedError(
                         f"OpenRouter target {target.name!r} extra_body[{key!r}] must be a "
-                        "non-empty list of ':free' model slugs unless "
+                        "non-empty list of strict '<vendor>/<model>:free' slugs unless "
                         f"{FAREN_ALLOW_PAID_MODELS_ENV}=1 is set",
                         target_name=target.name,
                         provider=target.provider,
