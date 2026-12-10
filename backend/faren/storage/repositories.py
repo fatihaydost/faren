@@ -15,8 +15,9 @@ import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Literal, cast
+from datetime import UTC, datetime, timedelta
+from enum import Enum
+from typing import Any, Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
@@ -72,6 +73,23 @@ _DELETE_CHUNK_SIZE: int = 500
 _VALID_EXPLORE_SESSION_STATES: frozenset[str] = frozenset(
     {"running", "awaiting_approval", "approved", "rejected", "failed"}
 )
+_SOURCE_SELECT_COLUMNS: str = (
+    "source_id, name, seed_url, active_spec_version, graduation_state, health_state, "
+    "baseline_established, consecutive_suspect_runs, schema_locked, "
+    "probation_verified_runs, probation_required_runs, last_healthy_bundle_id, "
+    "last_run_at, last_healthy_at, created_at, updated_at, "
+    "radar_id, schedule_enabled, schedule_interval_s, next_run_at, "
+    "consecutive_fetch_errors, notify_on_gone"
+)
+
+
+class _UnsetType(Enum):
+    """Sentinel type distinguishing omitted nullable parameters from explicit ``None``."""
+
+    UNSET = "UNSET"
+
+
+_UNSET: Final = _UnsetType.UNSET
 
 
 class InvalidCursorError(ValueError):
@@ -206,6 +224,12 @@ class SourceRow(BaseModel):
     last_healthy_bundle_id: str | None = None
     last_run_at: UtcDatetime | None = None
     last_healthy_at: UtcDatetime | None = None
+    radar_id: str | None = None
+    schedule_enabled: bool = False
+    schedule_interval_s: int = Field(default=1800, ge=60, le=86400)
+    next_run_at: UtcDatetime | None = None
+    consecutive_fetch_errors: int = Field(default=0, ge=0)
+    notify_on_gone: bool = False
     created_at: UtcDatetime
     updated_at: UtcDatetime
 
@@ -221,11 +245,13 @@ class SourceRow(BaseModel):
             raise ValueError(f"seed_url {value!r} must be an absolute http:// or https:// URL")
         return value
 
-    @field_validator("last_healthy_bundle_id")
+    @field_validator("last_healthy_bundle_id", "radar_id")
     @classmethod
-    def _validate_optional_bundle_id(cls, value: str | None) -> str | None:
+    def _validate_optional_non_blank_ids(
+        cls, value: str | None, info: ValidationInfo
+    ) -> str | None:
         if value is not None:
-            return _require_non_blank(value, "last_healthy_bundle_id")
+            return _require_non_blank(value, info.field_name or "value")
         return value
 
     @field_validator(
@@ -233,6 +259,8 @@ class SourceRow(BaseModel):
         "consecutive_suspect_runs",
         "probation_verified_runs",
         "probation_required_runs",
+        "schedule_interval_s",
+        "consecutive_fetch_errors",
         mode="before",
     )
     @classmethod
@@ -574,6 +602,8 @@ def _row_to_source(row: sqlite3.Row) -> SourceRow:
     last_run_raw = row["last_run_at"]
     last_healthy_raw = row["last_healthy_at"]
     last_bundle_raw = row["last_healthy_bundle_id"]
+    radar_id_raw = row["radar_id"]
+    next_run_raw = row["next_run_at"]
     return SourceRow(
         source_id=str(row["source_id"]),
         name=str(row["name"]),
@@ -591,6 +621,12 @@ def _row_to_source(row: sqlite3.Row) -> SourceRow:
         last_healthy_at=(
             parse_sqlite_utc(str(last_healthy_raw)) if last_healthy_raw is not None else None
         ),
+        radar_id=str(radar_id_raw) if radar_id_raw is not None else None,
+        schedule_enabled=bool(row["schedule_enabled"]),
+        schedule_interval_s=int(row["schedule_interval_s"]),
+        next_run_at=parse_sqlite_utc(str(next_run_raw)) if next_run_raw is not None else None,
+        consecutive_fetch_errors=int(row["consecutive_fetch_errors"]),
+        notify_on_gone=bool(row["notify_on_gone"]),
         created_at=parse_sqlite_utc(str(row["created_at"])),
         updated_at=parse_sqlite_utc(str(row["updated_at"])),
     )
@@ -781,9 +817,15 @@ class SourceRepository:
                 last_healthy_bundle_id,
                 last_run_at,
                 last_healthy_at,
+                radar_id,
+                schedule_enabled,
+                schedule_interval_s,
+                next_run_at,
+                consecutive_fetch_errors,
+                notify_on_gone,
                 created_at,
                 updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 source.source_id,
@@ -804,6 +846,12 @@ class SourceRepository:
                     if source.last_healthy_at is not None
                     else None
                 ),
+                source.radar_id,
+                int(source.schedule_enabled),
+                source.schedule_interval_s,
+                format_sqlite_utc(source.next_run_at) if source.next_run_at is not None else None,
+                source.consecutive_fetch_errors,
+                int(source.notify_on_gone),
                 format_sqlite_utc(source.created_at),
                 format_sqlite_utc(source.updated_at),
             ),
@@ -814,11 +862,8 @@ class SourceRepository:
     def get(conn: sqlite3.Connection, source_id: str) -> SourceRow | None:
         """Return a source row by ``source_id``, or ``None`` if not found."""
         row = conn.execute(
-            """
-            SELECT source_id, name, seed_url, active_spec_version, graduation_state, health_state,
-                   baseline_established, consecutive_suspect_runs, schema_locked,
-                   probation_verified_runs, probation_required_runs, last_healthy_bundle_id,
-                   last_run_at, last_healthy_at, created_at, updated_at
+            f"""
+            SELECT {_SOURCE_SELECT_COLUMNS}
             FROM sources
             WHERE source_id = ?
             """,
@@ -830,16 +875,270 @@ class SourceRepository:
     def list_all(conn: sqlite3.Connection) -> list[SourceRow]:
         """Return all persisted sources ordered by ``created_at ASC, source_id ASC``."""
         rows = conn.execute(
-            """
-            SELECT source_id, name, seed_url, active_spec_version, graduation_state, health_state,
-                   baseline_established, consecutive_suspect_runs, schema_locked,
-                   probation_verified_runs, probation_required_runs, last_healthy_bundle_id,
-                   last_run_at, last_healthy_at, created_at, updated_at
+            f"""
+            SELECT {_SOURCE_SELECT_COLUMNS}
             FROM sources
             ORDER BY created_at ASC, source_id ASC
             """
         ).fetchall()
         return [_row_to_source(row) for row in rows]
+
+    @staticmethod
+    def list_by_radar(conn: sqlite3.Connection, radar_id: str) -> list[SourceRow]:
+        """Return sources attached to ``radar_id`` ordered by ``created_at ASC, source_id ASC``."""
+        rows = conn.execute(
+            f"""
+            SELECT {_SOURCE_SELECT_COLUMNS}
+            FROM sources
+            WHERE radar_id = ?
+            ORDER BY created_at ASC, source_id ASC
+            """,
+            (radar_id,),
+        ).fetchall()
+        return [_row_to_source(row) for row in rows]
+
+    @staticmethod
+    def list_due_for_schedule(
+        conn: sqlite3.Connection,
+        *,
+        now: datetime,
+        limit: int = 20,
+    ) -> list[SourceRow]:
+        """Return scheduled sources due at or before ``now`` in deterministic order.
+
+        Excludes ``schedule_enabled = 0``, ``exploring`` sources, ``needs_attention`` sources,
+        future ``next_run_at``, and sources attached to a paused Radar.
+        """
+        _validate_positive_limit(limit)
+        now_iso = format_sqlite_utc(now)
+        rows = conn.execute(
+            f"""
+            SELECT {_SOURCE_SELECT_COLUMNS}
+            FROM sources
+            WHERE schedule_enabled = 1
+              AND graduation_state IN ('probation', 'scripted')
+              AND health_state != 'needs_attention'
+              AND (next_run_at IS NULL OR next_run_at <= ?)
+              AND (
+                  radar_id IS NULL
+                  OR EXISTS (
+                      SELECT 1
+                      FROM radars r
+                      WHERE r.radar_id = sources.radar_id
+                        AND r.status = 'active'
+                  )
+              )
+            ORDER BY COALESCE(next_run_at, '') ASC, source_id ASC
+            LIMIT ?
+            """,
+            (now_iso, limit),
+        ).fetchall()
+        return [_row_to_source(row) for row in rows]
+
+    @staticmethod
+    def claim_scheduled_run(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        next_run_at: datetime,
+        updated_at: datetime,
+    ) -> bool:
+        """Advance ``next_run_at`` and ``updated_at`` atomically before a scheduled run."""
+        next_run_iso = format_sqlite_utc(next_run_at)
+        updated_iso = format_sqlite_utc(updated_at)
+        cursor = conn.execute(
+            """
+            UPDATE sources
+            SET next_run_at = ?,
+                updated_at = CASE WHEN created_at > ? THEN created_at ELSE ? END
+            WHERE source_id = ?
+            """,
+            (next_run_iso, updated_iso, updated_iso, source_id),
+        )
+        return cursor.rowcount > 0
+
+    @staticmethod
+    def update_schedule(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        schedule_enabled: bool | None = None,
+        schedule_interval_s: int | None = None,
+        notify_on_gone: bool | None = None,
+        radar_id: str | None | _UnsetType = _UNSET,
+        next_run_at: datetime | None | _UnsetType = _UNSET,
+        now: datetime | None = None,
+    ) -> SourceRow | None:
+        """Update schedule, ``notify_on_gone``, and/or ``radar_id`` on ``source_id``.
+
+        When ``schedule_enabled`` flips ``False -> True`` and ``next_run_at`` is omitted,
+        initializes ``next_run_at = now + timedelta(seconds=effective_interval_s)`` (``n1``).
+        When ``schedule_enabled`` flips ``True -> False`` (or is explicitly set ``False``)
+        and ``next_run_at`` is omitted, clears ``next_run_at = None``.
+        """
+        if schedule_enabled is not None and not isinstance(schedule_enabled, bool):
+            raise ValueError(f"schedule_enabled must be a bool, got {schedule_enabled!r}")
+        if notify_on_gone is not None and not isinstance(notify_on_gone, bool):
+            raise ValueError(f"notify_on_gone must be a bool, got {notify_on_gone!r}")
+        if schedule_interval_s is not None:
+            _reject_bool_and_non_finite(schedule_interval_s)
+            if not isinstance(schedule_interval_s, int) or not (60 <= schedule_interval_s <= 86400):
+                raise ValueError(
+                    "schedule_interval_s must be an integer between 60 and 86400, "
+                    f"got {schedule_interval_s!r}"
+                )
+        if radar_id is not _UNSET and radar_id is not None:
+            _require_non_blank(radar_id, "radar_id")
+        if next_run_at is not _UNSET and next_run_at is not None:
+            validate_utc_datetime(next_run_at)
+        effective_now = validate_utc_datetime(now) if now is not None else datetime.now(UTC)
+
+        existing = SourceRepository.get(conn, source_id)
+        if existing is None:
+            return None
+
+        effective_schedule_enabled = (
+            existing.schedule_enabled if schedule_enabled is None else schedule_enabled
+        )
+        effective_interval_s = (
+            existing.schedule_interval_s if schedule_interval_s is None else schedule_interval_s
+        )
+        effective_notify_on_gone = (
+            existing.notify_on_gone if notify_on_gone is None else notify_on_gone
+        )
+        effective_radar_id = existing.radar_id if radar_id is _UNSET else radar_id
+
+        if next_run_at is not _UNSET:
+            effective_next_run_at = (
+                validate_utc_datetime(next_run_at) if next_run_at is not None else None
+            )
+        elif not existing.schedule_enabled and effective_schedule_enabled:
+            effective_next_run_at = effective_now + timedelta(seconds=effective_interval_s)
+        elif not effective_schedule_enabled and (
+            existing.schedule_enabled or schedule_enabled is False
+        ):
+            effective_next_run_at = None
+        else:
+            effective_next_run_at = existing.next_run_at
+
+        updated = existing.model_copy(
+            update={
+                "radar_id": effective_radar_id,
+                "schedule_enabled": effective_schedule_enabled,
+                "schedule_interval_s": effective_interval_s,
+                "next_run_at": effective_next_run_at,
+                "notify_on_gone": effective_notify_on_gone,
+                "updated_at": max(effective_now, existing.created_at),
+            }
+        )
+        return SourceRepository.update(conn, updated)
+
+    @staticmethod
+    def set_radar_members(
+        conn: sqlite3.Connection,
+        radar_id: str,
+        source_ids: Sequence[str],
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        """Replace ``radar_id`` membership with ``source_ids`` atomically.
+
+        Validates that every requested ``source_id`` exists before mutating any row, raising
+        ``KeyError`` if any ``source_id`` does not exist.
+        """
+        _require_non_blank(radar_id, "radar_id")
+        effective_now = validate_utc_datetime(now) if now is not None else datetime.now(UTC)
+        updated_iso = format_sqlite_utc(effective_now)
+
+        normalized_ids: list[str] = []
+        seen: set[str] = set()
+        for sid in source_ids:
+            _require_non_blank(sid, "source_id")
+            if sid not in seen:
+                seen.add(sid)
+                normalized_ids.append(sid)
+
+        if normalized_ids:
+            existing_ids: set[str] = set()
+            for start in range(0, len(normalized_ids), _DELETE_CHUNK_SIZE):
+                chunk = normalized_ids[start : start + _DELETE_CHUNK_SIZE]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT source_id FROM sources WHERE source_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                existing_ids.update(str(row["source_id"]) for row in rows)
+            missing = [sid for sid in normalized_ids if sid not in existing_ids]
+            if missing:
+                raise KeyError(f"Unknown source_id(s): {', '.join(missing)}")
+
+        current_members = {
+            str(row["source_id"])
+            for row in conn.execute(
+                "SELECT source_id FROM sources WHERE radar_id = ?",
+                (radar_id,),
+            ).fetchall()
+        }
+        desired_set = set(normalized_ids)
+        to_detach = sorted(current_members - desired_set)
+        to_attach = [sid for sid in normalized_ids if sid not in current_members]
+
+        for start in range(0, len(to_detach), _DELETE_CHUNK_SIZE):
+            chunk = to_detach[start : start + _DELETE_CHUNK_SIZE]
+            placeholders = ",".join("?" for _ in chunk)
+            conn.execute(
+                f"""
+                UPDATE sources
+                SET radar_id = NULL,
+                    updated_at = CASE WHEN created_at > ? THEN created_at ELSE ? END
+                WHERE source_id IN ({placeholders})
+                """,
+                [updated_iso, updated_iso, *chunk],
+            )
+
+        for start in range(0, len(to_attach), _DELETE_CHUNK_SIZE):
+            chunk = to_attach[start : start + _DELETE_CHUNK_SIZE]
+            placeholders = ",".join("?" for _ in chunk)
+            conn.execute(
+                f"""
+                UPDATE sources
+                SET radar_id = ?,
+                    updated_at = CASE WHEN created_at > ? THEN created_at ELSE ? END
+                WHERE source_id IN ({placeholders})
+                """,
+                [radar_id, updated_iso, updated_iso, *chunk],
+            )
+
+    @staticmethod
+    def update_run_schedule_outcome(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        consecutive_fetch_errors: int,
+        next_run_at: datetime | None,
+        updated_at: datetime,
+    ) -> None:
+        """Persist post-run ``consecutive_fetch_errors`` and recomputed ``next_run_at``."""
+        _reject_bool_and_non_finite(consecutive_fetch_errors)
+        if not isinstance(consecutive_fetch_errors, int) or consecutive_fetch_errors < 0:
+            raise ValueError(
+                "consecutive_fetch_errors must be a non-negative integer, "
+                f"got {consecutive_fetch_errors!r}"
+            )
+        next_run_iso = format_sqlite_utc(next_run_at) if next_run_at is not None else None
+        updated_iso = format_sqlite_utc(updated_at)
+        cursor = conn.execute(
+            """
+            UPDATE sources
+            SET consecutive_fetch_errors = ?,
+                next_run_at = ?,
+                updated_at = CASE WHEN created_at > ? THEN created_at ELSE ? END
+            WHERE source_id = ?
+            """,
+            (consecutive_fetch_errors, next_run_iso, updated_iso, updated_iso, source_id),
+        )
+        if cursor.rowcount == 0:
+            raise LookupError(f"Source not found: {source_id}")
 
     @staticmethod
     def update(conn: sqlite3.Connection, source: SourceRow) -> SourceRow:
@@ -861,6 +1160,12 @@ class SourceRepository:
                 last_healthy_bundle_id = ?,
                 last_run_at = ?,
                 last_healthy_at = ?,
+                radar_id = ?,
+                schedule_enabled = ?,
+                schedule_interval_s = ?,
+                next_run_at = ?,
+                consecutive_fetch_errors = ?,
+                notify_on_gone = ?,
                 updated_at = ?
             WHERE source_id = ?
             """,
@@ -886,6 +1191,16 @@ class SourceRepository:
                     if validated.last_healthy_at is not None
                     else None
                 ),
+                validated.radar_id,
+                int(validated.schedule_enabled),
+                validated.schedule_interval_s,
+                (
+                    format_sqlite_utc(validated.next_run_at)
+                    if validated.next_run_at is not None
+                    else None
+                ),
+                validated.consecutive_fetch_errors,
+                int(validated.notify_on_gone),
                 format_sqlite_utc(validated.updated_at),
                 validated.source_id,
             ),
