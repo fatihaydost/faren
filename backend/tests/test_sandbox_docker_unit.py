@@ -45,6 +45,7 @@ from faren.sandbox.docker_config import (
 )
 from faren.sandbox.docker_runner import (
     DEFAULT_CLI_TIMEOUT_S,
+    DEFAULT_CREATE_RACE_RETRY_DELAYS,
     DEFAULT_MAX_CONCURRENT_SANDBOXES,
     DockerSandboxRunner,
     ReapReport,
@@ -2006,6 +2007,7 @@ async def test_docker_runner_timeout_kills_container_and_client_process_and_clea
         config,
         lambda _b: reader,
         cli_timeout_s=0.05,
+        create_race_retry_delays=(),
         exec_fn=_stubborn_timeout_exec,
     )
     stubborn_res = await stubborn_runner.run(
@@ -2035,7 +2037,7 @@ async def test_docker_runner_timeout_kills_container_and_client_process_and_clea
             cancelled_proc.append(proc)
             return proc
         if argv[1:3] == ("rm", "-f"):
-            return _FakeSubprocess(returncode=0)
+            return _FakeSubprocess(returncode=0, stdout=f"{argv[3]}\n".encode())
         raise AssertionError(f"Unexpected docker command during cancel: {argv!r}")
 
     cancel_runner = DockerSandboxRunner(
@@ -2055,6 +2057,241 @@ async def test_docker_runner_timeout_kills_container_and_client_process_and_clea
     assert len(cancelled_proc) == 1
     assert cancelled_proc[0].killed or cancelled_proc[0].terminated
     assert ("docker", "rm", "-f", "faren-sb-run_cancel_001") in cancel_commands
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+
+async def test_docker_runner_reaps_late_created_container_after_create_phase_timeout(
+    tmp_path: Path,
+) -> None:
+    """Create-phase timeout/cancel retries ``rm -f`` until late-created orphan is reaped."""
+    assert DEFAULT_CREATE_RACE_RETRY_DELAYS == (0.5, 1.0, 1.5, 2.0)
+
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    config = DockerSandboxConfig(run_base_dir=run_base_dir)
+
+    # Constructor validation for create_race_retry_delays.
+    for bad_delays in (
+        cast(Any, [0.1, 0.2]),
+        cast(Any, 0.5),
+        cast(Any, "0.5"),
+        (-0.1,),
+        (0.1, -1.0),
+        (float("nan"),),
+        (float("inf"),),
+        (float("-inf"),),
+        cast(Any, (True,)),
+        cast(Any, ("0.1",)),
+    ):
+        with pytest.raises(SandboxConfigurationError, match="create_race_retry_delays"):
+            DockerSandboxRunner(config, lambda _b: reader, create_race_retry_delays=bad_delays)
+
+    # Empty tuple and 0.0 delay are accepted.
+    DockerSandboxRunner(config, lambda _b: reader, create_race_retry_delays=())
+    DockerSandboxRunner(config, lambda _b: reader, create_race_retry_delays=(0.0,))
+
+    # 1. Docker < 25 style: kill and 1st rm -f return rc=1 "No such container"; 2nd rm -f succeeds
+    #    -> retries once, stops immediately upon success with 0 extra retries.
+    rm_calls_v24: list[tuple[str, ...]] = []
+
+    async def _late_create_v24_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(hang=True)
+        if argv[1] == "kill":
+            return _FakeSubprocess(
+                returncode=1,
+                stderr=b"Error response from daemon: No such container: faren-sb-run_race_v24\n",
+            )
+        if argv[1:3] == ("rm", "-f"):
+            rm_calls_v24.append(argv)
+            if len(rm_calls_v24) == 1:
+                return _FakeSubprocess(
+                    returncode=1,
+                    stderr=b"Error response from daemon: No such container\n",
+                )
+            return _FakeSubprocess(returncode=0, stdout=f"{argv[3]}\n".encode())
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    race_runner_v24 = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.2,
+        create_race_retry_delays=(0.01, 0.01, 0.01),
+        exec_fn=_late_create_v24_exec,
+    )
+    res_v24 = await race_runner_v24.run(
+        _make_code_request(bundle, run_id="run_race_v24", timeout_s=0.03)
+    )
+    assert res_v24.status == "timeout"
+    assert res_v24.exit_code == 137
+    assert res_v24.oom_killed is False
+    assert res_v24.records == []
+    assert rm_calls_v24 == [
+        ("docker", "rm", "-f", "faren-sb-run_race_v24"),
+        ("docker", "rm", "-f", "faren-sb-run_race_v24"),
+    ]
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # 2. Docker >= 25 (e.g. Docker 29.10.1): kill returns rc=1 "No such container", 1st rm -f
+    #    returns rc=0 with empty stdout (silent NotFound), 2nd rm -f echoes container name -> stops.
+    rm_calls_v29: list[tuple[str, ...]] = []
+
+    async def _late_create_v29_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(hang=True)
+        if argv[1] == "kill":
+            return _FakeSubprocess(
+                returncode=1,
+                stderr=(
+                    b"Error response from daemon: cannot kill container: "
+                    b"faren-sb-run_race_v29: No such container: faren-sb-run_race_v29\n"
+                ),
+            )
+        if argv[1:3] == ("rm", "-f"):
+            rm_calls_v29.append(argv)
+            if len(rm_calls_v29) == 1:
+                return _FakeSubprocess(returncode=0, stdout=b"", stderr=b"")
+            return _FakeSubprocess(returncode=0, stdout=f"{argv[3]}\n".encode())
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    race_runner_v29 = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.2,
+        create_race_retry_delays=(0.01, 0.01, 0.01),
+        exec_fn=_late_create_v29_exec,
+    )
+    res_v29 = await race_runner_v29.run(
+        _make_code_request(bundle, run_id="run_race_v29", timeout_s=0.03)
+    )
+    assert res_v29.status == "timeout"
+    assert res_v29.exit_code == 137
+    assert res_v29.oom_killed is False
+    assert rm_calls_v29 == [
+        ("docker", "rm", "-f", "faren-sb-run_race_v29"),
+        ("docker", "rm", "-f", "faren-sb-run_race_v29"),
+    ]
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # 3. Normal running-container timeout where `docker kill` succeeds (rc=0) does ZERO retry
+    #    sleeps even with a large retry delay configured.
+    rm_calls_normal: list[tuple[str, ...]] = []
+
+    async def _normal_timeout_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(hang=True)
+        if argv[1] == "kill":
+            return _FakeSubprocess(returncode=0, stdout=f"{argv[2]}\n".encode())
+        if argv[1:3] == ("rm", "-f"):
+            rm_calls_normal.append(argv)
+            return _FakeSubprocess(returncode=0, stdout=b"")
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    normal_timeout_runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.2,
+        create_race_retry_delays=(10.0,),
+        exec_fn=_normal_timeout_exec,
+    )
+    t_normal = time.monotonic()
+    res_normal = await normal_timeout_runner.run(
+        _make_code_request(bundle, run_id="run_normal_to", timeout_s=0.03)
+    )
+    assert time.monotonic() - t_normal < 1.0
+    assert res_normal.status == "timeout"
+    assert rm_calls_normal == [("docker", "rm", "-f", "faren-sb-run_normal_to")]
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # 4. Daemon error during retry stops immediately without running remaining retry delays.
+    rm_calls_daemon_err: list[tuple[str, ...]] = []
+
+    async def _daemon_err_during_retry_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(hang=True)
+        if argv[1] == "kill":
+            return _FakeSubprocess(
+                returncode=1,
+                stderr=b"Error response from daemon: container not found\n",
+            )
+        if argv[1:3] == ("rm", "-f"):
+            rm_calls_daemon_err.append(argv)
+            if len(rm_calls_daemon_err) == 1:
+                return _FakeSubprocess(
+                    returncode=1,
+                    stderr=b"Error response from daemon: container not found\n",
+                )
+            return _FakeSubprocess(
+                returncode=1,
+                stderr=b"Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n",
+            )
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    daemon_err_runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.2,
+        create_race_retry_delays=(0.01, 10.0),
+        exec_fn=_daemon_err_during_retry_exec,
+    )
+    t_daemon_err = time.monotonic()
+    res_daemon_err = await daemon_err_runner.run(
+        _make_code_request(bundle, run_id="run_race_daemon_err", timeout_s=0.03)
+    )
+    assert time.monotonic() - t_daemon_err < 1.0
+    assert res_daemon_err.status == "timeout"
+    assert len(rm_calls_daemon_err) == 2
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # 5. Caller cancel while create is in-flight retries rm -f and stops upon removal.
+    cancel_race_started = asyncio.Event()
+    rm_calls_cancel: list[tuple[str, ...]] = []
+
+    async def _cancel_race_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(hang=True, on_start=cancel_race_started.set)
+        if argv[1:3] == ("rm", "-f"):
+            rm_calls_cancel.append(argv)
+            if len(rm_calls_cancel) == 1:
+                return _FakeSubprocess(returncode=0, stdout=b"", stderr=b"")
+            return _FakeSubprocess(returncode=0, stdout=f"{argv[3]}\n".encode())
+        raise AssertionError(f"Unexpected docker command during cancel race: {argv!r}")
+
+    cancel_race_runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.2,
+        create_race_retry_delays=(0.01, 10.0),
+        exec_fn=_cancel_race_exec,
+    )
+    cancel_task = asyncio.create_task(
+        cancel_race_runner.run(_make_code_request(bundle, run_id="run_cancel_race", timeout_s=5.0))
+    )
+    await asyncio.wait_for(cancel_race_started.wait(), timeout=1.0)
+    t_cancel = time.monotonic()
+    cancel_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancel_task
+    assert time.monotonic() - t_cancel < 1.0
+    assert rm_calls_cancel == [
+        ("docker", "rm", "-f", "faren-sb-run_cancel_race"),
+        ("docker", "rm", "-f", "faren-sb-run_cancel_race"),
+    ]
     assert list(run_base_dir.glob("faren-sb-*")) == []
 
 
@@ -2329,7 +2566,7 @@ async def test_docker_runner_semaphore_limits_concurrent_runs_to_two_and_starts_
             state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
             return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
         if argv[1] in ("kill", "rm"):
-            return _FakeSubprocess(returncode=0)
+            return _FakeSubprocess(returncode=0, stdout=f"{argv[-1]}\n".encode())
         raise AssertionError(f"Unexpected docker command: {argv!r}")
 
     recovery_runner = DockerSandboxRunner(
@@ -2705,7 +2942,7 @@ async def test_docker_runner_reap_orphans_is_scoped_by_instance_label_sweeps_sta
         if argv[1:3] == ("rm", "-f"):
             if argv[3] == "cafebabe12345678":
                 raise AssertionError("Must not rm -f candidate when {{.Name}} inspect timed out")
-            return _FakeSubprocess(returncode=0)
+            return _FakeSubprocess(returncode=0, stdout=f"{argv[3]}\n".encode())
         raise AssertionError(f"Unexpected command: {argv!r}")
 
     name_hang_runner = DockerSandboxRunner(
@@ -2761,7 +2998,7 @@ async def test_docker_runner_close_force_removes_active_containers(tmp_path: Pat
             return _FakeSubprocess(hang=True)
         if argv[1:3] == ("rm", "-f"):
             rm_calls.append(argv)
-            return _FakeSubprocess(returncode=0)
+            return _FakeSubprocess(returncode=0, stdout=f"{argv[3]}\n".encode())
         raise AssertionError(f"Unexpected docker command: {argv!r}")
 
     runner = DockerSandboxRunner(
@@ -2843,7 +3080,12 @@ async def test_docker_runner_close_force_removes_active_containers(tmp_path: Pat
         if argv[1] == "run":
             return _FakeSubprocess(hang=True, on_start=bg_run_started.set)
         if argv[1:3] == ("rm", "-f"):
-            bg_rm_proc = _FakeSubprocess(returncode=0, hang=True, on_start=bg_rm_started.set)
+            bg_rm_proc = _FakeSubprocess(
+                returncode=0,
+                stdout=f"{argv[3]}\n".encode(),
+                hang=True,
+                on_start=bg_rm_started.set,
+            )
             loop = asyncio.get_running_loop()
 
             def _finish_rm(p: _FakeSubprocess = bg_rm_proc) -> None:

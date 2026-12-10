@@ -1001,7 +1001,7 @@ def extract(reader, log):
     for idx in range(12):
         requests.append(_make_request(err_source, bundle, prefix=f"m60err{idx}", timeout_s=15.0))
     for idx in range(4):
-        requests.append(_make_request(timeout_source, bundle, prefix=f"m60to{idx}", timeout_s=1.0))
+        requests.append(_make_request(timeout_source, bundle, prefix=f"m60to{idx}", timeout_s=2.0))
     for idx in range(4):
         requests.append(_make_request(oom_source, bundle, prefix=f"m60oom{idx}", timeout_s=20.0))
 

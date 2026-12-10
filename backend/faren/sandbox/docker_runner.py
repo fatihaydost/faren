@@ -48,6 +48,7 @@ from faren.sandbox.run_dir import (
 from faren.sources.models import ExtractorCode, SnapshotBundle
 
 DEFAULT_CLI_TIMEOUT_S: float = 10.0
+DEFAULT_CREATE_RACE_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0)
 DEFAULT_MAX_CONCURRENT_SANDBOXES: int = 2
 DEFAULT_MAX_STDERR_TAIL_CHARS: int = 4_096
 
@@ -122,6 +123,15 @@ class _CliCommandResult:
 
 
 @dataclass(frozen=True, slots=True)
+class _DockerContainerOpResult:
+    """Outcome of a bounded ``docker kill`` or ``docker rm -f`` CLI invocation."""
+
+    daemon_ok: bool
+    succeeded: bool
+    no_such_container: bool
+
+
+@dataclass(frozen=True, slots=True)
 class _ContainerState:
     """Subset of Docker ``{{json .State}}`` fields used for A-R1 classification."""
 
@@ -152,6 +162,35 @@ def _validate_positive_int(value: int, field_name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise SandboxConfigurationError(f"{field_name} must be a positive integer")
     return value
+
+
+def _validate_non_negative_delays(
+    values: tuple[float, ...],
+    field_name: str,
+) -> tuple[float, ...]:
+    if not isinstance(values, tuple):
+        raise SandboxConfigurationError(
+            f"{field_name} must be a tuple of non-negative finite numbers, "
+            f"got {type(values).__name__}"
+        )
+    validated: list[float] = []
+    for item in values:
+        if (
+            isinstance(item, bool)
+            or not isinstance(item, (int, float))
+            or not math.isfinite(float(item))
+            or float(item) < 0.0
+        ):
+            raise SandboxConfigurationError(
+                f"{field_name} entries must be non-negative finite numbers, got {item!r}"
+            )
+        validated.append(float(item))
+    return tuple(validated)
+
+
+def _is_no_such_container_text(stderr: str) -> bool:
+    lower_stderr = stderr.lower()
+    return "no such container" in lower_stderr or "not found" in lower_stderr
 
 
 async def read_bounded_stream(
@@ -310,6 +349,7 @@ class DockerSandboxRunner:
         semaphore: asyncio.Semaphore | None = None,
         cli_timeout_s: float = DEFAULT_CLI_TIMEOUT_S,
         max_stderr_tail_chars: int = DEFAULT_MAX_STDERR_TAIL_CHARS,
+        create_race_retry_delays: tuple[float, ...] = DEFAULT_CREATE_RACE_RETRY_DELAYS,
         clock: Callable[[], float] | None = None,
         exec_fn: SubprocessExecFn | None = None,
     ) -> None:
@@ -327,6 +367,9 @@ class DockerSandboxRunner:
         validated_stderr_chars = _validate_positive_int(
             max_stderr_tail_chars, "max_stderr_tail_chars"
         )
+        validated_retry_delays = _validate_non_negative_delays(
+            create_race_retry_delays, "create_race_retry_delays"
+        )
         if clock is not None and not callable(clock):
             raise SandboxConfigurationError("clock must be callable or None")
         if exec_fn is not None and not callable(exec_fn):
@@ -341,6 +384,7 @@ class DockerSandboxRunner:
         )
         self._cli_timeout_s = validated_cli_timeout
         self._max_stderr_tail_chars = validated_stderr_chars
+        self._create_race_retry_delays = validated_retry_delays
         self._clock: Callable[[], float] = clock if clock is not None else time.perf_counter
         self._exec_fn: SubprocessExecFn = (
             exec_fn if exec_fn is not None else asyncio.create_subprocess_exec
@@ -507,33 +551,118 @@ class DockerSandboxRunner:
 
         return verified_id, ""
 
-    async def _bounded_docker_kill(self, container_name: str) -> None:
-        """Issue bounded ``docker kill <name>`` ignoring errors if container never started."""
-        with suppress(Exception):
-            await self._run_helper_cli(
+    async def _bounded_docker_kill(self, container_name: str) -> _DockerContainerOpResult:
+        """Issue bounded ``docker kill <name>`` and report daemon/NotFound status."""
+        try:
+            res = await self._run_helper_cli(
                 [self._config.docker_bin, "kill", container_name],
                 label=f"killing container {container_name!r}",
             )
+        except Exception:
+            return _DockerContainerOpResult(
+                daemon_ok=False,
+                succeeded=False,
+                no_such_container=False,
+            )
+        if not res.ok:
+            return _DockerContainerOpResult(
+                daemon_ok=False,
+                succeeded=False,
+                no_such_container=False,
+            )
+        if res.returncode == 0:
+            return _DockerContainerOpResult(
+                daemon_ok=True,
+                succeeded=True,
+                no_such_container=False,
+            )
+        return _DockerContainerOpResult(
+            daemon_ok=True,
+            succeeded=False,
+            no_such_container=_is_no_such_container_text(res.stderr),
+        )
 
-    async def _bounded_docker_rm(self, container_name: str) -> None:
-        """Issue bounded ``docker rm -f <name>`` without ever raising or hanging."""
-        with suppress(Exception):
-            await self._run_helper_cli(
+    async def _bounded_docker_rm(self, container_name: str) -> _DockerContainerOpResult:
+        """Issue bounded ``docker rm -f <name>`` without ever raising or hanging.
+
+        Detects missing containers across both Docker CLI < 25 (non-zero exit with
+        ``no such container`` / ``not found`` on stderr) and Docker CLI >= 25 (exit 0
+        with empty stdout when ``--force`` suppresses NotFound instead of echoing the
+        removed container name).
+        """
+        try:
+            res = await self._run_helper_cli(
                 [self._config.docker_bin, "rm", "-f", container_name],
                 label=f"removing container {container_name!r}",
             )
+        except Exception:
+            return _DockerContainerOpResult(
+                daemon_ok=False,
+                succeeded=False,
+                no_such_container=False,
+            )
+        if not res.ok:
+            return _DockerContainerOpResult(
+                daemon_ok=False,
+                succeeded=False,
+                no_such_container=False,
+            )
+        if res.returncode == 0:
+            if res.stdout.strip():
+                return _DockerContainerOpResult(
+                    daemon_ok=True,
+                    succeeded=True,
+                    no_such_container=False,
+                )
+            no_such = not res.stderr.strip() or _is_no_such_container_text(res.stderr)
+            return _DockerContainerOpResult(
+                daemon_ok=True,
+                succeeded=False,
+                no_such_container=no_such,
+            )
+        return _DockerContainerOpResult(
+            daemon_ok=True,
+            succeeded=False,
+            no_such_container=_is_no_such_container_text(res.stderr),
+        )
 
     async def _cleanup_container(
         self,
         container_name: str,
         proc: SubprocessHandle | None,
+        *,
+        may_have_pending_create: bool = False,
     ) -> None:
-        """Reap any remaining client process and force-remove the container within bounds."""
+        """Reap any remaining client process and force-remove the container within bounds.
+
+        When ``may_have_pending_create`` is ``True`` (e.g., timeout or cancellation fired
+        while ``POST /containers/create`` was still in-flight inside ``dockerd``) and the
+        immediate ``docker rm -f`` observes no container yet while the daemon is healthy,
+        retries ``docker rm -f`` along ``create_race_retry_delays`` to reap late-created
+        ``Status: created`` orphans and stops as soon as removal succeeds or the daemon fails.
+        """
         with suppress(Exception):
             if proc is not None and proc.returncode is None:
                 await self._kill_and_reap_process(proc, graceful_first=False)
         with suppress(Exception):
-            await self._bounded_docker_rm(container_name)
+            rm_result = await self._bounded_docker_rm(container_name)
+            if (
+                not may_have_pending_create
+                or not rm_result.daemon_ok
+                or rm_result.succeeded
+                or not rm_result.no_such_container
+            ):
+                return
+
+            for delay_s in self._create_race_retry_delays:
+                await asyncio.sleep(delay_s)
+                rm_result = await self._bounded_docker_rm(container_name)
+                if (
+                    rm_result.succeeded
+                    or not rm_result.daemon_ok
+                    or not rm_result.no_such_container
+                ):
+                    return
 
     def _make_unavailable_result(
         self,
@@ -728,6 +857,7 @@ class DockerSandboxRunner:
         )
 
         container_launched = False
+        may_have_pending_create = False
         run_proc: SubprocessHandle | None = None
         self._active_containers[container_name] = staged.run_dir
 
@@ -771,7 +901,9 @@ class DockerSandboxRunner:
                     timeout=request.timeout_s,
                 )
             except TimeoutError:
-                await self._bounded_docker_kill(container_name)
+                may_have_pending_create = True
+                kill_result = await self._bounded_docker_kill(container_name)
+                may_have_pending_create = kill_result.no_such_container or not kill_result.daemon_ok
                 await self._kill_and_reap_process(run_proc, graceful_first=True)
                 captured_logs = _read_logs_safe(staged)
                 duration_s = max(0.0, self._clock() - start)
@@ -788,6 +920,7 @@ class DockerSandboxRunner:
                     ),
                 )
             except BaseException:
+                may_have_pending_create = True
                 with suppress(ProcessLookupError, OSError):
                     run_proc.kill()
                 raise
@@ -804,8 +937,15 @@ class DockerSandboxRunner:
         finally:
             try:
                 if container_launched:
+                    retry_create_race = (
+                        may_have_pending_create and container_name in self._active_containers
+                    )
                     cleanup_task = asyncio.create_task(
-                        self._cleanup_container(container_name, run_proc)
+                        self._cleanup_container(
+                            container_name,
+                            run_proc,
+                            may_have_pending_create=retry_create_race,
+                        )
                     )
                     self._background_cleanup_tasks.add(cleanup_task)
                     cleanup_task.add_done_callback(self._background_cleanup_tasks.discard)
@@ -975,6 +1115,7 @@ class DockerSandboxRunner:
 
 __all__ = [
     "DEFAULT_CLI_TIMEOUT_S",
+    "DEFAULT_CREATE_RACE_RETRY_DELAYS",
     "DEFAULT_MAX_CONCURRENT_SANDBOXES",
     "DEFAULT_MAX_STDERR_TAIL_CHARS",
     "AsyncByteStream",
