@@ -1,0 +1,19 @@
+{
+  "annotated-types": "MIT",
+  "beautifulsoup4": "MIT",
+  "cffi": "MIT-0",
+  "charset-normalizer": "MIT",
+  "cryptography": "Apache-2.0 OR BSD-3-Clause",
+  "lxml": "BSD-3-Clause",
+  "pdfminer-six": "MIT",
+  "pdfplumber": "MIT",
+  "pillow": "MIT-CMU",
+  "pip": "MIT",
+  "pycparser": "BSD-3-Clause",
+  "pydantic": "MIT",
+  "pydantic-core": "MIT",
+  "pypdfium2": "Apache-2.0 OR BSD-3-Clause",
+  "soupsieve": "MIT",
+  "typing-extensions": "PSF-2.0",
+  "typing-inspection": "MIT"
+}
