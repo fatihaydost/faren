@@ -1,7 +1,7 @@
 # Faren — Project Status
 
-- **Current Phase:** Core Spine — `M0`, `M1a`, `M2a`, `M2b` (+ M2a/M2b Hardening) Complete · `M1b` Live Table UI Finishing (`Task 9` Next)
-- **Active Milestone:** `M2a/M2b` deferred hardening (`m1–m3` / `m3–m7`) `done` (merged `f134baf`, `491` non-Docker + `15/15` real-Docker L3 + `6/6` L4 fixture + 2 offline `:free` L2 cassettes, `0 skipped`, Fable `APPROVE` + Opus `WARN` merge-ready, CI `https://github.com/fatihaydost/faren/actions/runs/48511079356`) → `M1b` (`faren-m1b`, Tasks 1–8 approved + Tasks 1–6 minors cleaned, `173/173` Vitest green, Task 9 next)
+- **Current Phase:** Core Spine — `M0`, `M1a`, `M1b`, `M2a`, `M2b` (+ M2a/M2b Hardening) Complete · `M2c` Explorer Agent Next
+- **Active Milestone:** `M1b` Live Table & Change Feed UI `done` (merged `f40b839`, `182/182` Vitest + `491` non-Docker + `15/15` real-Docker L3 + `6/6` L4 fixture + 2 offline `:free` L2 cassettes, `0 skipped`, Brave light/dark desktop+mobile + Firefox 161 `tr-TR` light/dark verified with `0` external requests, Fable 5.2 `APPROVE` + `I1`/`W1` closed in `c715476` + Opus 5.5 `impl-validator` `8/8 PASS` [`WARN`, 0 blockers], CI `https://github.com/fatihaydost/faren/actions/runs/48522758188`) → `M2c` Explorer Agent, Canary & Probation next
 - **Architecture Spec:** `docs/spec/architecture.md` (`Approved v1.4` — technical gate + product approval by Fable under owner delegation, owner veto open; `ADR-001` + Amendment 1 & `ADR-002` + Amendment 1 Accepted)
 - **Repository:** `fatihaydost/faren` (private) · local checkout `<repo-root>`
 - **Secrets path:** `~/.config/faren/.env` (chmod 600, OpenRouter key populated)
@@ -16,7 +16,7 @@
 | Spike 2 | Patch-based `SourceSpec` structured output & `LLMRouter` fallback (`ADR-002` Approved) | `done` |
 | M0 | Walking skeleton, SQLite WAL, core contracts, `FakeLLM`, SSE, Host/Origin guard, CI, neutral React shell | `done` |
 | M1a | Single-source LLM-free pipeline, default-deny SSRF + TLS SNI, snapshot store/retention, breakable fixture site, pure diff + quarantine, M1 health, REST+SSE, `uv run faren demo` | `done` |
-| M1b | Brand tokens (`Offset` light+dark via `prefers-color-scheme`, no manual toggle), self-hosted `Atkinson Hyperlegible Next` `.woff2`, Live Table + Change Feed UI (`docs/design/M1-live-table.md` locked by Fable, owner veto open) | `in_progress` |
+| M1b | Brand tokens (`Offset` light+dark via `prefers-color-scheme`, no manual toggle), self-hosted `Atkinson Hyperlegible Next` `.woff2`, Live Table + Change Feed UI (`docs/design/M1-live-table.md` locked by Fable, owner veto open; merged `f40b839`) | `done` |
 | M2a | Hardened `DockerSandboxRunner` (`ADR-001 Amendment 1` flags, unified `def extract(reader, log)` ABI, `DispatchingSandboxRunner`, L3 real-Docker `0 skipped` + CI `l3-docker`; `m1–m3` hardening closed in `f134baf`) | `done` |
 | M2b | Real `LLMRouter` (`ADR-002` + Amendment 1, SQLite budget ledger `0003`, RPM bucket, `Retry-After`, strict `:free` allowlist/slug/HTTPS guard, redaction, L2 cassettes; `m3–m7` hardening closed in `f134baf`) | `done` |
 | M2c | Explorer Agent, independent Canary + grounding, literal-cheat guard, replay + probation → scripted (`$0`), preview approval UI | `pending` |
@@ -30,9 +30,23 @@
 
 - **Active CI Process Rule (Fable `m8`, owner veto open):**
   - `L3 Docker Security` (`l3-docker`) GitHub branch protection required check deferred (private personal Free-plan repo + external repo settings). Before every merge to `main`, verify all CI jobs including `L3 Docker Security` are green on HEAD via `gh` and record run URL in merge/STATUS notes; enable required check if repo goes public or plan upgrades.
-- **M1b Notes (from Fable 5.2 M1a review):**
-  - Surface clearly in UI when a source is in `needs_attention` due to `key_drift` that recovery in M1 requires site keys returning (manual `rebaseline` arrives in M4).
-  - Keep `GET` endpoints strictly read-only (`Sec-Fetch-Site: same-site` without `Origin` is accepted on `GET`; mutating methods require `Origin` + `Content-Type: application/json`).
+- **Open Owner Hardware Check (M1b `n4`, recommended before M2c UI tasks):**
+  - Real Android phone verification over USB (`adb reverse tcp:5173 tcp:5173 && adb reverse tcp:8000 tcp:8000`) remained unexecuted because `adb devices` had no attached phone during M1b Task 10. Before M2c builds preview-approval / `Probation 1/2` views atop the M1b shell, verify on real phone hardware (especially dark-mode diff pill contrast and `#F8606F` legibility without loosening localhost guards).
+- **M1b Follow-up Notes (from Fable 5.2 & Opus 5.5 M1b reviews):**
+  - **M2c:**
+    - `m2`: Latest-run summary (`recordView.ts`) currently counts from the first 50 loaded events; if a single run emits `>50` events, summary counts and row highlights truncate.
+    - `m3`: Column labels in `recordView.ts` map fixture fields to Turkish and fall back to English `snake_case` title-casing for unknown fields — add schema display labels or Explorer-emitted labels in M2c.
+    - `m8` / `W3`: Records list renders in API `record_key` order, so after `bulk_rotation` `gone` rows can appear above active rows — sort active records before `gone` records in M2c (backend or stable client sort).
+    - `m11`: Startup `sweep_stale_running` marks orphaned runs `interrupted` without touching `sources.last_run_at`, which can leave an older `"Son kontrolde"` summary alongside `Kontrol başarısız` — align in M2c.
+    - `m12`: `sourcesClient.ts` validates backend enums as closed sets; update `generated.ts` and client validators in lockstep whenever M2c adds new `RunStatus` / `HealthState` values (and evaluate graceful degradation for unknown values).
+    - `W2`: Confirm design decision on whether `needs_attention` + `is_stale=true` should show `Bayat` alongside `İlgilenmeniz gerekiyor` (currently both display accurately from backend `is_stale`).
+  - **M3:**
+    - `m1`: SSE full refresh resets `records` and `changeEvents` to page 1 (first 50) — preserve loaded pagination window / scroll position once the `asyncio` scheduler runs periodically.
+  - **M5 (UI & A11y Polish):**
+    - `m4`: Use semantic headings for ChangeFeed run groups, evaluate `tabIndex={0}` on `tabpanel`s, add live-region text for mobile SSE status dot changes, and announce live incoming changes for screen readers.
+    - `m5`: Review light-mode `--faint` (`#6E7573`) on `--bg` (`4.34:1` on mobile cards; `4.71:1` on desktop `--surface`) and `--border` non-text contrast (`1.36:1`) during M5 polish; dark mode pairs are all `>= 4.69:1`.
+    - `m9` / `W4` / `W6` (`m7`): Consolidate duplicated `sanitizeSingleLine` & `TR_COUNT_FORMATTER` into `format.ts`, soften historical `incident` card fill in dark mode so resolved incidents stay quieter, remove dangling mobile meta `·` separator, and add `@media (forced-colors: active)` outline fallback for `.search`.
+  - **Spec/Design Doc Note (`W5`):** Live demo fixture uses `notify_on_gone=false`, so `v1 -> v2` shows `1 yeni · 2 değişti` in the ChangeEvent summary while marking `SCH-2026-06` `Kalktı` (`Kalkanlar 1`) in `records`; consistent with M1a backend spec.
 - **M2c Wiring & Carryover Notes (from Fable 5.2 & Opus 5.5 M2a/M2b/Hardening reviews):**
   - **M2b `m1` (M2c FastAPI wiring):** Never leave `global_daily_token_budget=None` (if both caps are `None`, router skips reservation), install handler/`LogRecordFactory` redaction before first LLM call, share one monotonic clock between `KeyedRpmLimiter` and `LLMRouter`, and call `transport.aclose()` on shutdown.
   - **M2b `m8` (M2c Explorer/Repairer):** Bound & sanitize validator self-correction feedback before feeding back to Explorer/Repairer models to close prompt-injection paths.
