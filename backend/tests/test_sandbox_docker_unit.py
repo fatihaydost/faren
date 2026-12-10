@@ -1,4 +1,4 @@
-"""L1 unit tests for DockerSandboxConfig, ADR-001 build_docker_argv, and run_dir staging."""
+"""L1 unit tests for DockerSandboxConfig, build_docker_argv, run_dir staging, and output reader."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import sys
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from faren.sandbox.base import SnapshotReader
+from faren.sandbox.base import SandboxLogEntry, SandboxStatus, SnapshotReader
 from faren.sandbox.docker_config import (
     CONTAINER_NAME_PREFIX,
     CONTAINER_UID_GID,
@@ -39,14 +40,18 @@ from faren.sandbox.image_builder import (
     FAREN_SANDBOX_IMAGE_ENV,
 )
 from faren.sandbox.run_dir import (
+    DEFAULT_MAX_LOG_BYTES,
+    DEFAULT_MAX_LOG_ENTRIES,
     IN_DIR_MODE,
     IN_FILE_MODE,
     MANIFEST_SCHEMA_VERSION,
     OUT_FILE_MODE,
     RUN_DIR_MODE,
+    ParsedSandboxOutput,
     StagedRunDir,
     cleanup_run_dir,
     prepare_run_dir,
+    read_sandbox_outputs,
 )
 from faren.sources.models import CapturedXHR, SnapshotBundle, SnapshotDoc
 
@@ -801,3 +806,431 @@ def test_prepare_run_dir_cleans_up_on_staging_failure_and_validates_inputs(tmp_p
     cleanup_run_dir(symlink_dir)
     assert external_dir.is_dir()
     assert sentinel.read_text(encoding="utf-8") == "safe"
+
+
+def test_read_sandbox_outputs_happy_path_and_logs(tmp_path: Path) -> None:
+    """Valid output.json list and logs.jsonl entries parse cleanly with strict LF splitting."""
+    assert DEFAULT_MAX_LOG_BYTES == 1_048_576
+    assert DEFAULT_MAX_LOG_ENTRIES == 1_000
+
+    output_path = tmp_path / "output.json"
+    logs_path = tmp_path / "logs.jsonl"
+
+    expected_records: list[dict[str, Any]] = [
+        {
+            "id": "rec-1",
+            "title": "Merhaba Dünya Bursu",
+            "score": 98.5,
+            "count": 3,
+            "active": True,
+            "notes": None,
+            "nested": {"tags": ["grant", "2026"]},
+        },
+        {"id": "rec-2", "title": "Second Entry"},
+    ]
+    output_path.write_text(
+        json.dumps(expected_records, allow_nan=False, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    # Include raw U+2028/U+2029 inside a JSON string (ensure_ascii=False, matching harness.py)
+    # to prove JSONL splitting uses strictly "\n" rather than str.splitlines().
+    unicode_sep_msg = "line\u2028separator\u2029preserved"
+    logs_payload = (
+        json.dumps({"level": "debug", "message": "started"}, ensure_ascii=False)
+        + "\n"
+        + "\n"
+        + json.dumps({"level": "info", "message": unicode_sep_msg}, ensure_ascii=False)
+        + "\r\n"
+        + json.dumps({"level": "warn", "message": "minor warning"}, ensure_ascii=False)
+        + "\n"
+        + json.dumps({"level": "error", "message": "non-fatal detail"}, ensure_ascii=False)
+    )
+    logs_path.write_bytes(logs_payload.encode("utf-8"))
+
+    parsed = read_sandbox_outputs(
+        output_path=output_path,
+        logs_path=logs_path,
+        max_output_bytes=65_536,
+        max_records=100,
+    )
+    assert isinstance(parsed, ParsedSandboxOutput)
+    status_as_sandbox_status: SandboxStatus = parsed.status
+    assert status_as_sandbox_status == "ok"
+    assert parsed.records == expected_records
+    assert parsed.error_detail == ""
+    assert parsed.logs == [
+        SandboxLogEntry(level="debug", message="started"),
+        SandboxLogEntry(level="info", message=unicode_sep_msg),
+        SandboxLogEntry(level="warn", message="minor warning"),
+        SandboxLogEntry(level="error", message="non-fatal detail"),
+    ]
+
+    with pytest.raises(FrozenInstanceError):
+        parsed.status = "validation_error"  # type: ignore[misc]
+
+    # Empty JSON array "[]" is valid (unlike empty file ""), and missing logs.jsonl yields logs=[].
+    empty_list_path = tmp_path / "empty_list.json"
+    empty_list_path.write_text("[]", encoding="utf-8")
+    empty_parsed = read_sandbox_outputs(
+        output_path=empty_list_path,
+        logs_path=tmp_path / "nonexistent_logs.jsonl",
+        max_output_bytes=65_536,
+        max_records=10,
+    )
+    assert empty_parsed.status == "ok"
+    assert empty_parsed.records == []
+    assert empty_parsed.logs == []
+    assert empty_parsed.error_detail == ""
+
+
+def test_read_sandbox_outputs_stat_oversized_before_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """output.json larger than max_output_bytes is rejected via fstat before read; exact passes."""
+    output_path = tmp_path / "output.json"
+    logs_path = tmp_path / "logs.jsonl"
+    logs_path.write_text(
+        json.dumps({"level": "info", "message": "before oversized check"}) + "\n",
+        encoding="utf-8",
+    )
+
+    records = [{"id": "rec-exact", "payload": "x" * 64}]
+    exact_bytes = json.dumps(records, allow_nan=False).encode("utf-8")
+    output_path.write_bytes(exact_bytes)
+
+    # Exact max_output_bytes boundary succeeds.
+    exact_res = read_sandbox_outputs(
+        output_path=output_path,
+        logs_path=logs_path,
+        max_output_bytes=len(exact_bytes),
+        max_records=10,
+    )
+    assert exact_res.status == "ok"
+    assert exact_res.records == records
+    assert exact_res.error_detail == ""
+    assert exact_res.logs == [SandboxLogEntry(level="info", message="before oversized check")]
+
+    # File size == max_output_bytes + 1 fails via fstat BEFORE os.fdopen / read on output_path.
+    oversized_bytes = exact_bytes + b" "
+    output_path.write_bytes(oversized_bytes)
+    real_fdopen = os.fdopen
+    fdopen_calls = 0
+
+    def _counting_fdopen(fd: int, *args: Any, **kwargs: Any) -> Any:
+        nonlocal fdopen_calls
+        fdopen_calls += 1
+        return real_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", _counting_fdopen)
+    oversized_res = read_sandbox_outputs(
+        output_path=output_path,
+        logs_path=logs_path,
+        max_output_bytes=len(exact_bytes),
+        max_records=10,
+    )
+    monkeypatch.undo()
+    assert oversized_res.status == "oversized_output"
+    assert oversized_res.records == []
+    assert oversized_res.logs == [SandboxLogEntry(level="info", message="before oversized check")]
+    assert "max_output_bytes" in oversized_res.error_detail
+    # Only logs_path was opened via os.fdopen; output_path was rejected on fstat prior to read.
+    assert fdopen_calls == 1
+
+    # TOCTOU defense (a4): if file grows past max_output_bytes after fstat, bounded read rejects it.
+    real_fstat = os.fstat
+    output_stat = output_path.stat()
+
+    class _UnderReportedStat:
+        def __init__(self, wrapped: os.stat_result) -> None:
+            self._wrapped = wrapped
+            self.st_mode = wrapped.st_mode
+            self.st_size = 1
+
+    def _fake_fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        if st.st_ino == output_stat.st_ino and st.st_dev == output_stat.st_dev:
+            return _UnderReportedStat(st)
+        return st
+
+    monkeypatch.setattr(os, "fstat", _fake_fstat)
+    toctou_res = read_sandbox_outputs(
+        output_path=output_path,
+        logs_path=logs_path,
+        max_output_bytes=len(exact_bytes),
+        max_records=10,
+    )
+    assert toctou_res.status == "oversized_output"
+    assert toctou_res.records == []
+    assert "max_output_bytes" in toctou_res.error_detail
+
+
+def test_read_sandbox_outputs_rejects_symlinks_non_regular_files_and_hostile_json_payloads(
+    tmp_path: Path,
+) -> None:
+    """Every ADR-001 R3 symlink, non-regular file, and hostile JSON payload -> validation_error."""
+    valid_output_bytes = b'[{"id": "ok"}]'
+    valid_logs_bytes = b'{"level": "info", "message": "ok"}\n'
+
+    # (a) Symlinks (valid & dangling) and non-regular files (dir, FIFO) at output_path or logs_path.
+    target_json = tmp_path / "target.json"
+    target_json.write_bytes(valid_output_bytes)
+    target_logs = tmp_path / "target.jsonl"
+    target_logs.write_bytes(valid_logs_bytes)
+
+    good_output = tmp_path / "good_output.json"
+    good_output.write_bytes(valid_output_bytes)
+    good_logs = tmp_path / "good_logs.jsonl"
+    good_logs.write_bytes(valid_logs_bytes)
+
+    output_symlink = tmp_path / "output_symlink.json"
+    output_symlink.symlink_to(target_json)
+    output_dangling = tmp_path / "output_dangling.json"
+    output_dangling.symlink_to(tmp_path / "does_not_exist.json")
+    logs_symlink = tmp_path / "logs_symlink.jsonl"
+    logs_symlink.symlink_to(target_logs)
+    logs_dangling = tmp_path / "logs_dangling.jsonl"
+    logs_dangling.symlink_to(tmp_path / "does_not_exist.jsonl")
+
+    output_dir = tmp_path / "output_dir"
+    output_dir.mkdir()
+    logs_dir = tmp_path / "logs_dir"
+    logs_dir.mkdir()
+
+    output_fifo = tmp_path / "output_fifo"
+    os.mkfifo(output_fifo)
+    logs_fifo = tmp_path / "logs_fifo"
+    os.mkfifo(logs_fifo)
+
+    fs_cases: list[tuple[str, Path, Path]] = [
+        ("output_symlink", output_symlink, good_logs),
+        ("output_dangling_symlink", output_dangling, good_logs),
+        ("logs_symlink", good_output, logs_symlink),
+        ("logs_dangling_symlink", good_output, logs_dangling),
+        ("output_directory", output_dir, good_logs),
+        ("logs_directory", good_output, logs_dir),
+        ("output_fifo", output_fifo, good_logs),
+        ("logs_fifo", good_output, logs_fifo),
+        ("missing_output", tmp_path / "missing_output.json", good_logs),
+    ]
+    for case_name, out_p, log_p in fs_cases:
+        res = read_sandbox_outputs(
+            output_path=out_p,
+            logs_path=log_p,
+            max_output_bytes=65_536,
+            max_records=100,
+        )
+        assert res.status == "validation_error", case_name
+        assert res.records == [], case_name
+        assert res.error_detail.strip() != "", case_name
+
+    # (b)-(j) Every hostile JSON / encoding / shape / limit payload on output_path.
+    giant_int_digits = "1" + "0" * 5000
+    hostile_payloads: list[tuple[str, bytes, int]] = [
+        # (b) deeply nested JSON (explicit depth cap + CPython RecursionError)
+        ("deep_list_2000", ("[" * 2000 + "]" * 2000).encode("utf-8"), 100),
+        (
+            "deep_dict_2000",
+            ("[" + '{"a":' * 2000 + "1" + "}" * 2000 + "]").encode("utf-8"),
+            100,
+        ),
+        ("deep_list_12000_recursion", ("[" * 12_000 + "]" * 12_000).encode("utf-8"), 100),
+        # (c) giant integer strings (positive & negative)
+        ("giant_int_pos", f'[{{"n": {giant_int_digits}}}]'.encode(), 100),
+        ("giant_int_neg", f'[{{"n": -{giant_int_digits}}}]'.encode(), 100),
+        # (d) NaN / Infinity / -Infinity / float overflow to inf
+        ("nan_constant", b'[{"v": NaN}]', 100),
+        ("pos_infinity_constant", b'[{"v": Infinity}]', 100),
+        ("neg_infinity_constant", b'[{"v": -Infinity}]', 100),
+        ("float_overflow_inf", b'[{"v": 1e500}]', 100),
+        ("float_overflow_neg_inf", b'[{"v": -1e500}]', 100),
+        # (e) non-list JSON objects / primitives
+        ("json_object_root", b'{"id": "not-a-list"}', 100),
+        ("json_string_root", b'"not-a-list"', 100),
+        ("json_int_root", b"42", 100),
+        ("json_null_root", b"null", 100),
+        # (f) list containing non-dict items
+        ("non_dict_str_item", b'[{"id": "ok"}, "not-a-dict"]', 100),
+        ("non_dict_int_item", b"[123]", 100),
+        ("non_dict_null_item", b"[null]", 100),
+        ("non_dict_list_item", b"[[]]", 100),
+        # (g) len(records) > max_records
+        ("exceeds_max_records", json.dumps([{"i": i} for i in range(6)]).encode("utf-8"), 5),
+        # (h) truncated / malformed JSON
+        ("truncated_json", b'[{"id": 1', 100),
+        ("trailing_comma_json", b'[{"id": 1},]', 100),
+        ("garbage_json", b"{not valid json", 100),
+        # (i) invalid UTF-8 bytes
+        ("invalid_utf8_raw", b"\xff\xfe\xfd", 100),
+        ("invalid_utf8_in_json", b'[{"k": "\x80"}]', 100),
+        # (j) empty & whitespace-only output.json
+        ("empty_file", b"", 100),
+        ("whitespace_only_file", b"   \n\t  ", 100),
+    ]
+    payload_file = tmp_path / "hostile_output.json"
+    for case_name, raw_payload, max_records in hostile_payloads:
+        payload_file.write_bytes(raw_payload)
+        res = read_sandbox_outputs(
+            output_path=payload_file,
+            logs_path=good_logs,
+            max_output_bytes=1_048_576,
+            max_records=max_records,
+        )
+        assert res.status == "validation_error", case_name
+        assert res.records == [], case_name
+        assert res.error_detail.strip() != "", case_name
+
+    # Exact max_records boundary succeeds.
+    payload_file.write_bytes(json.dumps([{"i": i} for i in range(5)]).encode("utf-8"))
+    exact_rec_res = read_sandbox_outputs(
+        output_path=payload_file,
+        logs_path=good_logs,
+        max_output_bytes=1_048_576,
+        max_records=5,
+    )
+    assert exact_rec_res.status == "ok"
+    assert len(exact_rec_res.records) == 5
+
+    # Giant integer guard still enforces cap even if interpreter limit was previously disabled (0).
+    prev_int_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(0)
+        payload_file.write_bytes(f'[{{"n": {giant_int_digits}}}]'.encode())
+        disabled_limit_res = read_sandbox_outputs(
+            output_path=payload_file,
+            logs_path=good_logs,
+            max_output_bytes=1_048_576,
+            max_records=10,
+        )
+        assert disabled_limit_res.status == "validation_error"
+        assert disabled_limit_res.records == []
+        assert disabled_limit_res.error_detail.strip() != ""
+        assert 0 < sys.get_int_max_str_digits() <= 4_300
+    finally:
+        sys.set_int_max_str_digits(prev_int_limit)
+
+    # Invalid configuration arguments raise ValueError / TypeError upfront.
+    for bad_kwargs in (
+        {"max_output_bytes": 0, "max_records": 10},
+        {"max_output_bytes": True, "max_records": 10},
+        {"max_output_bytes": 1024, "max_records": 0},
+        {"max_output_bytes": 1024, "max_records": False},
+        {"max_output_bytes": 1024, "max_records": 10, "max_log_bytes": 0},
+        {"max_output_bytes": 1024, "max_records": 10, "max_log_entries": 0},
+    ):
+        with pytest.raises(ValueError):
+            read_sandbox_outputs(
+                output_path=good_output,
+                logs_path=good_logs,
+                **bad_kwargs,
+            )
+
+    with pytest.raises(TypeError, match="output_path"):
+        read_sandbox_outputs(
+            output_path="not-a-path",  # type: ignore[arg-type]
+            logs_path=good_logs,
+            max_output_bytes=1024,
+            max_records=10,
+        )
+    with pytest.raises(TypeError, match="logs_path"):
+        read_sandbox_outputs(
+            output_path=good_output,
+            logs_path="not-a-path",  # type: ignore[arg-type]
+            max_output_bytes=1024,
+            max_records=10,
+        )
+
+
+def test_read_sandbox_outputs_tolerates_corrupt_or_oversized_logs_gracefully(
+    tmp_path: Path,
+) -> None:
+    """Corrupt, hostile, oversized, or overly numerous logs.jsonl lines never crash or fail ok."""
+    output_path = tmp_path / "output.json"
+    expected_records = [{"id": "rec-1", "title": "Valid Record"}]
+    output_path.write_text(json.dumps(expected_records), encoding="utf-8")
+
+    # 1. Mixed valid, corrupt, non-UTF-8, hostile JSON, and schema-invalid lines in logs.jsonl.
+    logs_path = tmp_path / "mixed_logs.jsonl"
+    raw_lines: list[bytes] = [
+        b'{"level": "info", "message": "first-valid"}',
+        b"\xff\xfe invalid utf-8 line",
+        b"{truncated json line",
+        ("[" * 12_000 + "]" * 12_000).encode("utf-8"),
+        f'{{"level": "info", "message": {"1" + "0" * 5000}}}'.encode(),
+        b'{"level": "info", "message": NaN}',
+        b'["not", "a", "dict"]',
+        b'{"level": "critical", "message": "bad-level"}',
+        b'{"level": "info", "message": "extra-field", "rogue": 1}',
+        b'{"level": "info", "message": 12345}',
+        json.dumps(
+            {"level": "warn", "message": "second\u2028valid\u2029entry"},
+            ensure_ascii=False,
+        ).encode("utf-8"),
+    ]
+    logs_path.write_bytes(b"\n".join(raw_lines) + b"\n")
+
+    mixed_res = read_sandbox_outputs(
+        output_path=output_path,
+        logs_path=logs_path,
+        max_output_bytes=65_536,
+        max_records=10,
+    )
+    assert mixed_res.status == "ok"
+    assert mixed_res.records == expected_records
+    assert mixed_res.error_detail == ""
+    assert mixed_res.logs == [
+        SandboxLogEntry(level="info", message="first-valid"),
+        SandboxLogEntry(level="warn", message="second\u2028valid\u2029entry"),
+    ]
+
+    # 2. Oversized logs.jsonl exceeding max_log_bytes keeps earlier lines and bounds host RAM.
+    oversized_logs_path = tmp_path / "oversized_logs.jsonl"
+    first_line = b'{"level": "info", "message": "kept-before-cap"}\n'
+    giant_line = b'{"level": "info", "message": "' + (b"A" * 200_000) + b'"}\n'
+    oversized_logs_path.write_bytes(first_line + giant_line)
+
+    bounded_res = read_sandbox_outputs(
+        output_path=output_path,
+        logs_path=oversized_logs_path,
+        max_output_bytes=65_536,
+        max_records=10,
+        max_log_bytes=256,
+    )
+    assert bounded_res.status == "ok"
+    assert bounded_res.records == expected_records
+    assert bounded_res.logs == [SandboxLogEntry(level="info", message="kept-before-cap")]
+
+    # Single giant line without a newline inside max_log_bytes yields logs=[] and keeps records.
+    single_giant_logs = tmp_path / "single_giant.jsonl"
+    single_giant_logs.write_bytes(giant_line)
+    single_giant_res = read_sandbox_outputs(
+        output_path=output_path,
+        logs_path=single_giant_logs,
+        max_output_bytes=65_536,
+        max_records=10,
+        max_log_bytes=256,
+    )
+    assert single_giant_res.status == "ok"
+    assert single_giant_res.records == expected_records
+    assert single_giant_res.logs == []
+
+    # 3. Excess valid lines are capped strictly at max_log_entries in order.
+    many_logs_path = tmp_path / "many_logs.jsonl"
+    many_logs_path.write_text(
+        "\n".join(json.dumps({"level": "debug", "message": f"entry-{i}"}) for i in range(50))
+        + "\n",
+        encoding="utf-8",
+    )
+    capped_entries_res = read_sandbox_outputs(
+        output_path=output_path,
+        logs_path=many_logs_path,
+        max_output_bytes=65_536,
+        max_records=10,
+        max_log_entries=5,
+    )
+    assert capped_entries_res.status == "ok"
+    assert capped_entries_res.records == expected_records
+    assert capped_entries_res.logs == [
+        SandboxLogEntry(level="debug", message=f"entry-{i}") for i in range(5)
+    ]
