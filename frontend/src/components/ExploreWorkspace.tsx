@@ -74,6 +74,8 @@ const TR_FLOAT_FORMATTER = new Intl.NumberFormat("tr-TR", {
   maximumFractionDigits: 4,
 });
 
+const SYNTHETIC_DIFF_KEY_RE = /^canary\[(\d+)\]$/i;
+
 function sanitizeSingleLineMessage(
   message: string | null | undefined,
   maxLength: number,
@@ -106,6 +108,82 @@ function invokeCallbackSafely(result: void | Promise<unknown>): void {
   }
 }
 
+function serializeComplexValue(value: unknown): string {
+  try {
+    const serialized = JSON.stringify(value);
+    if (typeof serialized === "string") {
+      const trimmed = serialized.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  } catch {
+    // Fall back safely on circular references, BigInt fields, or throwing toJSON.
+  }
+  return "—";
+}
+
+function formatSafeValue(value: unknown, fieldDef?: FieldDef): string {
+  if (value === null || value === undefined) {
+    return "—";
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      return "—";
+    }
+    if (fieldDef !== undefined) {
+      return formatFieldValue(value, fieldDef);
+    }
+    return Number.isInteger(value)
+      ? TR_INT_FORMATTER.format(value)
+      : TR_FLOAT_FORMATTER.format(value);
+  }
+  if (typeof value === "object") {
+    return serializeComplexValue(value);
+  }
+  if (typeof value === "bigint") {
+    return value.toString();
+  }
+  if (typeof value === "symbol" || typeof value === "function") {
+    return "—";
+  }
+  if (fieldDef !== undefined) {
+    return formatFieldValue(value, fieldDef);
+  }
+  if (typeof value === "boolean") {
+    return value ? "Evet" : "Hayır";
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length === 0 ? "—" : trimmed;
+  }
+  return "—";
+}
+
+function serializeRecordKeyPart(value: unknown): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : null;
+  }
+  if (typeof value === "boolean") {
+    return value ? "true" : "false";
+  }
+  if (typeof value === "bigint") {
+    return value.toString();
+  }
+  if (typeof value === "object") {
+    const serialized = serializeComplexValue(value);
+    return serialized === "—" ? null : serialized;
+  }
+  return null;
+}
+
 function buildPreviewRecordKey(
   raw: Readonly<Record<string, unknown>>,
   recordKeyFields: readonly string[],
@@ -113,15 +191,58 @@ function buildPreviewRecordKey(
 ): string {
   const parts: string[] = [];
   for (const keyField of recordKeyFields) {
-    const val = raw[keyField];
-    if (val !== null && val !== undefined) {
-      const text = typeof val === "string" ? val.trim() : String(val);
-      if (text.length > 0) {
-        parts.push(text);
-      }
+    const text = serializeRecordKeyPart(raw[keyField]);
+    if (text !== null) {
+      parts.push(text);
     }
   }
   return parts.length > 0 ? parts.join(" · ") : `Kayıt ${index + 1}`;
+}
+
+interface PreviewColumn extends TableColumn {
+  readonly tracked: boolean;
+}
+
+interface PreviewTableLayout {
+  readonly derived: DerivedTableColumns;
+  readonly columns: readonly PreviewColumn[];
+}
+
+function buildPreviewColumns(
+  spec: ExploreCandidateSpecSummaryDTO,
+): PreviewTableLayout {
+  const derived = deriveTableColumns(spec.record_schema, spec.record_key);
+  const keySet = new Set(spec.record_key);
+  const usedNames = new Set<string>([
+    ...derived.columns.map((column) => column.name),
+    ...(derived.titleField !== null ? [derived.titleField.name] : []),
+    ...(derived.urlField !== null ? [derived.urlField.name] : []),
+  ]);
+
+  const columns: PreviewColumn[] = derived.columns.map((column) => ({
+    ...column,
+    tracked: true,
+  }));
+
+  for (const field of spec.record_schema.fields) {
+    if (
+      field.track_changes ||
+      keySet.has(field.name) ||
+      usedNames.has(field.name)
+    ) {
+      continue;
+    }
+    usedNames.add(field.name);
+    columns.push({
+      name: field.name,
+      label: getFieldLabel(field),
+      field,
+      align: field.type === "int" || field.type === "float" ? "right" : "left",
+      tracked: false,
+    });
+  }
+
+  return { derived, columns };
 }
 
 interface PreviewRowPresentation {
@@ -135,7 +256,7 @@ interface PreviewRowPresentation {
 function buildPreviewRows(
   previewRecords: readonly Readonly<Record<string, unknown>>[],
   spec: ExploreCandidateSpecSummaryDTO,
-  columns: DerivedTableColumns,
+  derived: DerivedTableColumns,
 ): PreviewRowPresentation[] {
   return previewRecords.slice(0, MAX_PREVIEW_ROWS).map((raw, index) => {
     const recordKey = buildPreviewRecordKey(raw, spec.record_key, index);
@@ -146,8 +267,8 @@ function buildPreviewRows(
       first_seen: "",
       last_seen: "",
     };
-    const title = getRecordTitle(record, columns.titleField);
-    const safeUrl = getRecordUrl(record, columns.urlField);
+    const title = getRecordTitle(record, derived.titleField);
+    const safeUrl = getRecordUrl(record, derived.urlField);
     return {
       rowKey: `${recordKey}-${index}`,
       recordKey,
@@ -160,7 +281,7 @@ function buildPreviewRows(
 
 function renderPreviewColumnCell(
   record: RecordDTO,
-  column: TableColumn,
+  column: PreviewColumn,
 ): ReactNode {
   const rawValue = record.data[column.name];
   if (column.field.type === "url" && isSafeHttpUrl(rawValue)) {
@@ -170,10 +291,12 @@ function renderPreviewColumnCell(
       </a>
     );
   }
-  return formatFieldValue(rawValue, column.field);
+  return formatSafeValue(rawValue, column.field);
 }
 
-function renderPreviewExternalLink(row: PreviewRowPresentation): ReactNode | null {
+function renderPreviewExternalLink(
+  row: PreviewRowPresentation,
+): ReactNode | null {
   if (row.safeUrl === null) {
     return null;
   }
@@ -190,8 +313,6 @@ function renderPreviewExternalLink(row: PreviewRowPresentation): ReactNode | nul
     </a>
   );
 }
-
-const SYNTHETIC_DIFF_KEY_RE = /^canary\[(\d+)\]$/i;
 
 function formatDiffRowKey(rawKey: string): string {
   const trimmed = rawKey.trim();
@@ -238,28 +359,47 @@ function formatDiffValue(
   value: unknown,
   fieldDef: FieldDef | undefined,
 ): string {
-  if (fieldDef !== undefined) {
-    return formatFieldValue(value, fieldDef);
-  }
-  if (value === null || value === undefined) {
-    return "—";
-  }
-  if (typeof value === "boolean") {
-    return value ? "Evet" : "Hayır";
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      return "—";
-    }
-    return Number.isInteger(value)
-      ? TR_INT_FORMATTER.format(value)
-      : TR_FLOAT_FORMATTER.format(value);
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    return trimmed.length === 0 ? "—" : trimmed;
-  }
-  return JSON.stringify(value);
+  return formatSafeValue(value, fieldDef);
+}
+
+interface DiffRowPresentation {
+  readonly rowKey: string;
+  readonly status: CanaryDiffStatus;
+  readonly fieldLabel: string;
+  readonly displayKey: string;
+  readonly showKeySubline: boolean;
+  readonly isTabular: boolean;
+  readonly canaryText: string;
+  readonly extractorText: string;
+}
+
+function buildDiffRows(
+  diffRows: readonly CanaryDiffRowDTO[],
+  schemaFieldMap: ReadonlyMap<string, FieldDef>,
+): DiffRowPresentation[] {
+  return diffRows.map((row, index) => {
+    const fieldDef = schemaFieldMap.get(row.field);
+    const displayKey = formatDiffRowKey(row.key);
+    const resolvedFieldLabel = formatDiffFieldLabel(row.field, schemaFieldMap);
+    const fieldLabel =
+      resolvedFieldLabel.length > 0 ? resolvedFieldLabel : displayKey;
+    const showKeySubline = displayKey.length > 0 && displayKey !== fieldLabel;
+    const isTabular =
+      fieldDef?.type === "int" ||
+      fieldDef?.type === "float" ||
+      fieldDef?.type === "date";
+
+    return {
+      rowKey: `${row.key}-${row.field}-${index}`,
+      status: row.status,
+      fieldLabel,
+      displayKey,
+      showKeySubline,
+      isTabular,
+      canaryText: formatDiffValue(row.canary_value, fieldDef),
+      extractorText: formatDiffValue(row.extractor_value, fieldDef),
+    };
+  });
 }
 
 function renderDiffStatusBadge(status: CanaryDiffStatus): ReactNode {
@@ -300,6 +440,8 @@ function renderDiffTable(
     );
   }
 
+  const rows = buildDiffRows(diffRows, schemaFieldMap);
+
   return (
     <>
       <div className="tbl-wrap">
@@ -313,60 +455,39 @@ function renderDiffTable(
             </tr>
           </thead>
           <tbody>
-            {diffRows.map((row, index) => {
-              const fieldDef = schemaFieldMap.get(row.field);
-              const displayKey = formatDiffRowKey(row.key);
-              const resolvedFieldLabel = formatDiffFieldLabel(
-                row.field,
-                schemaFieldMap,
-              );
-              const fieldLabel =
-                resolvedFieldLabel.length > 0 ? resolvedFieldLabel : displayKey;
-              const showKeySubline =
-                displayKey.length > 0 && displayKey !== fieldLabel;
-              const isTabular =
-                fieldDef?.type === "int" ||
-                fieldDef?.type === "float" ||
-                fieldDef?.type === "date";
-              const canaryText = formatDiffValue(row.canary_value, fieldDef);
-              const extractorText = formatDiffValue(
-                row.extractor_value,
-                fieldDef,
-              );
-
-              return (
-                <tr
-                  key={`${row.key}-${row.field}-${index}`}
-                  data-diff-status={row.status}
+            {rows.map((row) => (
+              <tr key={row.rowKey} data-diff-status={row.status}>
+                <td>
+                  <div className="row-primary">
+                    <span className="explore-diff-field">{row.fieldLabel}</span>
+                    {row.showKeySubline ? (
+                      <span className="explore-diff-key num">
+                        {row.displayKey}
+                      </span>
+                    ) : null}
+                  </div>
+                </td>
+                <td
+                  className={
+                    row.isTabular
+                      ? "explore-diff-val num"
+                      : "explore-diff-val"
+                  }
                 >
-                  <td>
-                    <div className="row-primary">
-                      <span className="explore-diff-field">{fieldLabel}</span>
-                      {showKeySubline ? (
-                        <span className="explore-diff-key num">
-                          {displayKey}
-                        </span>
-                      ) : null}
-                    </div>
-                  </td>
-                  <td
-                    className={
-                      isTabular ? "explore-diff-val num" : "explore-diff-val"
-                    }
-                  >
-                    {canaryText}
-                  </td>
-                  <td
-                    className={
-                      isTabular ? "explore-diff-val num" : "explore-diff-val"
-                    }
-                  >
-                    {extractorText}
-                  </td>
-                  <td>{renderDiffStatusBadge(row.status)}</td>
-                </tr>
-              );
-            })}
+                  {row.canaryText}
+                </td>
+                <td
+                  className={
+                    row.isTabular
+                      ? "explore-diff-val num"
+                      : "explore-diff-val"
+                  }
+                >
+                  {row.extractorText}
+                </td>
+                <td>{renderDiffStatusBadge(row.status)}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
@@ -375,71 +496,50 @@ function renderDiffTable(
         className="cards explore-diff-cards"
         aria-label="Bağımsız doğrulama karşılaştırması (mobil)"
       >
-        {diffRows.map((row, index) => {
-          const fieldDef = schemaFieldMap.get(row.field);
-          const displayKey = formatDiffRowKey(row.key);
-          const resolvedFieldLabel = formatDiffFieldLabel(
-            row.field,
-            schemaFieldMap,
-          );
-          const fieldLabel =
-            resolvedFieldLabel.length > 0 ? resolvedFieldLabel : displayKey;
-          const showKeySubline =
-            displayKey.length > 0 && displayKey !== fieldLabel;
-          const isTabular =
-            fieldDef?.type === "int" ||
-            fieldDef?.type === "float" ||
-            fieldDef?.type === "date";
-          const canaryText = formatDiffValue(row.canary_value, fieldDef);
-          const extractorText = formatDiffValue(row.extractor_value, fieldDef);
-
-          return (
-            <li
-              key={`${row.key}-${row.field}-${index}`}
-              className="card"
-              data-diff-status={row.status}
-            >
-              <div className="card-head">
-                <div className="card-title-block">
-                  <div className="row-primary">
-                    <span className="explore-diff-field">{fieldLabel}</span>
-                    {showKeySubline ? (
-                      <span className="explore-diff-key num">{displayKey}</span>
-                    ) : null}
-                  </div>
+        {rows.map((row) => (
+          <li key={row.rowKey} className="card" data-diff-status={row.status}>
+            <div className="card-head">
+              <div className="card-title-block">
+                <div className="row-primary">
+                  <span className="explore-diff-field">{row.fieldLabel}</span>
+                  {row.showKeySubline ? (
+                    <span className="explore-diff-key num">
+                      {row.displayKey}
+                    </span>
+                  ) : null}
                 </div>
-                {renderDiffStatusBadge(row.status)}
               </div>
+              {renderDiffStatusBadge(row.status)}
+            </div>
 
-              <dl className="card-fields">
-                <div className="card-field">
-                  <dt className="card-field-label">Bağımsız doğrulama</dt>
-                  <dd
-                    className={
-                      isTabular
-                        ? "card-field-value num"
-                        : "card-field-value"
-                    }
-                  >
-                    {canaryText}
-                  </dd>
-                </div>
-                <div className="card-field">
-                  <dt className="card-field-label">Çıkarıcı çıktısı</dt>
-                  <dd
-                    className={
-                      isTabular
-                        ? "card-field-value num"
-                        : "card-field-value"
-                    }
-                  >
-                    {extractorText}
-                  </dd>
-                </div>
-              </dl>
-            </li>
-          );
-        })}
+            <dl className="card-fields">
+              <div className="card-field">
+                <dt className="card-field-label">Bağımsız doğrulama</dt>
+                <dd
+                  className={
+                    row.isTabular
+                      ? "card-field-value num"
+                      : "card-field-value"
+                  }
+                >
+                  {row.canaryText}
+                </dd>
+              </div>
+              <div className="card-field">
+                <dt className="card-field-label">Çıkarıcı çıktısı</dt>
+                <dd
+                  className={
+                    row.isTabular
+                      ? "card-field-value num"
+                      : "card-field-value"
+                  }
+                >
+                  {row.extractorText}
+                </dd>
+              </div>
+            </dl>
+          </li>
+        ))}
       </ul>
     </>
   );
@@ -457,8 +557,11 @@ export function ExploreWorkspace({
   now,
 }: ExploreWorkspaceProps) {
   const rejectFeedbackId = useId();
+  const rejectFeedbackErrorId = useId();
   const retryFeedbackId = useId();
+  const retryFeedbackErrorId = useId();
   const reExploreFeedbackId = useId();
+  const reExploreFeedbackErrorId = useId();
   const confirmResetId = useId();
 
   const [showRejectFeedback, setShowRejectFeedback] = useState(false);
@@ -468,7 +571,21 @@ export function ExploreWorkspace({
   const [confirmReset, setConfirmReset] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
-  // Reset confirmation and feedback states whenever the selected source changes.
+  const scopedProbationFailure: ProbationVerificationDTO | null =
+    probation !== null &&
+    probation !== undefined &&
+    probation.source_id === detail.source_id
+      ? (probation.latest_failure ?? null)
+      : null;
+
+  const latestFailure: ProbationVerificationDTO | null =
+    detail.latest_probation_failure ?? scopedProbationFailure;
+
+  const sessionId = session?.session_id ?? null;
+  const sessionState = session?.state ?? null;
+  const latestFailureId = latestFailure?.verification_id ?? null;
+
+  // Reset all local confirmation/feedback state across source, session, state, or failure transitions.
   useEffect(() => {
     setConfirmReset(false);
     setReExploreFeedback("");
@@ -476,19 +593,10 @@ export function ExploreWorkspace({
     setShowRejectFeedback(false);
     setRejectFeedback("");
     setFeedbackError(null);
-  }, [detail.source_id]);
-
-  // Collapse approval retry form whenever the active explore session transitions.
-  useEffect(() => {
-    setShowRejectFeedback(false);
-    setRejectFeedback("");
-    setFeedbackError(null);
-  }, [session?.session_id]);
+  }, [detail.source_id, sessionId, sessionState, latestFailureId]);
 
   const canDeleteUnapproved =
-    (detail.active_spec_version === null ||
-      detail.active_spec_version === undefined) &&
-    onDeleteSource !== undefined;
+    detail.active_spec_version === null && onDeleteSource !== undefined;
 
   // Sub-state A: active running exploration (or awaiting_approval before candidate_spec arrives)
   if (
@@ -536,11 +644,11 @@ export function ExploreWorkspace({
     session.candidate_spec !== undefined
   ) {
     const spec = session.candidate_spec;
-    const columns = deriveTableColumns(spec.record_schema, spec.record_key);
+    const { derived, columns: previewColumns } = buildPreviewColumns(spec);
     const previewRows = buildPreviewRows(
       session.preview_records,
       spec,
-      columns,
+      derived,
     );
     const exp = spec.expectations;
     const churnPct = Math.round(exp.max_churn_ratio * 100);
@@ -554,6 +662,9 @@ export function ExploreWorkspace({
       event: FormEvent<HTMLFormElement>,
     ): void => {
       event.preventDefault();
+      if (isMutating) {
+        return;
+      }
       const trimmed = rejectFeedback.trim();
       if (Array.from(trimmed).length > MAX_FEEDBACK_NOTE_LENGTH) {
         setFeedbackError(
@@ -610,19 +721,39 @@ export function ExploreWorkspace({
                 <table className="tbl explore-preview-tbl">
                   <thead>
                     <tr>
-                      <th scope="col">{columns.titleLabel}</th>
-                      {columns.columns.map((column) => (
-                        <th
-                          key={column.name}
-                          scope="col"
-                          className={
-                            column.align === "right" ? "col-num num" : undefined
-                          }
-                        >
-                          {column.label}
-                        </th>
-                      ))}
-                      {columns.urlField !== null ? (
+                      <th scope="col">{derived.titleLabel}</th>
+                      {previewColumns.map((column) => {
+                        const headerClasses = [
+                          column.align === "right" ? "col-num num" : "",
+                          !column.tracked ? "col-untracked" : "",
+                        ]
+                          .filter((cls) => cls.length > 0)
+                          .join(" ");
+
+                        return (
+                          <th
+                            key={column.name}
+                            scope="col"
+                            className={
+                              headerClasses.length > 0
+                                ? headerClasses
+                                : undefined
+                            }
+                            data-untracked={!column.tracked ? "true" : undefined}
+                          >
+                            <span>{column.label}</span>
+                            {!column.tracked ? (
+                              <>
+                                {" "}
+                                <span className="explore-col-hint">
+                                  İzlenmez
+                                </span>
+                              </>
+                            ) : null}
+                          </th>
+                        );
+                      })}
+                      {derived.urlField !== null ? (
                         <th scope="col" className="col-action">
                           <span className="sr-only">Bağlantı</span>
                         </th>
@@ -647,13 +778,14 @@ export function ExploreWorkspace({
                             </div>
                           </td>
 
-                          {columns.columns.map((column) => {
+                          {previewColumns.map((column) => {
                             const isNumeric = column.align === "right";
                             const isTabular =
                               isNumeric || column.field.type === "date";
                             const cellClasses = [
                               isNumeric ? "col-num" : "",
                               isTabular ? "num" : "",
+                              !column.tracked ? "col-untracked" : "",
                             ]
                               .filter((cls) => cls.length > 0)
                               .join(" ");
@@ -666,13 +798,16 @@ export function ExploreWorkspace({
                                     ? cellClasses
                                     : undefined
                                 }
+                                data-untracked={
+                                  !column.tracked ? "true" : undefined
+                                }
                               >
                                 {renderPreviewColumnCell(row.record, column)}
                               </td>
                             );
                           })}
 
-                          {columns.urlField !== null ? (
+                          {derived.urlField !== null ? (
                             <td className="col-action">
                               {renderPreviewExternalLink(row)}
                             </td>
@@ -705,28 +840,43 @@ export function ExploreWorkspace({
                             ) : null}
                           </div>
                         </div>
-                        {columns.urlField !== null
+                        {derived.urlField !== null
                           ? renderPreviewExternalLink(row)
                           : null}
                       </div>
 
-                      {columns.columns.length > 0 ? (
+                      {previewColumns.length > 0 ? (
                         <dl className="card-fields">
-                          {columns.columns.map((column) => {
+                          {previewColumns.map((column) => {
                             const isNumeric = column.align === "right";
                             const isTabular =
                               isNumeric || column.field.type === "date";
+                            const fieldClasses = [
+                              "card-field",
+                              isNumeric ? "card-field--num" : "",
+                              !column.tracked ? "card-field--untracked" : "",
+                            ]
+                              .filter((cls) => cls.length > 0)
+                              .join(" ");
+
                             return (
                               <div
                                 key={column.name}
-                                className={
-                                  isNumeric
-                                    ? "card-field card-field--num"
-                                    : "card-field"
+                                className={fieldClasses}
+                                data-untracked={
+                                  !column.tracked ? "true" : undefined
                                 }
                               >
                                 <dt className="card-field-label">
-                                  {column.label}
+                                  <span>{column.label}</span>
+                                  {!column.tracked ? (
+                                    <>
+                                      {" "}
+                                      <span className="explore-col-hint">
+                                        İzlenmez
+                                      </span>
+                                    </>
+                                  ) : null}
                                 </dt>
                                 <dd
                                   className={
@@ -883,6 +1033,7 @@ export function ExploreWorkspace({
           >
             {feedbackError !== null ? (
               <div
+                id={rejectFeedbackErrorId}
                 className="explore-alert explore-alert--danger"
                 role="alert"
               >
@@ -908,6 +1059,10 @@ export function ExploreWorkspace({
                 onChange={(event) => setRejectFeedback(event.target.value)}
                 placeholder="Örn: Başlık yerine burs adını al, görüntülenme sayısını izleme"
                 disabled={isMutating}
+                aria-invalid={feedbackError !== null ? true : undefined}
+                aria-describedby={
+                  feedbackError !== null ? rejectFeedbackErrorId : undefined
+                }
               />
             </div>
 
@@ -942,9 +1097,6 @@ export function ExploreWorkspace({
   }
 
   // Sub-state D: independent verification failure return (while not running or awaiting_approval)
-  const latestFailure: ProbationVerificationDTO | null =
-    detail.latest_probation_failure ?? probation?.latest_failure ?? null;
-
   if (latestFailure !== null) {
     const schemaFieldMap = new Map<string, FieldDef>();
     for (const field of detail.record_schema?.fields ?? []) {
@@ -969,6 +1121,9 @@ export function ExploreWorkspace({
         : null;
 
     const triggerReExplore = (resetSchema: boolean): void => {
+      if (isMutating) {
+        return;
+      }
       if (resetSchema && !confirmReset) {
         return;
       }
@@ -1051,7 +1206,11 @@ export function ExploreWorkspace({
           noValidate
         >
           {feedbackError !== null ? (
-            <div className="explore-alert explore-alert--danger" role="alert">
+            <div
+              id={reExploreFeedbackErrorId}
+              className="explore-alert explore-alert--danger"
+              role="alert"
+            >
               <AlertOctagonIcon />
               <p className="explore-alert-text">{feedbackError}</p>
             </div>
@@ -1074,6 +1233,10 @@ export function ExploreWorkspace({
               onChange={(event) => setReExploreFeedback(event.target.value)}
               placeholder="Örn: Tutar bilgisini üçüncü sütundan al, başlık etiketini koru"
               disabled={isMutating}
+              aria-invalid={feedbackError !== null ? true : undefined}
+              aria-describedby={
+                feedbackError !== null ? reExploreFeedbackErrorId : undefined
+              }
             />
           </div>
 
@@ -1142,6 +1305,9 @@ export function ExploreWorkspace({
 
   const handleRetrySubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
+    if (isMutating) {
+      return;
+    }
     const trimmed = retryFeedback.trim();
     if (Array.from(trimmed).length > MAX_FEEDBACK_NOTE_LENGTH) {
       setFeedbackError(
@@ -1206,7 +1372,11 @@ export function ExploreWorkspace({
         noValidate
       >
         {feedbackError !== null ? (
-          <div className="explore-alert explore-alert--danger" role="alert">
+          <div
+            id={retryFeedbackErrorId}
+            className="explore-alert explore-alert--danger"
+            role="alert"
+          >
             <AlertOctagonIcon />
             <p className="explore-alert-text">{feedbackError}</p>
           </div>
@@ -1226,6 +1396,10 @@ export function ExploreWorkspace({
             onChange={(event) => setRetryFeedback(event.target.value)}
             placeholder="Örn: Yalnızca ana listedeki güncel duyuruları çıkar"
             disabled={isMutating}
+            aria-invalid={feedbackError !== null ? true : undefined}
+            aria-describedby={
+              feedbackError !== null ? retryFeedbackErrorId : undefined
+            }
           />
         </div>
 

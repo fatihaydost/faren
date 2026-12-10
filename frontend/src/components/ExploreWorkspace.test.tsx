@@ -429,6 +429,62 @@ describe("ExploreCreatePanel", () => {
     expect(externalBusyBtn).toBeDisabled();
     expect(externalBusyBtn).toHaveAttribute("aria-busy", "true");
   });
+
+  it("blocks rapid synchronous double-submit and safely handles unmount while onSubmit is pending or rejects", async () => {
+    let resolveFirst: () => void = () => undefined;
+    const onSubmitPending = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const { container, unmount } = render(
+      <ExploreCreatePanel onSubmit={onSubmitPending} onCancel={vi.fn()} />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Kaynak adı"), {
+      target: { value: "Çift Gönderim Testi" },
+    });
+    fireEvent.change(screen.getByLabelText("Sayfa URL'si"), {
+      target: { value: "https://ornek.edu.tr/duyurular" },
+    });
+
+    const form = container.querySelector("form") as HTMLFormElement;
+    // Two synchronous submits in the same tick before React re-renders disabled state
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(onSubmitPending).toHaveBeenCalledTimes(1);
+
+    // Unmount while resolve is still in flight
+    unmount();
+    resolveFirst();
+    await Promise.resolve();
+
+    // Unmount while rejection is in flight
+    let rejectSecond: (reason?: unknown) => void = () => undefined;
+    const onSubmitRejecting = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectSecond = reject;
+        }),
+    );
+    const second = render(
+      <ExploreCreatePanel onSubmit={onSubmitRejecting} onCancel={vi.fn()} />,
+    );
+    fireEvent.change(screen.getByLabelText("Kaynak adı"), {
+      target: { value: "Ayrılma Testi" },
+    });
+    fireEvent.change(screen.getByLabelText("Sayfa URL'si"), {
+      target: { value: "https://ornek.edu.tr/duyurular" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sayfayı incele" }));
+    expect(onSubmitRejecting).toHaveBeenCalledTimes(1);
+
+    second.unmount();
+    rejectSecond(new ApiError(503, "Sunucu kapalı"));
+    await Promise.resolve();
+  });
 });
 
 describe("ExploreWorkspace — Sub-state A (running)", () => {
@@ -529,19 +585,28 @@ describe("ExploreWorkspace — Sub-state B (awaiting_approval)", () => {
     // Preview section meta
     expect(workspace).toHaveTextContent("12 örnek kayıt · 4 tur · 18.900 token");
 
-    // Table headers honor FieldDef.label and exclude track_changes: false (views_text)
+    // Table headers honor FieldDef.label and include track_changes: false (views_text) clearly marked as İzlenmez
     const table = screen.getByRole("table");
-    const headers = within(table)
-      .getAllByRole("columnheader")
-      .map((th) => th.textContent?.trim());
+    const headerCells = within(table).getAllByRole("columnheader");
+    const headers = headerCells.map((th) =>
+      (th.textContent ?? "").replace(/\s+/g, " ").trim(),
+    );
     expect(headers).toEqual([
       "Burs Adı",
       "Bitiş Tarihi",
       "Aylık Destek",
       "Asgari Not",
       "Uzaktan",
+      "Görüntülenme İzlenmez",
       "Bağlantı",
     ]);
+
+    const untrackedHeader = headerCells[5];
+    expect(untrackedHeader).toHaveClass("col-untracked");
+    expect(untrackedHeader).toHaveAttribute("data-untracked", "true");
+    expect(untrackedHeader?.querySelector(".explore-col-hint")).toHaveTextContent(
+      "İzlenmez",
+    );
 
     // Capped at 10 rows even though 12 records were provided
     const bodyRows = within(table).getAllByRole("row").slice(1);
@@ -552,6 +617,11 @@ describe("ExploreWorkspace — Sub-state B (awaiting_approval)", () => {
     expect(bodyRows[0]).toHaveTextContent("2.000");
     expect(bodyRows[0]).toHaveTextContent("3,25");
     expect(bodyRows[0]).toHaveTextContent("Evet");
+    expect(bodyRows[0]).toHaveTextContent("100 görüntülenme");
+    const untrackedCell = bodyRows[0]?.querySelector("td.col-untracked");
+    expect(untrackedCell).not.toBeNull();
+    expect(untrackedCell).toHaveAttribute("data-untracked", "true");
+    expect(untrackedCell).toHaveTextContent("100 görüntülenme");
     expect(within(table).queryByText("Burs Programı 11")).toBeNull();
 
     // Safe URL check: row 0 has link, rows 1 (javascript:) & 2 (relative) have NO link
@@ -561,10 +631,17 @@ describe("ExploreWorkspace — Sub-state B (awaiting_approval)", () => {
     expect(within(bodyRows[1]!).queryByRole("link")).toBeNull();
     expect(within(bodyRows[2]!).queryByRole("link")).toBeNull();
 
-    // Responsive mobile cards parity (also capped at 10)
+    // Responsive mobile cards parity (also capped at 10 and marks untracked field clearly)
     const mobileList = container.querySelector("ul.cards");
     expect(mobileList).not.toBeNull();
-    expect(within(mobileList as HTMLElement).getAllByRole("listitem")).toHaveLength(10);
+    const mobileCards = within(mobileList as HTMLElement).getAllByRole("listitem");
+    expect(mobileCards).toHaveLength(10);
+    const untrackedCardField = mobileCards[0]?.querySelector(".card-field--untracked");
+    expect(untrackedCardField).not.toBeNull();
+    expect(untrackedCardField).toHaveAttribute("data-untracked", "true");
+    expect(untrackedCardField).toHaveTextContent("Görüntülenme");
+    expect(untrackedCardField).toHaveTextContent("İzlenmez");
+    expect(untrackedCardField).toHaveTextContent("100 görüntülenme");
 
     // Section 2: Schema Lock & Expectations
     const schemaSection = container.querySelector('[data-section="schema-lock"]');
@@ -1111,5 +1188,439 @@ describe("ExploreWorkspace — Sub-state D (Bağımsız doğrulama başarısızl
     expect(container.querySelector('[data-explore-state="failed"]')).not.toBeNull();
     expect(screen.getByRole("button", { name: "Yeniden incele" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Kaynağı sil" })).toBeInTheDocument();
+  });
+
+  it("safely serializes missing, null, nested, null-prototype, array, circular, BigInt, and non-finite values in preview_records and diff_table without throwing or rendering [object Object]", () => {
+    const nullProtoKey = Object.assign(Object.create(null) as Record<string, unknown>, {
+      code: "NP-1",
+    });
+    const nullProtoVal = Object.assign(Object.create(null) as Record<string, unknown>, {
+      tier: "A",
+    });
+    const circularObj: Record<string, unknown> = { label: "döngü" };
+    circularObj["self"] = circularObj;
+    const bigIntObj: Record<string, unknown> = { count: 9007199254740993n };
+
+    const complexSchema: RecordSchema = {
+      fields: [
+        { name: "id", type: "str", required: true, track_changes: true },
+        { name: "title", type: "str", required: true, track_changes: true },
+        { name: "deadline", type: "date", required: false, track_changes: true },
+        { name: "stipend", type: "int", required: false, track_changes: true },
+        { name: "meta", type: "str", required: false, track_changes: true, label: "Detay" },
+        { name: "tags", type: "str", required: false, track_changes: false, label: "Etiketler" },
+      ],
+    };
+
+    const previewSession = makeSession({
+      state: "awaiting_approval",
+      candidate_spec: makeCandidateSpec({ record_schema: complexSchema }),
+      preview_record_count: 4,
+      preview_records: [
+        {
+          id: nullProtoKey,
+          title: "Karmaşık Kayıt 1",
+          deadline: Number.NaN,
+          stipend: Number.POSITIVE_INFINITY,
+          meta: { nested: true },
+          tags: ["burs", "doktora"],
+        },
+        {
+          id: circularObj,
+          title: "Karmaşık Kayıt 2",
+          deadline: null,
+          meta: nullProtoVal,
+          tags: circularObj,
+        },
+        {
+          id: Number.NaN,
+          title: "Karmaşık Kayıt 3",
+          stipend: 1500,
+          meta: bigIntObj,
+          tags: 12345n,
+        },
+        {
+          // Missing id and most fields
+          title: "Eksik Alanlı Kayıt",
+        },
+      ],
+    });
+
+    const previewRender = render(
+      <ExploreWorkspace
+        detail={makeDetail({ latest_explore_state: "awaiting_approval" })}
+        session={previewSession}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onReExplore={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(previewRender.container.textContent).not.toContain("[object Object]");
+    expect(previewRender.container.textContent).not.toContain("NaN");
+    expect(previewRender.container.textContent).not.toContain("Infinity");
+    expect(previewRender.container.textContent).toContain('{"code":"NP-1"}');
+    expect(previewRender.container.textContent).toContain('{"nested":true}');
+    expect(previewRender.container.textContent).toContain('["burs","doktora"]');
+    expect(previewRender.container.textContent).toContain('{"tier":"A"}');
+    expect(previewRender.container.textContent).toContain("12345");
+    expect(previewRender.container.textContent).toContain("Kayıt 2");
+    expect(previewRender.container.textContent).toContain("Kayıt 3");
+    expect(previewRender.container.textContent).toContain("Kayıt 4");
+    previewRender.unmount();
+
+    // Also test diff_table with complex, circular, null-prototype, array, and non-finite values
+    const complexFailure = makeFailureVerification({
+      diff_table: [
+        {
+          key: "K-1",
+          field: "meta",
+          canary_value: { a: 1 },
+          extractor_value: nullProtoVal,
+          status: "mismatch",
+        },
+        {
+          key: "K-2",
+          field: "tags",
+          canary_value: ["x", "y"],
+          extractor_value: circularObj,
+          status: "mismatch",
+        },
+        {
+          key: "K-3",
+          field: "stipend",
+          canary_value: Number.NaN,
+          extractor_value: Number.NEGATIVE_INFINITY,
+          status: "missing",
+        },
+        {
+          key: "K-4",
+          field: "unknown_field",
+          canary_value: bigIntObj,
+          extractor_value: undefined,
+          status: "missing",
+        },
+      ],
+    });
+
+    const diffRender = render(
+      <ExploreWorkspace
+        detail={makeDetail({
+          active_spec_version: 1,
+          schema_locked: true,
+          record_schema: complexSchema,
+          latest_probation_failure: complexFailure,
+        })}
+        session={null}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onReExplore={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(diffRender.container.textContent).not.toContain("[object Object]");
+    expect(diffRender.container.textContent).not.toContain("NaN");
+    expect(diffRender.container.textContent).not.toContain("Infinity");
+    expect(diffRender.container.textContent).toContain('{"a":1}');
+    expect(diffRender.container.textContent).toContain('{"tier":"A"}');
+    expect(diffRender.container.textContent).toContain('["x","y"]');
+  });
+
+  it("resets confirmReset and feedbackError across same-source and same-session state transitions", () => {
+    const onReExplore = vi.fn();
+    const failure = makeFailureVerification();
+    const lockedDetail = makeDetail({
+      source_id: "src_same",
+      active_spec_version: 1,
+      schema_locked: true,
+      record_schema: SAMPLE_SCHEMA,
+      latest_probation_failure: failure,
+    });
+
+    // (a) Same-source: Sub-state D (checkbox checked) -> running -> Sub-state D resets confirmReset to false
+    const { container, rerender } = render(
+      <ExploreWorkspace
+        detail={lockedDetail}
+        session={null}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onReExplore={onReExplore}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const checkbox = container.querySelector(
+      'input[name="confirm-schema-reset"]',
+    ) as HTMLInputElement;
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+    expect(
+      screen.getByRole("button", {
+        name: "Şema kilidini sıfırlayarak baştan incele",
+      }),
+    ).not.toBeDisabled();
+
+    // Transition to running on the SAME source
+    rerender(
+      <ExploreWorkspace
+        detail={lockedDetail}
+        session={makeSession({
+          source_id: "src_same",
+          session_id: "exp_retry_1",
+          state: "running",
+        })}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onReExplore={onReExplore}
+        now={FIXED_NOW}
+      />,
+    );
+    expect(container.querySelector('[data-explore-state="running"]')).not.toBeNull();
+
+    // Transition back to Sub-state D on the SAME source (re-explore failed)
+    rerender(
+      <ExploreWorkspace
+        detail={lockedDetail}
+        session={makeSession({
+          source_id: "src_same",
+          session_id: "exp_retry_1",
+          state: "failed",
+          failure_reason: "Zaman aşımı",
+        })}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onReExplore={onReExplore}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const returnedCheckbox = container.querySelector(
+      'input[name="confirm-schema-reset"]',
+    ) as HTMLInputElement;
+    const returnedResetBtn = screen.getByRole("button", {
+      name: "Şema kilidini sıfırlayarak baştan incele",
+    });
+    expect(returnedCheckbox.checked).toBe(false);
+    expect(returnedResetBtn).toBeDisabled();
+    fireEvent.click(returnedResetBtn);
+    expect(onReExplore).not.toHaveBeenCalled();
+
+    // (b) Same session_id: awaiting_approval (with >500-char feedbackError) -> rejected clears feedbackError
+    const unapprovedDetail = makeDetail({
+      source_id: "src_same_sess",
+      active_spec_version: null,
+      latest_probation_failure: null,
+    });
+    const approvalSession = makeSession({
+      source_id: "src_same_sess",
+      session_id: "exp_same_id",
+      state: "awaiting_approval",
+      candidate_spec: makeCandidateSpec(),
+    });
+
+    rerender(
+      <ExploreWorkspace
+        detail={unapprovedDetail}
+        session={approvalSession}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onReExplore={onReExplore}
+        now={FIXED_NOW}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Geri bildirimle yeniden dene" }));
+    const rejectInput = container.querySelector(
+      'input[name="reject-feedback-note"]',
+    ) as HTMLInputElement;
+    fireEvent.change(rejectInput, { target: { value: "x".repeat(501) } });
+    fireEvent.click(screen.getByRole("button", { name: "Yeniden incele" }));
+    expect(screen.getByText(/en fazla 500 karakter/i)).toBeInTheDocument();
+
+    // Transition SAME session_id from awaiting_approval -> rejected
+    rerender(
+      <ExploreWorkspace
+        detail={unapprovedDetail}
+        session={{
+          ...approvalSession,
+          state: "rejected",
+        }}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onReExplore={onReExplore}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(container.querySelector('[data-explore-state="rejected"]')).not.toBeNull();
+    expect(screen.queryByText(/en fazla 500 karakter/i)).toBeNull();
+  });
+
+  it("validates >500-char feedback notes with accessible aria-invalid/aria-describedby, guards isMutating submits, scopes probation by source_id, and fails closed on undefined active_spec_version", () => {
+    const onReject = vi.fn();
+    const onReExplore = vi.fn();
+    const onDeleteSource = vi.fn();
+
+    // 1. Sub-state B: >500 chars links aria-invalid + aria-describedby, blocks onReject
+    const approvalDetail = makeDetail({
+      source_id: "src_guard",
+      active_spec_version: undefined,
+      latest_explore_state: "awaiting_approval",
+    });
+    const approvalSession = makeSession({
+      source_id: "src_guard",
+      session_id: "exp_guard",
+      state: "awaiting_approval",
+      candidate_spec: makeCandidateSpec(),
+    });
+
+    const { container, rerender } = render(
+      <ExploreWorkspace
+        detail={approvalDetail}
+        session={approvalSession}
+        onApprove={vi.fn()}
+        onReject={onReject}
+        onReExplore={onReExplore}
+        onDeleteSource={onDeleteSource}
+        now={FIXED_NOW}
+      />,
+    );
+
+    // active_spec_version === undefined fails closed (Kaynağı sil hidden)
+    expect(screen.queryByRole("button", { name: "Kaynağı sil" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Geri bildirimle yeniden dene" }));
+    const rejectInput = container.querySelector(
+      'input[name="reject-feedback-note"]',
+    ) as HTMLInputElement;
+    fireEvent.change(rejectInput, { target: { value: "b".repeat(501) } });
+    fireEvent.submit(container.querySelector("form.explore-feedback-form")!);
+    expect(onReject).not.toHaveBeenCalled();
+    expect(rejectInput).toHaveAttribute("aria-invalid", "true");
+    const rejectErrId = rejectInput.getAttribute("aria-describedby");
+    expect(rejectErrId).toBeTruthy();
+    expect(document.getElementById(rejectErrId!)).toHaveTextContent(
+      /en fazla 500 karakter/i,
+    );
+
+    // Defensive isMutating blocks programmatic form submission in Sub-state B
+    rerender(
+      <ExploreWorkspace
+        detail={approvalDetail}
+        session={approvalSession}
+        isMutating={true}
+        onApprove={vi.fn()}
+        onReject={onReject}
+        onReExplore={onReExplore}
+        now={FIXED_NOW}
+      />,
+    );
+    fireEvent.change(rejectInput, { target: { value: "geçerli not" } });
+    fireEvent.submit(container.querySelector("form.explore-feedback-form")!);
+    expect(onReject).not.toHaveBeenCalled();
+
+    // 2. Sub-state C: probation belonging to a DIFFERENT source_id does NOT trigger Sub-state D
+    const foreignProbation: ProbationStatusResponse = {
+      source_id: "src_other_source",
+      active_spec_version: 1,
+      graduation_state: "exploring",
+      probation_verified_runs: 0,
+      probation_required_runs: 2,
+      latest_failure: makeFailureVerification({ source_id: "src_other_source" }),
+      verifications: [],
+    };
+    const failedSession = makeSession({
+      source_id: "src_guard",
+      session_id: "exp_guard_fail",
+      state: "failed",
+      failure_reason: "Hata",
+    });
+
+    rerender(
+      <ExploreWorkspace
+        detail={makeDetail({
+          source_id: "src_guard",
+          active_spec_version: undefined,
+          latest_probation_failure: null,
+        })}
+        session={failedSession}
+        probation={foreignProbation}
+        onApprove={vi.fn()}
+        onReject={onReject}
+        onReExplore={onReExplore}
+        onDeleteSource={onDeleteSource}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(container.querySelector('[data-explore-state="failed"]')).not.toBeNull();
+    expect(container.querySelector('[data-explore-state="canary_failed"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Kaynağı sil" })).toBeNull();
+
+    const retryInput = container.querySelector(
+      'input[name="retry-feedback-note"]',
+    ) as HTMLInputElement;
+    fireEvent.change(retryInput, { target: { value: "c".repeat(501) } });
+    fireEvent.submit(container.querySelector("form.explore-feedback-form")!);
+    expect(onReExplore).not.toHaveBeenCalled();
+    expect(retryInput).toHaveAttribute("aria-invalid", "true");
+    const retryErrId = retryInput.getAttribute("aria-describedby");
+    expect(retryErrId).toBeTruthy();
+    expect(document.getElementById(retryErrId!)).toHaveTextContent(
+      /en fazla 500 karakter/i,
+    );
+
+    // 3. Sub-state D: >500 chars links aria-invalid + aria-describedby, blocks onReExplore
+    rerender(
+      <ExploreWorkspace
+        detail={makeDetail({
+          source_id: "src_guard",
+          active_spec_version: 1,
+          schema_locked: true,
+          latest_probation_failure: makeFailureVerification({ source_id: "src_guard" }),
+        })}
+        session={null}
+        onApprove={vi.fn()}
+        onReject={onReject}
+        onReExplore={onReExplore}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const reExploreInput = container.querySelector(
+      'input[name="reexplore-feedback-note"]',
+    ) as HTMLInputElement;
+    fireEvent.change(reExploreInput, { target: { value: "d".repeat(501) } });
+    fireEvent.submit(container.querySelector("form.explore-feedback-form")!);
+    expect(onReExplore).not.toHaveBeenCalled();
+    expect(reExploreInput).toHaveAttribute("aria-invalid", "true");
+    const reExploreErrId = reExploreInput.getAttribute("aria-describedby");
+    expect(reExploreErrId).toBeTruthy();
+    expect(document.getElementById(reExploreErrId!)).toHaveTextContent(
+      /en fazla 500 karakter/i,
+    );
+
+    // Defensive isMutating blocks programmatic form submission in Sub-state D
+    rerender(
+      <ExploreWorkspace
+        detail={makeDetail({
+          source_id: "src_guard",
+          active_spec_version: 1,
+          schema_locked: true,
+          latest_probation_failure: makeFailureVerification({ source_id: "src_guard" }),
+        })}
+        session={null}
+        isMutating={true}
+        onApprove={vi.fn()}
+        onReject={onReject}
+        onReExplore={onReExplore}
+        now={FIXED_NOW}
+      />,
+    );
+    fireEvent.change(reExploreInput, { target: { value: "geçerli" } });
+    fireEvent.submit(container.querySelector("form.explore-feedback-form")!);
+    expect(onReExplore).not.toHaveBeenCalled();
   });
 });
