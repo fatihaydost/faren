@@ -71,6 +71,7 @@ def test_model_target_and_router_config_reject_invalid_bounds() -> None:
     assert set(get_args(AttemptStatus)) == {
         "ok",
         "rate_limited",
+        "rate_limited_local",
         "server_error",
         "timeout",
         "connection_error",

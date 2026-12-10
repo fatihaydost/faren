@@ -1,8 +1,10 @@
-"""Tests for Retry-After parsing and deadline-aware pass-2 429 discipline (A3, R7e)."""
+"""Tests for Retry-After parsing, pass-2 429 discipline, and per-API-key RPM limiter (A3, R7e)."""
 
 from __future__ import annotations
 
 import asyncio
+import math
+import re
 import time
 from datetime import UTC, datetime, timedelta, timezone
 from email.utils import format_datetime
@@ -12,18 +14,26 @@ import pytest
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from faren.llm.fake import FakeInvocation, FakeLLM, FakeScriptedStep
+from faren.llm.guards import TokenBudgetTracker
 from faren.llm.models import (
     CircuitBreakerConfig,
     LLMChainExhaustedError,
+    LLMRouterError,
     ModelTarget,
     RouterConfig,
 )
 from faren.llm.openai_transport import OpenAICompatTransport
-from faren.llm.rate_limit import parse_retry_after
+from faren.llm.rate_limit import (
+    KeyedRpmLimiter,
+    LocalRpmLimitError,
+    api_key_fingerprint,
+    parse_retry_after,
+)
 from faren.llm.redaction import REDACTED_TOKEN
 from faren.llm.router import (
     LLMRouter,
     RawLLMOutcome,
+    TransportError,
     TransportRateLimitError,
     TransportStatusError,
 )
@@ -54,11 +64,17 @@ def _stub_target(
     )
 
 
-def _fake_target(name: str, *, timeout_s: float = 30.0) -> ModelTarget:
+def _fake_target(
+    name: str,
+    *,
+    api_key: str = "",
+    timeout_s: float = 30.0,
+) -> ModelTarget:
     return ModelTarget(
         name=name,
         provider="fake",
         model=f"fake/{name}",
+        api_key=SecretStr(api_key),
         timeout_s=timeout_s,
         max_tokens=256,
     )
@@ -123,6 +139,10 @@ def test_parse_retry_after_seconds_http_date_past_and_malformed() -> None:
         "not-a-date",
         "2026-12-10T12:00:10Z",
         "9" * 400,
+        "Fri, 31 Dec 9999 23:00:00 -0500",
+        "٥",
+        "٥.5",
+        "५",
     ):
         assert parse_retry_after(bad, now_utc=now) is None, f"Expected None for {bad!r}"
 
@@ -632,3 +652,490 @@ async def test_router_waits_for_short_retry_after_in_pass2_only_after_chain_exha
         assert stub2.request_count == 1
         assert sleep_calls_wire == [pytest.approx(0.05)]
         assert [a.status for a in res_wire.attempts] == ["rate_limited", "server_error", "ok"]
+
+
+def test_api_key_fingerprint_is_deterministic_prefixed_and_never_exposes_raw_key() -> None:
+    """api_key_fingerprint returns 'key:<12-hex>' deterministically without exposing raw keys."""
+    key_a = "sk-or-v1-SYNTHETIC-RPM-KEY-ALPHA-0001"
+    key_b = "sk-or-v1-SYNTHETIC-RPM-KEY-BETA-0002"
+
+    fp_a = api_key_fingerprint(key_a)
+    fp_a_repeat = api_key_fingerprint(key_a)
+    fp_b = api_key_fingerprint(key_b)
+    fp_empty = api_key_fingerprint("")
+
+    assert fp_a == fp_a_repeat
+    assert fp_a != fp_b
+    assert fp_a != fp_empty
+    for fp in (fp_a, fp_b, fp_empty):
+        assert re.fullmatch(r"key:[0-9a-f]{12}", fp) is not None
+    assert key_a not in fp_a
+    assert "ALPHA" not in fp_a
+    assert "sk-or" not in fp_a
+
+    with pytest.raises(TypeError):
+        api_key_fingerprint(12345)  # type: ignore[arg-type]
+
+
+async def test_keyed_rpm_limiter_enforces_rate_per_api_key_with_fake_clock() -> None:
+    """12 RPM (burst=2): calls 1-2 immediate, calls 3-5 sleep 5s each; distinct keys isolated."""
+    now = 100.0
+    sleep_calls: list[float] = []
+
+    def fake_clock() -> float:
+        return now
+
+    async def advancing_sleep(seconds: float) -> None:
+        nonlocal now
+        sleep_calls.append(seconds)
+        now += seconds
+
+    limiter = KeyedRpmLimiter(
+        12.0,
+        burst=2,
+        clock=fake_clock,
+        sleep_fn=advancing_sleep,
+    )
+
+    raw_key_a = "sk-or-v1-SYNTHETIC-BUCKET-ALPHA-1111"
+    raw_key_b = "sk-or-v1-SYNTHETIC-BUCKET-BETA-2222"
+    fp_a = api_key_fingerprint(raw_key_a)
+    fp_b = api_key_fingerprint(raw_key_b)
+
+    # Key A: 5 calls at 12 RPM (5s/token), burst=2 -> [0, 0, 5, 5, 5].
+    waits_a: list[float] = []
+    departures_a: list[float] = []
+    for _ in range(5):
+        waited = await limiter.acquire(fp_a)
+        waits_a.append(waited)
+        departures_a.append(now)
+
+    assert waits_a == [
+        pytest.approx(0.0),
+        pytest.approx(0.0),
+        pytest.approx(5.0),
+        pytest.approx(5.0),
+        pytest.approx(5.0),
+    ]
+    assert sleep_calls == [pytest.approx(5.0), pytest.approx(5.0), pytest.approx(5.0)]
+    assert departures_a == [
+        pytest.approx(100.0),
+        pytest.approx(100.0),
+        pytest.approx(105.0),
+        pytest.approx(110.0),
+        pytest.approx(115.0),
+    ]
+
+    # Key B has its own independent bucket -> first 2 calls are immediate at t=115.0!
+    sleep_calls_before_b = len(sleep_calls)
+    waits_b = [await limiter.acquire(fp_b), await limiter.acquire(fp_b)]
+    assert waits_b == [pytest.approx(0.0), pytest.approx(0.0)]
+    assert len(sleep_calls) == sleep_calls_before_b
+
+    # Raw API keys must NEVER appear in limiter dict keys or tracked_keys.
+    assert limiter.tracked_keys == frozenset({fp_a, fp_b})
+    for internal_val in limiter.__dict__.values():
+        if isinstance(internal_val, dict):
+            for key in internal_val:
+                assert raw_key_a not in str(key)
+                assert raw_key_b not in str(key)
+
+    # Steady-state rate proof: default burst=1 at 12 RPM leaves <= 12 requests in any 60s window.
+    now_steady = 0.0
+
+    def steady_clock() -> float:
+        return now_steady
+
+    async def steady_sleep(seconds: float) -> None:
+        nonlocal now_steady
+        now_steady += seconds
+
+    steady_limiter = KeyedRpmLimiter(12.0, clock=steady_clock, sleep_fn=steady_sleep)
+    steady_timestamps: list[float] = []
+    for _ in range(25):
+        await steady_limiter.acquire(fp_a)
+        steady_timestamps.append(now_steady)
+
+    for start_ts in steady_timestamps:
+        in_window = [ts for ts in steady_timestamps if start_ts <= ts < start_ts + 60.0]
+        assert len(in_window) <= 12
+
+    # Concurrent coroutines on the same key must NOT double-spend the burst!
+    now_conc = 500.0
+    conc_sleeps: list[float] = []
+
+    def conc_clock() -> float:
+        return now_conc
+
+    async def conc_sleep(seconds: float) -> None:
+        conc_sleeps.append(seconds)
+        await asyncio.sleep(0)
+
+    conc_limiter = KeyedRpmLimiter(
+        12.0,
+        burst=2,
+        clock=conc_clock,
+        sleep_fn=conc_sleep,
+    )
+    conc_waits = await asyncio.gather(
+        conc_limiter.acquire(fp_a),
+        conc_limiter.acquire(fp_a),
+        conc_limiter.acquire(fp_a),
+        conc_limiter.acquire(fp_a),
+    )
+    assert sorted(conc_waits) == [
+        pytest.approx(0.0),
+        pytest.approx(0.0),
+        pytest.approx(5.0),
+        pytest.approx(10.0),
+    ]
+    assert sorted(conc_sleeps) == [pytest.approx(5.0), pytest.approx(10.0)]
+
+    # Tight deadline raises LocalRpmLimitError immediately without sleeping or mutating bucket.
+    sleep_count_before_reject = len(conc_sleeps)
+    with pytest.raises(LocalRpmLimitError) as rpm_exc:
+        await conc_limiter.acquire(fp_a, deadline=now_conc + 2.0)
+    assert isinstance(rpm_exc.value, LLMRouterError)
+    assert not isinstance(rpm_exc.value, TransportError)
+    assert rpm_exc.value.wait_s == pytest.approx(15.0)
+    assert len(conc_sleeps) == sleep_count_before_reject
+
+    # Exact deadline boundary (wait_s == remaining) also rejects immediately without sleeping.
+    with pytest.raises(LocalRpmLimitError) as eq_exc:
+        await conc_limiter.acquire(fp_a, deadline=now_conc + 15.0)
+    assert eq_exc.value.wait_s == pytest.approx(15.0)
+    assert len(conc_sleeps) == sleep_count_before_reject
+
+    # Cancellation during sleep rolls back the uncontended reservation so token is not leaked.
+    now_cancel = 200.0
+    sleep_started = asyncio.Event()
+    release_sleep = asyncio.Event()
+
+    async def blocking_sleep(seconds: float) -> None:
+        _ = seconds
+        sleep_started.set()
+        await release_sleep.wait()
+
+    cancel_limiter = KeyedRpmLimiter(
+        6.0,
+        burst=1,
+        clock=lambda: now_cancel,
+        sleep_fn=blocking_sleep,
+    )
+    assert await cancel_limiter.acquire(fp_a) == pytest.approx(0.0)
+    waiter_task = asyncio.create_task(cancel_limiter.acquire(fp_a))
+    await sleep_started.wait()
+    waiter_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter_task
+    # Because waiter_task cancelled cleanly, next caller still sees 10.0s wait (not 20.0s!).
+    with pytest.raises(LocalRpmLimitError) as after_cancel:
+        await cancel_limiter.acquire(fp_a, deadline=now_cancel + 5.0)
+    assert after_cancel.value.wait_s == pytest.approx(10.0)
+
+    # Invalid constructor and acquire arguments raise ValueError.
+    for bad_rpm in (0, 0.0, -5.0, math.nan, math.inf, -math.inf, True, False):
+        with pytest.raises(ValueError):
+            KeyedRpmLimiter(bad_rpm)
+    for bad_burst in (0, -1, True, False):
+        with pytest.raises(ValueError):
+            KeyedRpmLimiter(12.0, burst=bad_burst)
+    with pytest.raises(ValueError):
+        await limiter.acquire("   ")
+    for bad_deadline in (math.nan, math.inf, -math.inf, True):
+        with pytest.raises(ValueError):
+            await limiter.acquire(fp_a, deadline=bad_deadline)
+
+
+async def test_router_with_rpm_limiter_respects_call_deadline_and_never_trips_circuit_breaker() -> (
+    None
+):
+    """Local RPM abort avoids oversleeping/network/budget, logs rate_limited_local, keeps CB OK."""
+    # Part 1: Single target at 6 RPM (10s/token, burst=1). Call 1 consumes burst token;
+    # Call 2 with call_deadline_s=2.0 aborts fast (0 sleep, 0 network, 0 budget, CB stays closed).
+    now = 1_000.0
+    sleep_calls: list[float] = []
+
+    def fake_clock() -> float:
+        return now
+
+    async def advancing_sleep(seconds: float) -> None:
+        nonlocal now
+        sleep_calls.append(seconds)
+        now += seconds
+
+    secret_a = "sk-or-v1-SYNTHETIC-ROUTER-RPM-A-9999"
+    target_a = _fake_target("rpm-primary", api_key=secret_a, timeout_s=30.0)
+
+    limiter = KeyedRpmLimiter(
+        6.0,
+        burst=1,
+        clock=fake_clock,
+        sleep_fn=advancing_sleep,
+    )
+    fake = FakeLLM(
+        responses={
+            "rpm-primary": [
+                _ok_outcome("first-call-ok"),
+                _ok_outcome("must-not-be-called"),
+            ]
+        }
+    )
+    budget = TokenBudgetTracker()
+    router = LLMRouter(
+        RouterConfig(
+            chains={"repairer": [target_a]},
+            circuit_breaker=CircuitBreakerConfig(failure_threshold=2, cooldown_seconds=60.0),
+            pass_backoff_s=0.05,
+            call_deadline_s=2.0,
+        ),
+        fake,
+        budget_tracker=budget,
+        clock=fake_clock,
+        sleep_fn=advancing_sleep,
+        rpm_limiter=limiter,
+    )
+
+    res1 = await router.complete_structured(
+        role="repairer",
+        messages=[{"role": "user", "content": "call 1"}],
+        response_model=_Reply,
+        budget_key="src_rpm_solo",
+        daily_token_budget=10_000,
+        call_deadline_s=2.0,
+    )
+    assert res1.parsed == _Reply(answer="first-call-ok")
+    assert fake.call_count == 1
+    assert sleep_calls == []
+    used_after_call1 = budget.used_today("src_rpm_solo")
+    assert used_after_call1 == 30
+
+    # Issue 3 consecutive calls while next token requires 10s > 2s deadline (> CB threshold=2!).
+    # Each call must abort immediately with 0 sleep, 0 network calls, 0 budget reserved,
+    # status="rate_limited_local", and NEVER trip the circuit breaker (b2)!
+    for idx in range(3):
+        with pytest.raises(LLMChainExhaustedError) as exc_info:
+            await router.complete_structured(
+                role="repairer",
+                messages=[{"role": "user", "content": f"blocked call {idx}"}],
+                response_model=_Reply,
+                budget_key="src_rpm_solo",
+                daily_token_budget=10_000,
+                call_deadline_s=2.0,
+            )
+        err = exc_info.value
+        assert [a.status for a in err.attempts] == ["rate_limited_local"]
+        assert err.attempts[0].error_type == "LocalRpmLimitError"
+        assert err.attempts[0].http_status is None
+        assert isinstance(err.last_exception, LocalRpmLimitError)
+        assert err.last_exception.wait_s == pytest.approx(10.0)
+        assert secret_a not in str(err)
+        assert secret_a not in (err.attempts[0].error_message or "")
+        assert router.circuit_breaker.is_open("rpm-primary") is False
+
+    assert fake.call_count == 1
+    assert sleep_calls == []
+    assert budget.used_today("src_rpm_solo") == used_after_call1
+    assert budget.reserved_today("src_rpm_solo") == 0
+
+    # Ordering proof: even with daily_token_budget=0 (which would raise BudgetExceededError if
+    # checked first), rpm_limiter.acquire runs BEFORE budget reservation and aborts with
+    # rate_limited_local instead of BudgetExceededError!
+    with pytest.raises(LLMChainExhaustedError) as zero_budget_exc:
+        await router.complete_structured(
+            role="repairer",
+            messages=[{"role": "user", "content": "rpm before budget"}],
+            response_model=_Reply,
+            budget_key="src_rpm_zero_budget",
+            daily_token_budget=0,
+            call_deadline_s=2.0,
+        )
+    assert [a.status for a in zero_budget_exc.value.attempts] == ["rate_limited_local"]
+    assert budget.reserved_today("src_rpm_zero_budget") == 0
+
+    # Part 2: Failover to secondary target holding a DIFFERENT API key succeeds immediately!
+    secret_b = "sk-or-v1-SYNTHETIC-ROUTER-RPM-B-8888"
+    target_b = _fake_target("rpm-secondary", api_key=secret_b, timeout_s=30.0)
+    fake_failover = FakeLLM(
+        responses={
+            "rpm-primary": [_ok_outcome("primary-unreachable")],
+            "rpm-secondary": [_ok_outcome("secondary-different-key-ok")],
+        }
+    )
+    router_failover = LLMRouter(
+        RouterConfig(
+            chains={"analyst": [target_a, target_b]},
+            circuit_breaker=CircuitBreakerConfig(failure_threshold=2, cooldown_seconds=60.0),
+            pass_backoff_s=0.05,
+            call_deadline_s=2.0,
+        ),
+        fake_failover,
+        clock=fake_clock,
+        sleep_fn=advancing_sleep,
+        rpm_limiter=limiter,
+    )
+    res_failover = await router_failover.complete_structured(
+        role="analyst",
+        messages=[{"role": "user", "content": "failover to key B"}],
+        response_model=_Reply,
+        budget_key="src_rpm_failover",
+        call_deadline_s=2.0,
+    )
+    assert res_failover.parsed == _Reply(answer="secondary-different-key-ok")
+    assert res_failover.target_name == "rpm-secondary"
+    assert [a.status for a in res_failover.attempts] == ["rate_limited_local", "ok"]
+    assert fake_failover.invocations_for("rpm-primary") == []
+    assert len(fake_failover.invocations_for("rpm-secondary")) == 1
+    assert sleep_calls == []
+    assert router_failover.circuit_breaker.is_open("rpm-primary") is False
+
+    # Part 3: Mixed chain where primary is locally RPM-denied and secondary gets 503 in pass 1 ->
+    # pass 2 skips primary cleanly (no extra rate_limited_local attempt) and retries secondary!
+    now_mix = 2_000.0
+    mix_sleeps: list[float] = []
+
+    def mix_clock() -> float:
+        return now_mix
+
+    async def mix_sleep(seconds: float) -> None:
+        nonlocal now_mix
+        mix_sleeps.append(seconds)
+        now_mix += seconds
+
+    # Pre-exhaust key A (burst=2 on 6 RPM -> 10s/token) so primary requires 10s wait > 3s deadline
+    # while key B has 2 immediate burst tokens for pass 1 (503) + pass 2 (200).
+    mix_limiter = KeyedRpmLimiter(6.0, burst=2, clock=mix_clock, sleep_fn=mix_sleep)
+    await mix_limiter.acquire(api_key_fingerprint(secret_a))
+    await mix_limiter.acquire(api_key_fingerprint(secret_a))
+
+    fake_mix = FakeLLM(
+        responses={
+            "rpm-primary": [_ok_outcome("unreachable")],
+            "rpm-secondary": [
+                TransportStatusError(503, "temp 503"),
+                _ok_outcome("secondary-pass2-ok"),
+            ],
+        }
+    )
+    router_mix = LLMRouter(
+        RouterConfig(
+            chains={"repairer": [target_a, target_b]},
+            pass_backoff_s=0.05,
+            call_deadline_s=3.0,
+        ),
+        fake_mix,
+        clock=mix_clock,
+        sleep_fn=mix_sleep,
+        rpm_limiter=mix_limiter,
+    )
+    res_mix = await router_mix.complete_structured(
+        role="repairer",
+        messages=[{"role": "user", "content": "mixed pass2"}],
+        response_model=_Reply,
+        budget_key="src_rpm_mix",
+        call_deadline_s=3.0,
+    )
+    assert res_mix.parsed == _Reply(answer="secondary-pass2-ok")
+    assert [a.target_name for a in res_mix.attempts] == [
+        "rpm-primary",
+        "rpm-secondary",
+        "rpm-secondary",
+    ]
+    assert [a.status for a in res_mix.attempts] == ["rate_limited_local", "server_error", "ok"]
+    assert mix_sleeps == [pytest.approx(0.05)]
+    assert router_mix.circuit_breaker.is_open("rpm-primary") is False
+
+    # Part 4: When RPM wait fits inside call_deadline_s, router sleeps and clamps attempt timeout!
+    now_wait = 3_000.0
+    wait_sleeps: list[float] = []
+
+    def wait_clock() -> float:
+        return now_wait
+
+    async def wait_sleep(seconds: float) -> None:
+        nonlocal now_wait
+        wait_sleeps.append(seconds)
+        now_wait += seconds
+
+    wait_limiter = KeyedRpmLimiter(30.0, burst=1, clock=wait_clock, sleep_fn=wait_sleep)
+    # 30 RPM -> 2.0s per token. Burn initial token; next call needs 2.0s < 5.0s deadline.
+    await wait_limiter.acquire(api_key_fingerprint(secret_a))
+    fake_wait = FakeLLM(responses={"rpm-primary": [_ok_outcome("waited-and-succeeded")]})
+    router_wait = LLMRouter(
+        RouterConfig(chains={"canary": [target_a]}, call_deadline_s=5.0),
+        fake_wait,
+        clock=wait_clock,
+        sleep_fn=wait_sleep,
+        rpm_limiter=wait_limiter,
+    )
+    res_wait = await router_wait.complete_structured(
+        role="canary",
+        messages=[{"role": "user", "content": "wait fits"}],
+        response_model=_Reply,
+        budget_key="src_rpm_wait_fits",
+        call_deadline_s=5.0,
+    )
+    assert res_wait.parsed == _Reply(answer="waited-and-succeeded")
+    assert wait_sleeps == [pytest.approx(2.0)]
+    # Attempt timeout MUST be clamped to remaining deadline AFTER the 2.0s RPM wait (5 - 2 = 3s).
+    assert fake_wait.invocations[0].timeout_s == pytest.approx(3.0)
+
+    # Part 5: Self-correction retry on the same target also honors rpm_limiter; when the
+    # follow-up token wait exceeds the remaining deadline, it aborts without tripping CB and
+    # fails over to secondary target with a distinct API key.
+    now_sc = 4_000.0
+    sc_sleeps: list[float] = []
+
+    def sc_clock() -> float:
+        return now_sc
+
+    async def sc_sleep(seconds: float) -> None:
+        nonlocal now_sc
+        sc_sleeps.append(seconds)
+        now_sc += seconds
+
+    sc_limiter = KeyedRpmLimiter(6.0, burst=1, clock=sc_clock, sleep_fn=sc_sleep)
+    fake_sc = FakeLLM(
+        responses={
+            "rpm-primary": [
+                RawLLMOutcome(
+                    text="not valid json",
+                    finish_reason="stop",
+                    prompt_tokens=20,
+                    completion_tokens=10,
+                    total_tokens=30,
+                ),
+                _ok_outcome("self-correction-unreachable"),
+            ],
+            "rpm-secondary": [_ok_outcome("secondary-after-sc-rpm-abort")],
+        }
+    )
+    router_sc = LLMRouter(
+        RouterConfig(
+            chains={"repairer": [target_a, target_b]},
+            max_self_corrections_per_call=1,
+            call_deadline_s=2.0,
+        ),
+        fake_sc,
+        clock=sc_clock,
+        sleep_fn=sc_sleep,
+        rpm_limiter=sc_limiter,
+    )
+    res_sc = await router_sc.complete_structured(
+        role="repairer",
+        messages=[{"role": "user", "content": "self-correction rpm check"}],
+        response_model=_Reply,
+        budget_key="src_rpm_sc",
+        call_deadline_s=2.0,
+    )
+    assert res_sc.parsed == _Reply(answer="secondary-after-sc-rpm-abort")
+    assert res_sc.target_name == "rpm-secondary"
+    assert [a.status for a in res_sc.attempts] == [
+        "validation_error",
+        "rate_limited_local",
+        "ok",
+    ]
+    assert len(fake_sc.invocations_for("rpm-primary")) == 1
+    assert len(fake_sc.invocations_for("rpm-secondary")) == 1
+    assert sc_sleeps == []
+    assert router_sc.circuit_breaker.is_open("rpm-primary") is False

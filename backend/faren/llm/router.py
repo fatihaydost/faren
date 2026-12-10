@@ -31,6 +31,11 @@ from faren.llm.models import (
     RouterConfig,
     RouterResult,
 )
+from faren.llm.rate_limit import (
+    KeyedRpmLimiter,
+    LocalRpmLimitError,
+    api_key_fingerprint,
+)
 
 _PERMANENT_CLIENT_ERROR_CODES: frozenset[int] = frozenset({401, 402, 404})
 DEFAULT_TELEMETRY_MAXLEN: int = 1000
@@ -296,9 +301,12 @@ def _is_target_eligible_for_pass2(
     permanent_failed_targets: set[str],
     circuit_breaker: CircuitBreaker,
     pass1_rate_limit_retry_at: dict[str, float | None],
+    pass1_local_rpm_denied: set[str],
     deadline: float,
 ) -> bool:
     if target_name in permanent_failed_targets:
+        return False
+    if target_name in pass1_local_rpm_denied:
         return False
     if circuit_breaker.is_open(target_name):
         return False
@@ -321,6 +329,7 @@ class LLMRouter:
         *,
         circuit_breaker: CircuitBreaker | None = None,
         sleep_fn: Callable[[float], Awaitable[None]] | None = None,
+        rpm_limiter: KeyedRpmLimiter | None = None,
     ) -> None:
         self._config: RouterConfig = config
         self._transport: LLMTransport = transport
@@ -331,6 +340,7 @@ class LLMRouter:
             clock=self._clock,
         )
         self._sleep: Callable[[float], Awaitable[None]] = sleep_fn or asyncio.sleep
+        self._rpm_limiter: KeyedRpmLimiter | None = rpm_limiter
         self._telemetry: deque[AttemptRecord] = deque(maxlen=DEFAULT_TELEMETRY_MAXLEN)
 
     @property
@@ -347,6 +357,11 @@ class LLMRouter:
     def circuit_breaker(self) -> CircuitBreaker:
         """Return the per-target circuit breaker."""
         return self._circuit_breaker
+
+    @property
+    def rpm_limiter(self) -> KeyedRpmLimiter | None:
+        """Return the optional per-API-key RPM token bucket limiter."""
+        return self._rpm_limiter
 
     @property
     def telemetry(self) -> list[AttemptRecord]:
@@ -412,6 +427,7 @@ class LLMRouter:
         self_corrections_used = 0
         last_error: str | Exception | None = None
         pass1_rate_limit_retry_at: dict[str, float | None] = {}
+        pass1_local_rpm_denied: set[str] = set()
         permanent_failed_targets: set[str] = set()
         deadline_exceeded = False
 
@@ -432,6 +448,7 @@ class LLMRouter:
                         permanent_failed_targets=permanent_failed_targets,
                         circuit_breaker=self._circuit_breaker,
                         pass1_rate_limit_retry_at=pass1_rate_limit_retry_at,
+                        pass1_local_rpm_denied=pass1_local_rpm_denied,
                         deadline=deadline,
                     )
                     for target in chain
@@ -452,6 +469,8 @@ class LLMRouter:
 
                 if pass_idx == 1:
                     if target.name in permanent_failed_targets:
+                        continue
+                    if target.name in pass1_local_rpm_denied:
                         continue
                     if self._circuit_breaker.is_open(target.name):
                         continue
@@ -506,6 +525,38 @@ class LLMRouter:
                         last_error = f"Call deadline of {effective_deadline_s:.3f}s exceeded"
                         deadline_exceeded = True
                         break
+
+                    # Acquire local per-API-key RPM token BEFORE budget reservation and network
+                    # invoke so deadline-rejected attempts never reserve budget or trip CB (b2).
+                    if self._rpm_limiter is not None:
+                        key_fp = api_key_fingerprint(target.api_key.get_secret_value())
+                        try:
+                            await self._rpm_limiter.acquire(key_fp, deadline=deadline)
+                        except LocalRpmLimitError as rpm_exc:
+                            rpm_record = AttemptRecord(
+                                role=role,
+                                budget_key=budget_key,
+                                target_name=target.name,
+                                provider=target.provider,
+                                model=target.model,
+                                attempt_number=len(attempts) + 1,
+                                status="rate_limited_local",
+                                used_fenced_fallback=use_fenced,
+                                error_type=type(rpm_exc).__name__,
+                                error_message=str(rpm_exc),
+                            )
+                            attempts.append(rpm_record)
+                            self._telemetry.append(rpm_record)
+                            last_error = rpm_exc
+                            if pass_idx == 0:
+                                pass1_local_rpm_denied.add(target.name)
+                            break
+
+                        remaining = deadline - self._clock()
+                        if remaining <= 0.0:
+                            last_error = f"Call deadline of {effective_deadline_s:.3f}s exceeded"
+                            deadline_exceeded = True
+                            break
 
                     attempt_timeout_s = min(target.timeout_s, remaining)
                     request_messages = _prepare_messages_for_target(
