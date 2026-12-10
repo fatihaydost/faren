@@ -48,6 +48,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "health.changed": "#/components/schemas/HealthChangedEvent",
         "explore.updated": "#/components/schemas/ExploreUpdatedEvent",
         "graduation.changed": "#/components/schemas/GraduationChangedEvent",
+        "analyst.completed": "#/components/schemas/AnalystCompletedEvent",
         "run.finished": "#/components/schemas/RunFinishedEvent",
     }
     expected_payload_by_event = {
@@ -59,6 +60,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "HealthChangedEvent": "#/components/schemas/HealthChangedPayload",
         "ExploreUpdatedEvent": "#/components/schemas/ExploreUpdatedPayload",
         "GraduationChangedEvent": "#/components/schemas/GraduationChangedPayload",
+        "AnalystCompletedEvent": "#/components/schemas/AnalystCompletedPayload",
         "RunFinishedEvent": "#/components/schemas/RunFinishedPayload",
     }
 

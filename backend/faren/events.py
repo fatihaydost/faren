@@ -14,10 +14,11 @@ from pydantic import (
     TypeAdapter,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
 from faren.ids import _DEFAULT_ULID, ULID_LENGTH, ULID_PATTERN, is_valid_ulid, new_ulid
-from faren.radar.models import GraduationState, HealthState, RunStatus
+from faren.radar.models import GraduationState, HealthState, RunStatus, RunTriggerKind
 from faren.time import UtcDatetime, validate_utc_datetime
 
 _EPOCH: datetime = datetime(1970, 1, 1, tzinfo=UTC)
@@ -31,6 +32,7 @@ SSEEventType = Literal[
     "health.changed",
     "explore.updated",
     "graduation.changed",
+    "analyst.completed",
     "run.finished",
 ]
 
@@ -44,7 +46,7 @@ ExploreSessionState = Literal[
 
 FetchEventStatus = Literal["ok", "fetch_error"]
 ExtractEventStatus = Literal["ok", "extractor_error", "validation_error", "timeout"]
-RunTriggerKind = Literal["manual"]
+AnalystCompletedStatus = Literal["ok", "fallback_host"]
 
 
 def _datetime_to_epoch_ms(dt: datetime) -> int:
@@ -240,6 +242,37 @@ class GraduationChangedPayload(BaseModel):
         return _reject_bool_and_non_finite(value)
 
 
+class AnalystCompletedPayload(BaseModel):
+    """Typed payload for ``analyst.completed`` SSE events (spec §3.9, M3)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    brief_id: str = Field(..., min_length=1)
+    alert_id: str | None = None
+    status: AnalystCompletedStatus
+    headline: str = Field(..., min_length=1, max_length=240)
+    item_count: int = Field(..., ge=0)
+    llm_calls: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+
+    @field_validator("brief_id", "headline")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("alert_id")
+    @classmethod
+    def _validate_alert_id(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "alert_id")
+        return value
+
+    @field_validator("item_count", "llm_calls", "total_tokens", mode="before")
+    @classmethod
+    def _validate_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
 class RunFinishedPayload(BaseModel):
     """Typed payload for ``run.finished`` SSE events."""
 
@@ -382,6 +415,28 @@ class GraduationChangedEvent(_SourceSSEEvent):
     payload: GraduationChangedPayload
 
 
+class AnalystCompletedEvent(_BaseSSEEvent):
+    """Typed ``analyst.completed`` SSE event envelope (radar-scoped and/or source-scoped)."""
+
+    source_id: str | None = None
+    run_id: str | None = None
+    type: Literal["analyst.completed"] = "analyst.completed"
+    payload: AnalystCompletedPayload
+
+    @field_validator("source_id", "run_id")
+    @classmethod
+    def _validate_optional_ids(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "identifier")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_scope(self) -> AnalystCompletedEvent:
+        if self.radar_id is None and self.source_id is None:
+            raise ValueError("AnalystCompletedEvent requires at least one of radar_id or source_id")
+        return self
+
+
 class RunFinishedEvent(_DomainSSEEvent):
     """Typed ``run.finished`` SSE event envelope."""
 
@@ -398,6 +453,7 @@ SSEEvent = Annotated[
     | HealthChangedEvent
     | ExploreUpdatedEvent
     | GraduationChangedEvent
+    | AnalystCompletedEvent
     | RunFinishedEvent,
     Field(discriminator="type"),
 ]
@@ -642,6 +698,41 @@ def make_graduation_changed_event(
     )
 
 
+def make_analyst_completed_event(
+    *,
+    brief_id: str,
+    alert_id: str | None = None,
+    status: AnalystCompletedStatus,
+    headline: str,
+    item_count: int,
+    llm_calls: int = 0,
+    total_tokens: int = 0,
+    radar_id: str | None = None,
+    source_id: str | None = None,
+    run_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> AnalystCompletedEvent:
+    """Build a typed ``analyst.completed`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return AnalystCompletedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=AnalystCompletedPayload(
+            brief_id=brief_id,
+            alert_id=alert_id,
+            status=status,
+            headline=headline,
+            item_count=item_count,
+            llm_calls=llm_calls,
+            total_tokens=total_tokens,
+        ),
+    )
+
+
 def make_run_finished_event(
     source_id: str,
     run_id: str,
@@ -676,6 +767,9 @@ def make_run_finished_event(
 
 
 __all__ = [
+    "AnalystCompletedEvent",
+    "AnalystCompletedPayload",
+    "AnalystCompletedStatus",
     "DiffComputedEvent",
     "DiffComputedPayload",
     "EventPublisher",
@@ -701,6 +795,7 @@ __all__ = [
     "SSEEvent",
     "SSEEventType",
     "SystemHeartbeatEvent",
+    "make_analyst_completed_event",
     "make_diff_computed_event",
     "make_explore_updated_event",
     "make_extract_completed_event",

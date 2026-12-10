@@ -46,6 +46,8 @@ from faren.api.dto import (
     SourceSummaryDTO,
 )
 from faren.events import (
+    AnalystCompletedEvent,
+    AnalystCompletedPayload,
     DiffComputedEvent,
     DiffComputedPayload,
     EventPublisher,
@@ -65,9 +67,11 @@ from faren.events import (
     RunFinishedPayload,
     RunStartedEvent,
     RunStartedPayload,
+    RunTriggerKind,
     SSEEvent,
     SSEEventType,
     SystemHeartbeatEvent,
+    make_analyst_completed_event,
     make_diff_computed_event,
     make_explore_updated_event,
     make_extract_completed_event,
@@ -92,6 +96,7 @@ EXPECTED_SSE_EVENT_TYPES: tuple[str, ...] = (
     "health.changed",
     "explore.updated",
     "graduation.changed",
+    "analyst.completed",
     "run.finished",
 )
 
@@ -227,6 +232,11 @@ def test_sse_event_discriminated_union_validates_per_type_payload_and_utc_ts() -
     assert api_make_heartbeat_event is make_heartbeat_event
     assert EventPublisher is events_models_module.EventPublisher
     assert parse_sse_event is events_models_module.parse_sse_event
+    assert AnalystCompletedEvent is events_models_module.AnalystCompletedEvent
+    assert AnalystCompletedPayload is events_models_module.AnalystCompletedPayload
+    assert make_analyst_completed_event is events_models_module.make_analyst_completed_event
+    assert RunTriggerKind is events_models_module.RunTriggerKind
+    assert get_args(RunTriggerKind) == ("manual", "scheduled")
     assert get_args(SSEEventType) == EXPECTED_SSE_EVENT_TYPES
     assert get_args(ExploreSessionState) == get_args(RepoExploreSessionState)
 
@@ -311,6 +321,22 @@ def test_sse_event_discriminated_union_validates_per_type_payload_and_utc_ts() -
                 now=ts,
             ),
             GraduationChangedEvent,
+        ),
+        (
+            make_analyst_completed_event(
+                brief_id="brf_1",
+                alert_id="alt_1",
+                status="ok",
+                headline="Burs İlanları: 2 yeni kayıt",
+                item_count=2,
+                llm_calls=1,
+                total_tokens=450,
+                radar_id="rad_1",
+                source_id="src_1",
+                run_id="run_1",
+                now=ts,
+            ),
+            AnalystCompletedEvent,
         ),
         (
             make_run_finished_event(
@@ -655,8 +681,8 @@ def test_sse_event_rejects_unknown_type_wrong_version_and_invalid_ulid() -> None
             f'"payload": {{"spec_version": 1, "trigger": "manual"}}}}'
         )
 
-    # Unknown or deferred (non-M1) event types are rejected.
-    for unknown_type in ("unknown.event", "repair.started", "analyst.completed"):
+    # Unknown or deferred (non-M3) event types are rejected.
+    for unknown_type in ("unknown.event", "repair.started", "action.pending"):
         with pytest.raises(ValidationError):
             parse_sse_event(
                 {
@@ -708,7 +734,7 @@ def test_sse_event_rejects_unknown_type_wrong_version_and_invalid_ulid() -> None
     union_schema = TypeAdapter(SSEEvent).json_schema(mode="serialization")
     assert union_schema["discriminator"]["propertyName"] == "type"
     assert set(union_schema["discriminator"]["mapping"].keys()) == set(EXPECTED_SSE_EVENT_TYPES)
-    assert len(union_schema["oneOf"]) == 9
+    assert len(union_schema["oneOf"]) == 10
 
 
 def test_m1_api_dtos_freeze_and_validate_contracts() -> None:
@@ -1123,4 +1149,164 @@ def test_explore_updated_and_graduation_changed_sse_events_roundtrip() -> None:
             probation_required_runs=2,
             reason="approved",
             now=naive_dt,
+        )
+
+
+def test_analyst_completed_and_scheduled_run_started_sse_events() -> None:
+    """M3 analyst.completed and scheduled run.started validate scope, payloads, & round-trip."""
+    ts = datetime(2026, 12, 11, 14, 0, 0, tzinfo=UTC)
+    plus_three = datetime(2026, 12, 11, 17, 0, 0, tzinfo=timezone(timedelta(hours=3)))
+
+    # 1. RunStartedPayload accepts trigger="scheduled" alongside trigger="manual".
+    sched_started = make_run_started_event(
+        "src_1",
+        "run_sched_1",
+        spec_version=1,
+        trigger="scheduled",
+        radar_id="rad_1",
+        now=plus_three,
+    )
+    assert sched_started.payload.trigger == "scheduled"
+    assert sched_started.radar_id == "rad_1"
+    assert sched_started.ts == ts
+    assert parse_sse_event(sched_started.model_dump_json()) == sched_started
+    with pytest.raises(ValidationError):
+        RunStartedPayload.model_validate({"spec_version": 1, "trigger": "cron"})
+
+    # 2. analyst.completed works with radar_id-only (batch), source_id-only (standalone), or both.
+    radar_only = make_analyst_completed_event(
+        brief_id="brf_rad",
+        alert_id="alt_rad",
+        status="ok",
+        headline="Burs Radarı: 2 kaynakta 3 yeni kayıt",
+        item_count=3,
+        llm_calls=1,
+        total_tokens=910,
+        radar_id="rad_1",
+        source_id=None,
+        run_id=None,
+        now=plus_three,
+    )
+    assert isinstance(radar_only, AnalystCompletedEvent)
+    assert radar_only.type == "analyst.completed"
+    assert radar_only.radar_id == "rad_1"
+    assert radar_only.source_id is None
+    assert radar_only.run_id is None
+    assert radar_only.ts == ts
+    assert parse_sse_event(radar_only.model_dump_json()) == radar_only
+
+    source_only = make_analyst_completed_event(
+        brief_id="brf_src",
+        alert_id=None,
+        status="fallback_host",
+        headline="KBU Duyurular: 1 yeni kayıt",
+        item_count=1,
+        source_id="src_1",
+        run_id="run_1",
+        now=ts,
+    )
+    assert source_only.radar_id is None
+    assert source_only.source_id == "src_1"
+    assert source_only.payload.alert_id is None
+    assert source_only.payload.status == "fallback_host"
+    assert source_only.payload.llm_calls == 0
+    assert source_only.payload.total_tokens == 0
+    assert parse_sse_event(source_only.model_dump_json()) == source_only
+
+    # 3. Missing BOTH radar_id and source_id is rejected.
+    with pytest.raises(ValidationError, match="radar_id or source_id"):
+        make_analyst_completed_event(
+            brief_id="brf_orphan",
+            alert_id=None,
+            status="fallback_host",
+            headline="Başlık",
+            item_count=0,
+            radar_id=None,
+            source_id=None,
+            run_id=None,
+            now=ts,
+        )
+
+    # 4. Payload & envelope validation: blank strings, >240 headline, pending, bools, negatives.
+    with pytest.raises(ValidationError):
+        AnalystCompletedPayload(
+            brief_id="   ",
+            status="ok",
+            headline="Başlık",
+            item_count=1,
+        )
+    with pytest.raises(ValidationError):
+        AnalystCompletedPayload(
+            brief_id="brf_1",
+            alert_id="   ",
+            status="ok",
+            headline="Başlık",
+            item_count=1,
+        )
+    with pytest.raises(ValidationError):
+        AnalystCompletedPayload.model_validate(
+            {
+                "brief_id": "brf_1",
+                "status": "pending",
+                "headline": "Başlık",
+                "item_count": 1,
+            }
+        )
+    with pytest.raises(ValidationError):
+        AnalystCompletedPayload(
+            brief_id="brf_1",
+            status="ok",
+            headline="   ",
+            item_count=1,
+        )
+    with pytest.raises(ValidationError):
+        AnalystCompletedPayload(
+            brief_id="brf_1",
+            status="ok",
+            headline="a" * 241,
+            item_count=1,
+        )
+    for bad_field in ("item_count", "llm_calls", "total_tokens"):
+        for bad_val in (True, False, -1):
+            kwargs: dict[str, Any] = {
+                "brief_id": "brf_1",
+                "status": "ok",
+                "headline": "Başlık",
+                "item_count": 1,
+                "llm_calls": 0,
+                "total_tokens": 0,
+            }
+            kwargs[bad_field] = bad_val
+            with pytest.raises(ValidationError):
+                AnalystCompletedPayload(**kwargs)
+
+    # Blank source_id / run_id / radar_id rejected, naive now rejected.
+    bad_scope_cases: tuple[tuple[str | None, str | None, str | None], ...] = (
+        ("   ", "src_1", None),
+        ("rad_1", "   ", None),
+        ("rad_1", None, "   "),
+    )
+    for bad_radar_id, bad_source_id, bad_run_id in bad_scope_cases:
+        with pytest.raises(ValidationError):
+            make_analyst_completed_event(
+                brief_id="brf_1",
+                alert_id="alt_1",
+                status="ok",
+                headline="Başlık",
+                item_count=1,
+                radar_id=bad_radar_id,
+                source_id=bad_source_id,
+                run_id=bad_run_id,
+                now=ts,
+            )
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        make_analyst_completed_event(
+            brief_id="brf_1",
+            alert_id="alt_1",
+            status="ok",
+            headline="Başlık",
+            item_count=1,
+            radar_id="rad_1",
+            now=datetime(2026, 12, 11, 14, 0, 0),
         )
