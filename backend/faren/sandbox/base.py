@@ -30,6 +30,7 @@ SandboxStatus = Literal[
     "validation_error",
     "oversized_output",
     "transport_error",
+    "sandbox_unavailable",
 ]
 SandboxLogLevel = Literal["debug", "info", "warn", "error"]
 

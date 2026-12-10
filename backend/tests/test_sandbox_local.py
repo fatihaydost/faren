@@ -118,7 +118,7 @@ def test_sandbox_request_and_result_match_adr_001_and_reject_invalid_bounds() ->
     assert SnapshotReader is sandbox_base.SnapshotReader
     assert LocalTestRunner is local_runner_module.LocalTestRunner
 
-    # Exact 1:1 ADR-001 §7 literal unions (C3).
+    # Exact 1:1 ADR-001 §7 + M2a sandbox_unavailable literal unions (C3, A7).
     assert get_args(SandboxStatus) == (
         "ok",
         "timeout",
@@ -127,6 +127,7 @@ def test_sandbox_request_and_result_match_adr_001_and_reject_invalid_bounds() ->
         "validation_error",
         "oversized_output",
         "transport_error",
+        "sandbox_unavailable",
     )
     assert get_args(SandboxLogLevel) == ("debug", "info", "warn", "error")
 
