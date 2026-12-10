@@ -12,7 +12,7 @@
 - `docs/spec/architecture.md` (Approved v1.4, §1.3, §2.2, §3.9, §6 M1b)
 - `docs/design/M1-live-table.md` (Fable-locked layout, states, tokens, and `prefers-color-scheme` contract)
 - `docs/brand/brand-identity/faren/kit/A/tokens/tokens.css` & `logo/`
-- Visual reference CSS & markup patterns: `<local-design-preview-dir>/` (read-only reference outside repo)
+- Visual reference PNGs (in-repo): `docs/design/m1b-reference/` (`option-a-desktop.png`, `option-a-changes-desktop.png`, `option-a-mobile.png`, `option-b-desktop.png`, `states-desktop.png`, `states-dark-desktop.png`) (`n1`)
 
 **Hard Constraints (Checked on Every Task & Final Gate):**
 - **ZERO backend or OpenAPI changes:** `git diff --stat main...HEAD -- backend/ frontend/openapi.json frontend/src/api/generated.ts` MUST be empty.
@@ -90,13 +90,13 @@
   - `formatFieldValue(value: unknown, field: FieldDef): string` — formats `int`/`float` (`tr-TR` grouping), `date` (`formatDateTr`), `bool` (`Evet`/`Hayır`), nullish (`—`).
 - Produces in `recordView.ts`:
   - `deriveTableColumns(schema: RecordSchema, recordKey: readonly string[])` — selects primary title field, optional external URL field, and tracked display columns (`track_changes === true`, excluding key/title/url so untracked fields like `views_text` never clutter the table).
-  - `deriveLatestRunDiffs(events: readonly ChangeEventDTO[])` — extracts the most recent run's per-record change map (`kind: "new" | "changed" | "gone"`, `changedFields`, `before`, `after`), latest-run summary counts (`{ newCount, changedCount, goneCount, total }`), and detects latest-run `incident` (`key_drift` | `consecutive_suspect_escalation`) or `bulk_summary` (`bulk_rotation`) metadata cleanly.
-  - `filterRecords(records, { query, filter, latestRunDiffs })` — supports `all` (`Tümü`), `changed` (`Değişenler` = `new` or `changed` in latest run), `gone` (`Kalkanlar` = `record.status === "gone"`), and Turkish case-insensitive search (`toLocaleLowerCase("tr-TR")`) across title, `record_key`, and tracked fields.
+  - `deriveLatestRunDiffs(events: readonly ChangeEventDTO[], lastRunAt: string | null)` — compares the newest change-event group's `created_at` against `detail.last_run_at` (both written from the exact same `finished_at` UTC timestamp in `orchestrator.py` Stage 5, compared via normalized ISO timestamp equality). Returns `{ isFromLatestRun: boolean, latestChangeAt: string | null, byRecordKey, summary: { newCount, changedCount, goneCount, total }, latestIncident, latestBulkSummary }`. **Crucial (`C1`):** when `isFromLatestRun === false` (e.g., a `v2` change run was followed by a no-change run), `byRecordKey` for live-table highlights MUST be empty (zero accent bars / zero inline diffs on rows), and the toolbar summary MUST NOT display `"Son kontrolde:"` (instead renders a muted non-accented `"Son değişiklik <zaman>"` jump to `Değişiklikler`, or stays hidden).
+  - `filterRecords(records, { query, filter, latestRunDiffs })` — supports `all` (`Tümü`), `changed` (`Değişenler` = `new` or `changed` in the latest run when `isFromLatestRun` is true), `gone` (`Kalkanlar` = `record.status === "gone"`), and Turkish case-insensitive search (`toLocaleLowerCase("tr-TR")`) across title, `record_key`, and tracked fields.
   - `groupEventsByRun(events: readonly ChangeEventDTO[])` — groups change feed chronologically by `run_id` preserving newest-first order.
-  - `deriveSourceOperationalState(detail, events, sseStatus)` — deterministic derivation of all 7 operational states (SSE disconnected, key-drift `needs_attention`, consecutive-suspect `needs_attention`, `suspect`/stale, `bulk_summary`, silent baseline, pre-first-run empty, `fetch_error` while `healthy`).
+  - `deriveSourceOperationalState(detail, events, sseStatus)` — deterministic derivation of all 7 operational states (SSE disconnected, key-drift `needs_attention`, consecutive-suspect `needs_attention`, `suspect`/stale, `bulk_summary`, silent baseline, pre-first-run empty, `fetch_error` / `interrupted` while `healthy` (`n2`)).
 
 **Steps:**
-- [ ] **Step 1:** Write comprehensive failing unit tests in `frontend/src/lib/recordView.test.ts` covering all 7 operational states, `isSafeHttpUrl` XSS protocol rejection (`javascript:`, `data:`), `views_text` (`track_changes: false`) exclusion, Turkish search (`İ`/`ı`/`Ş`/`ğ`), latest-run summary counts (`1 yeni · 2 değişti · 1 kalktı`), and `run_id` grouping.
+- [ ] **Step 1:** Write comprehensive failing unit tests in `frontend/src/lib/recordView.test.ts` covering all 7 operational states (including `last_run_status === "interrupted"`), `isSafeHttpUrl` XSS protocol rejection (`javascript:`, `data:`), `views_text` (`track_changes: false`) exclusion, Turkish search (`İ`/`ı`/`Ş`/`ğ`), latest-run summary counts (`1 yeni · 2 değişti · 1 kalktı`), **`C1` no-change run after `v2` run** (verifying `isFromLatestRun === false`, empty row-highlight map, and no `"Son kontrolde"` claim), and `run_id` grouping.
 - [ ] **Step 2:** Run `npm test -- src/lib/recordView.test.ts` and verify FAIL.
 - [ ] **Step 3:** Implement `frontend/src/lib/format.ts` and `frontend/src/lib/recordView.ts`.
 - [ ] **Step 4:** Verify `npm test -- src/lib/recordView.test.ts && npm run typecheck` pass.
@@ -163,7 +163,7 @@
   2. Key drift (`needs_attention` + `key_drift` — explicit M1 recovery note that site keys must return; manual `rebaseline` arrives in M4; prior records preserved)
   3. Consecutive suspect escalation (`needs_attention` + `consecutive_suspect_escalation` — 3 consecutive extraction/empty failures, prior records preserved)
   4. Suspect/stale (`suspect` + `is_stale` — current count `N/3`, diff skipped, prior records preserved)
-  5. Fetch error (`last_run_status === "fetch_error"` — health remains `Sağlıklı`, shows sanitized single-line `last_error_message` in monospace box, confirms no drift counted)
+  5. Fetch error / interrupted run (`last_run_status === "fetch_error"` or `"interrupted"`, `n2`) — health remains `Sağlıklı`, shows sanitized single-line `last_error_message` in monospace box, confirms no drift counted
   6. Run conflict / API error (`409` quiet info notice or transient error retry notice)
 
 **Steps:**
@@ -178,12 +178,12 @@
 ### Task 7: Live Records Table, Mobile Cards, Search/Filter Toolbar & Clickable Summary Bar
 
 **Files:**
-- Create: `frontend/src/components/RecordsToolbar.tsx` (search box + `Tümü` / `Değişenler` / `Kalkanlar` segmented filter + Fable-locked clickable latest-run summary `"Son kontrolde: 1 yeni · 2 değişti · 1 kalktı"` on right of desktop toolbar / single line below filters on mobile, calling `onOpenChanges()` on click)
-- Create: `frontend/src/components/RecordsTable.tsx` (desktop hairline `<table>` + mobile `<ul class="cards">` sharing exact diff/state semantics: `2px` `--mark` left accent on `new`/`changed`, inline `before → after` diff with subtle `--change-bg` highlight, muted struck-through `gone` rows, safe external URL icon button, stale footer `"Bu kayıtlar ... son sağlıklı kontrolden"`, and `"Daha fazla yükle"` cursor pagination button, plus quiet pre-first-run empty state & zero-search-match state)
+- Create: `frontend/src/components/RecordsToolbar.tsx` (search box + `Tümü` / `Değişenler` / `Kalkanlar` segmented filter + Fable-locked clickable summary on right of desktop toolbar / single line below filters on mobile, calling `onOpenChanges()` on click: displays `"Son kontrolde: 1 yeni · 2 değişti · 1 kalktı"` ONLY when `isFromLatestRun === true`, and switches to muted `"Son değişiklik <zaman>"` when a newer no-change run occurred (`C1`); when `hasMoreRecords` (`next_cursor !== null`), clearly labels loaded-page filter scope `"Yüklenenler içinde"` or omits exact filtered subset counts so unloaded records are not misrepresented (`n3`)).
+- Create: `frontend/src/components/RecordsTable.tsx` (desktop hairline `<table>` + mobile `<ul class="cards">` sharing exact diff/state semantics: `2px` `--mark` left accent on `new`/`changed` ONLY when `isFromLatestRun === true`, inline `before → after` diff with subtle `--change-bg` highlight, muted struck-through `gone` rows, safe external URL icon button, stale footer `"Bu kayıtlar ... son sağlıklı kontrolden"`, and `"Daha fazla yükle"` cursor pagination button, plus quiet pre-first-run empty state & zero-search-match state)
 - Create: `frontend/src/components/RecordsTable.test.tsx`
 
 **Steps:**
-- [ ] **Step 1:** Write failing tests in `frontend/src/components/RecordsTable.test.tsx` covering: baseline rendering (zero accent bars), `v1 -> v2` diffs (`new`, `changed` inline `old -> new`, `gone` struck-through), `views_text` hidden, unsafe `javascript:` URL NOT rendered as link, toolbar search + filter buttons (`Tümü` / `Değişenler` / `Kalkanlar`), clickable summary bar invoking `onOpenChanges`, stale footer text, pre-first-run empty state with CTA, and `Daha fazla yükle` cursor button.
+- [ ] **Step 1:** Write failing tests in `frontend/src/components/RecordsTable.test.tsx` covering: baseline rendering (zero accent bars), `v1 -> v2` diffs (`new`, `changed` inline `old -> new`, `gone` struck-through), **`C1` post-`v2` no-change run** (no `"Son kontrolde"` summary and zero row accent bars; muted `"Son değişiklik ..."` link still jumps to `Değişiklikler`), `views_text` hidden, unsafe `javascript:` URL NOT rendered as link, toolbar search + filter buttons (`Tümü` / `Değişenler` / `Kalkanlar`) + `hasMoreRecords` loaded-scope indicator (`n3`), clickable summary bar invoking `onOpenChanges`, stale footer text, pre-first-run empty state with CTA, and `Daha fazla yükle` cursor button.
 - [ ] **Step 2:** Run `npm test -- src/components/RecordsTable.test.tsx` and verify FAIL.
 - [ ] **Step 3:** Implement `RecordsToolbar.tsx` and `RecordsTable.tsx`.
 - [ ] **Step 4:** Verify `npm test -- src/components/RecordsTable.test.tsx && npm run typecheck` pass.
@@ -248,20 +248,24 @@
 2. **Brave DevTools MCP Verification — BOTH Themes (`light` default AND `prefers-color-scheme: dark` emulation) × BOTH Viewports (`1440×900` desktop AND `360×800` mobile):**
    - Inspect network requests: **0 external requests** (every asset from `127.0.0.1:5173`, local `.woff2` loaded with `200`, `document.fonts` confirms `Atkinson Hyperlegible Next` `400`/`600`/`700` `loaded`).
    - Inspect console messages: **0 console errors, 0 uncaught exceptions**.
-   - Live interactive scenario walkthrough (no manual page refresh!):
+   - Live interactive scenario walkthrough (no manual page refresh! Switch modes via `POST http://127.0.0.1:8765/_fixture/mode` with `{"mode": "..."}` (`C2`); reset back to `v1` + trigger run between fault scenarios so states never mix!):
      - Pre-first-run / `v1` baseline → click `Şimdi kontrol et` → verify silent baseline (`6` active records, `0` changes, zero accent bars).
-     - Switch fixture to `v2` (`POST http://127.0.0.1:8765/__fixture/mode`) → trigger run → verify live SSE update renders `1 yeni · 2 değişti · 1 kalktı` summary bar, `2px` left bars, inline `before → after` diffs, and clicking summary opens `Değişiklikler`.
-     - Switch fixture to `v3-keydrift` → trigger run → verify `İlgilenmeniz gerekiyor` + M1 recovery banner + prior records preserved (`<= 1` incident event).
-     - Switch fixture to `v3-empty` → trigger run → verify `Şüpheli` + `Bayat` banner + prior records preserved.
-     - Switch fixture to `bulk-rotation` → trigger run → verify single `bulk_summary` card in `Değişiklikler` + `Sağlıklı`.
-     - Switch fixture to `fetch-error` → trigger run → verify `Kontrol başarısız` notice + sanitized `last_error_message` while `Sağlıklı` preserved.
+     - Switch fixture to `v2` → trigger run → verify live SSE update renders `Son kontrolde: 1 yeni · 2 değişti · 1 kalktı` summary bar, `2px` left bars, inline `before → after` diffs, and clicking summary opens `Değişiklikler`.
+     - Trigger a second no-change run on `v2` (`C1`) → verify `"Son kontrolde"` and row accent bars clear cleanly, replaced by quiet `"Son değişiklik <zaman>"` link.
+     - Switch fixture to `v3_keydrift` → trigger run → verify `İlgilenmeniz gerekiyor` + M1 recovery banner + prior records preserved (`<= 1` incident event).
+     - Reset fixture to `v1` → trigger run → verify recovery back to `Sağlıklı`.
+     - Switch fixture to `v3_empty` → trigger 3 consecutive runs (`C2`) → verify `1/3` and `2/3` show `Şüpheli` + `Bayat` with prior records preserved, and `3/3` escalates to `İlgilenmeniz gerekiyor` (`consecutive_suspect_escalation`, single incident).
+     - Reset fixture to `v1` → trigger run → verify full recovery back to `Sağlıklı`.
+     - Switch fixture to `v3_layout` → trigger run → verify `Şüpheli` + `Bayat` (diff skipped, prior records preserved) → reset to `v1` + run → verify `Sağlıklı`.
+     - Switch fixture to `bulk_rotation` → trigger run → verify single `bulk_summary` card in `Değişiklikler` + `Sağlıklı`.
+     - Switch fixture to `fetch_error_403` (and `fetch_error_429` or `fetch_error_timeout`) → trigger run → verify `Kontrol başarısız` notice + sanitized single-line `last_error_message` while `Sağlıklı` preserved.
      - Simulate SSE disconnect & reconnect (restart API or toggle offline) → verify `Bağlantı kesildi` banner and zero lost changes on reconnect.
    - Automated DOM measurements in BOTH themes and BOTH viewports:
      - `scrollWidth <= clientWidth` (0 horizontal overflow at `360px` and `1440px`).
      - Every visible interactive control (`button`, `a`, `input`) has `height >= 44px` (or `width >= 44px && height >= 44px` for icon buttons).
      - Zero elements render normal text in `#E0304E`; dark-mode diff highlight and `#F8606F` contrast verified visually from saved screenshots in `scratch/m1b-verify/`.
 3. **Firefox (`tr-TR`) Verification:** Open the live app in headless/scripted Firefox (`LC_ALL=tr_TR.UTF-8` / `tr-TR` locale) in both light and dark color schemes, verify Turkish date/number formatting, font rendering, zero console errors, zero external requests, and capture verification screenshots.
-4. **Real-Phone Readiness (`adb reverse`):** Check `adb devices`; if a physical Android phone is attached, run `adb reverse tcp:5173 tcp:5173 && adb reverse tcp:8000 tcp:8000` and verify live access + dark-mode contrast without loosening localhost guards; if no phone is attached, verify `360×800` touch emulation in both themes and note the exact `adb reverse` command for Fatih's manual phone check.
+4. **Real-Phone Readiness (`adb reverse`, `n4`):** Check `adb devices`; if a physical Android phone is attached, run `adb reverse tcp:5173 tcp:5173 && adb reverse tcp:8000 tcp:8000` and verify live access + dark-mode diff highlight / `#F8606F` contrast without loosening localhost guards; if NO physical phone is attached, explicitly keep real-phone verification as an **open item for Fatih in `STATUS.md`** (do NOT mark real-phone check done!).
 5. **Final Gate Commands:**
    ```bash
    cd <worktree>

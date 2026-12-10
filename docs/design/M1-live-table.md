@@ -1,7 +1,7 @@
 # Faren — M1b Live Table & Change Feed Design Specification
 
-- **Status:** Approved (`Fable kararı, sahip vetosu açık` — Fable 5.2 decision under owner delegation on 2026-12-10; owner veto remains open)
-- **Visual Reference:** M1b v2 static previews (`scratch/m1b-previews-v2/`, crafted by Opus 5.5 Medium and visually verified across desktop `1440×900` and mobile `360×800` in light & dark themes, 0 external requests, 0 console errors, 0 horizontal overflow, 0 `<44px` tap targets)
+- **Status:** Approved (`Fable kararı, sahip vetosu açık` — Fable 5.2 decision under owner delegation on 2026-12-10; plan & design `APPROVE` with C1/C2 + n1–n4 applied; owner veto remains open)
+- **Visual Reference (In-Repo):** `docs/design/m1b-reference/` (`option-a-desktop.png`, `option-a-changes-desktop.png`, `option-a-mobile.png`, `option-b-desktop.png`, `states-desktop.png`, `states-dark-desktop.png` — crafted by Opus 5.5 Medium and visually verified across `1440×900` and `360×800` in light & dark themes, 0 external requests, 0 console errors, 0 horizontal overflow, 0 `<44px` tap targets)
 - **Brand Kit:** Set A (`Offset`) — `docs/brand/brand-identity/faren/kit/A/` (`#1D4B43` Spruce, `#F4F6F5` Stone, `#E0304E` Crimson-Vermilion mark/signal, `#BE1A3C` accessible light accent text, `#F8606F` dark accent, `#AF3925` light danger, `#FE846E` dark danger)
 - **Typography:** Self-hosted `Atkinson Hyperlegible Next` (OFL-1.1, weights `400`, `600`, `700`, converted to `.woff2` in `frontend/public/fonts/`), tabular figures (`font-variant-numeric: tabular-nums`) for keys, dates, counts, and numeric values. Zero CDN requests.
 - **UI Copy Language:** Turkish (`<html lang="tr">`, `tr-TR` locale formatting for dates, timestamps, and numbers).
@@ -32,8 +32,11 @@
   1. `Kayıtlar` + live count (`total_count` of current view / active+gone records)
   2. `Değişiklikler` + live change-event count (`total_count` from `/change-events`)
 - **Records Toolbar (`Kayıtlar` tab):**
-  - Left: search input (`44px` height, `300px` desktop / `100%` mobile, client-side filter over loaded records by title/key/tracked fields) + quiet segmented filter (`Tümü`, `Değişenler`, `Kalkanlar`, `min-height: 44px`, only active button bordered).
-  - **Right (Option B addition locked by Fable):** single-line latest-run change summary (`Son kontrolde: 1 yeni · 2 değişti · 1 kalktı` — showing only non-zero parts when the latest run produced record diffs).
+  - Left: search input (`44px` height, `300px` desktop / `100%` mobile, client-side filter over loaded records by title/key/tracked fields) + quiet segmented filter (`Tümü`, `Değişenler`, `Kalkanlar`, `min-height: 44px`, only active button bordered). When `next_cursor !== null` (unloaded pages exist), clearly label loaded-page scope (`Yüklenenler içinde`) or omit exact counts for filtered subsets so unloaded records are never misrepresented (`n3`).
+  - **Right (Option B addition locked by Fable + C1 latest-run truth rule):**
+    - Verified in `backend/faren/sources/orchestrator.py`: Stage 5 writes the exact same UTC `finished_at` to `ChangeEvent.created_at` and `Source.last_run_at`.
+    - **When the most recent change-event group matches `detail.last_run_at`** (the latest run genuinely produced record diffs): display the clickable summary `Son kontrolde: 1 yeni · 2 değişti · 1 kalktı` (showing only non-zero parts) AND highlight those rows in the Live Table (`2px` `--mark` left bar + inline `before → after` diff).
+    - **When a newer no-change run has executed after the last change** (`latestGroup.created_at !== detail.last_run_at`): do **NOT** claim `"Son kontrolde"` and do **NOT** render accent bars/inline diffs on the table rows (nothing changed in the latest run). Instead show a quiet muted clickable link `Son değişiklik <zaman>` (or hide the summary cleanly) that navigates to the `Değişiklikler` tab (`C1`).
     - **Interactive behavior:** Clicking this summary activates the `Değişiklikler` tab so the user answers "what changed?" at a glance and can jump straight to the run feed in one click.
     - **Mobile (`<= 720px`):** renders as a single clean line directly below the segmented filter row (omitting the leading `"Son kontrolde:"` prefix to avoid line wrap at `360px`).
     - Hidden when no changes exist yet (pre-first-run or silent baseline) or when the latest run was a `bulk_summary` / `incident` (those surface in the contextual banner / `Değişiklikler` tab).
@@ -71,7 +74,7 @@
 4. **Bulk Rotation (`bulk_summary`, `health_state === "healthy"`):** No false alarm storm; single `Toplu` summary entry in `Değişiklikler` with `Kayıtları gör` action.
 5. **Silent Baseline (`baseline_established === true`, `change_events.total_count === 0`):** Records table displays the baseline items calmly with zero accent highlights; `Değişiklikler` tab shows quiet baseline note.
 6. **Pre-First-Run Empty (`baseline_established === false`, `last_run_at === null`, `active_record_count === 0`):** Quiet empty state explaining that the first check will establish the silent baseline, with a `Şimdi kontrol et` CTA button.
-7. **Fetch Error (`last_run_status === "fetch_error"`):** Header shows `Kontrol başarısız` warning **beside** preserved `Sağlıklı` status (fetch failure never counts as extraction drift). Contextual banner shows the single-line sanitized `last_error_message` and confirms prior records are untouched.
+7. **Fetch Error / Interrupted Run (`last_run_status === "fetch_error"` or `"interrupted"`):** Header shows `Kontrol başarısız` warning **beside** preserved `Sağlıklı` status (fetch failure or sandbox/runtime interruption never counts as extraction drift). Contextual banner shows the single-line sanitized `last_error_message` and confirms prior records are untouched (`n2`).
 
 ---
 
