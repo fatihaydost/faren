@@ -1,4 +1,4 @@
-"""Sandbox execution protocol, built-in runner, and ADR-001 §7 data contracts."""
+"""Sandbox execution protocol, built-in/Docker/dispatching runners, and ADR-001 §7 contracts."""
 
 from faren.sandbox.base import (
     DEFAULT_MAX_OUTPUT_BYTES,
@@ -23,17 +23,34 @@ from faren.sandbox.builtin_runner import (
     BuiltinLogCallback,
     SnapshotReaderFactory,
 )
+from faren.sandbox.dispatcher import DispatchingSandboxRunner
+from faren.sandbox.docker_config import (
+    FAREN_DOCKER_BIN_ENV,
+    DockerSandboxConfig,
+    build_docker_argv,
+)
+from faren.sandbox.docker_runner import (
+    DEFAULT_MAX_CONCURRENT_SANDBOXES,
+    DockerSandboxRunner,
+    ReapReport,
+)
 
 __all__ = [
     "BUILTIN_ID_PATTERN",
+    "DEFAULT_MAX_CONCURRENT_SANDBOXES",
     "DEFAULT_MAX_OUTPUT_BYTES",
     "DEFAULT_MAX_RECORDS",
     "DEFAULT_MAX_STDERR_TAIL_CHARS",
     "DEFAULT_TIMEOUT_S",
+    "FAREN_DOCKER_BIN_ENV",
     "BuiltinExtractorFn",
     "BuiltinExtractorRegistry",
     "BuiltinExtractorRunner",
     "BuiltinLogCallback",
+    "DispatchingSandboxRunner",
+    "DockerSandboxConfig",
+    "DockerSandboxRunner",
+    "ReapReport",
     "SandboxConfigurationError",
     "SandboxLogEntry",
     "SandboxLogLevel",
@@ -44,4 +61,5 @@ __all__ = [
     "SnapshotBytesLoader",
     "SnapshotReader",
     "SnapshotReaderFactory",
+    "build_docker_argv",
 ]

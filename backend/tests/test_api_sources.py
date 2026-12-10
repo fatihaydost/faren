@@ -30,6 +30,8 @@ from faren.fetch.ssrf import FAREN_DEV_LOOPBACK_ORIGINS_ENV, FetchPolicy
 from faren.radar.models import ChangeEvent, ChangeKind
 from faren.records.models import Record
 from faren.sandbox.builtin_runner import BuiltinExtractorRunner
+from faren.sandbox.dispatcher import DispatchingSandboxRunner
+from faren.sandbox.docker_runner import DockerSandboxRunner
 from faren.sources.builtin_extractors import build_fixture_announcements_spec
 from faren.sources.models import FetchPlan
 from faren.sources.orchestrator import SourceRunOrchestrator
@@ -644,7 +646,7 @@ async def test_lifespan_wires_production_stack_with_forbidden_llm_and_snapshot_d
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Lifespan wires Tier1HttpFetcher, SnapshotStore, BuiltinExtractorRunner, and Orchestrator."""
+    """Lifespan wires Tier1HttpFetcher, SnapshotStore, DispatchingSandboxRunner, and Orchestrator."""  # noqa: E501
     monkeypatch.delenv(FAREN_DEV_LOOPBACK_ORIGINS_ENV, raising=False)
     db_file = tmp_path / "prod_wire.db"
     custom_snapshots = tmp_path / "custom_snapshots"
@@ -662,7 +664,9 @@ async def test_lifespan_wires_production_stack_with_forbidden_llm_and_snapshot_d
         assert isinstance(app.state.fetcher, Tier1HttpFetcher)
         assert isinstance(app.state.snapshot_store, SnapshotStore)
         assert app.state.snapshot_store.base_dir == custom_snapshots.resolve()
-        assert isinstance(app.state.sandbox_runner, BuiltinExtractorRunner)
+        assert isinstance(app.state.sandbox_runner, DispatchingSandboxRunner)
+        assert isinstance(app.state.sandbox_runner.builtin_runner, BuiltinExtractorRunner)
+        assert isinstance(app.state.sandbox_runner.code_runner, DockerSandboxRunner)
         assert isinstance(app.state.orchestrator, SourceRunOrchestrator)
 
         # Seed a source pointing at a non-allowlisted loopback URL; real SSRF guard blocks it

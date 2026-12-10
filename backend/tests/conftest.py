@@ -6,8 +6,22 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from faren.sandbox.docker_config import FAREN_DOCKER_BIN_ENV
+
+_DISABLED_DOCKER_BIN: str = "/nonexistent/faren-docker-disabled-in-non-docker-tests"
+
 if TYPE_CHECKING:
     from _pytest.terminal import TerminalReporter
+
+
+@pytest.fixture(autouse=True)
+def _isolate_non_docker_tests_from_host_docker(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Disable real Docker CLI access in all tests not marked with ``@pytest.mark.docker``."""
+    if request.node.get_closest_marker("docker") is None:
+        monkeypatch.setenv(FAREN_DOCKER_BIN_ENV, _DISABLED_DOCKER_BIN)
 
 
 class _SkipTracker:
