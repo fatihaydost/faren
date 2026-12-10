@@ -1,0 +1,51 @@
+"""Host-side Explorer Agent, DOM inspection, and expectation clamping utilities."""
+
+from faren.agent.dom_inspector import (
+    INSPECT_TIMEOUT_S,
+    MAX_INITIAL_DOM_CHARS,
+    MAX_INSPECT_OUTPUT_CHARS,
+    MAX_INSPECT_SELECTOR_CHARS,
+    UNTRUSTED_END,
+    UNTRUSTED_START,
+    CleanedDomResult,
+    InspectResult,
+    clean_html_for_agent,
+    decode_snapshot_bytes,
+    escape_untrusted_delimiters,
+    inspect_snapshot,
+    select_primary_content_subtree,
+    wrap_untrusted_snapshot,
+)
+from faren.agent.expectations import (
+    MAX_EXPECTATIONS_SAMPLE_RECORDS,
+    MAX_EXPLORER_CHURN_RATIO,
+    MAX_EXPLORER_DROP_RATIO,
+    MIN_EXPLORER_FILL_RATE,
+    MIN_EXPLORER_KEY_OVERLAP,
+    build_clamped_fetch_plan,
+    clamp_explorer_expectations,
+)
+
+__all__ = [
+    "INSPECT_TIMEOUT_S",
+    "MAX_EXPECTATIONS_SAMPLE_RECORDS",
+    "MAX_EXPLORER_CHURN_RATIO",
+    "MAX_EXPLORER_DROP_RATIO",
+    "MAX_INITIAL_DOM_CHARS",
+    "MAX_INSPECT_OUTPUT_CHARS",
+    "MAX_INSPECT_SELECTOR_CHARS",
+    "MIN_EXPLORER_FILL_RATE",
+    "MIN_EXPLORER_KEY_OVERLAP",
+    "UNTRUSTED_END",
+    "UNTRUSTED_START",
+    "CleanedDomResult",
+    "InspectResult",
+    "build_clamped_fetch_plan",
+    "clamp_explorer_expectations",
+    "clean_html_for_agent",
+    "decode_snapshot_bytes",
+    "escape_untrusted_delimiters",
+    "inspect_snapshot",
+    "select_primary_content_subtree",
+    "wrap_untrusted_snapshot",
+]
