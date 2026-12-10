@@ -267,8 +267,17 @@ def test_migration_0004_sql_contains_no_tx_or_pragma_statements(tmp_path: Path) 
             "-- faren:foreign_keys_off\nBEGIN;\nCREATE TABLE t (id INT);\n",
             "-- faren:foreign_keys_off\nCREATE TABLE t (id INT);\nCOMMIT;\n",
             "-- faren:foreign_keys_off\nROLLBACK;\n",
+            "-- faren:foreign_keys_off\nEND TRANSACTION;\n",
+            "-- faren:foreign_keys_off\nEND /* comment */ TRANSACTION;\n",
             "-- faren:foreign_keys_off\npragma foreign_keys = off;\nCREATE TABLE t (id INT);\n",
             "-- faren:foreign_keys_off\nPRAGMA main.foreign_keys = ON;\n",
+            '-- faren:foreign_keys_off\nPRAGMA "main".foreign_keys = ON;\n',
+            "-- faren:foreign_keys_off\nPRAGMA `main`.foreign_keys = ON;\n",
+            "-- faren:foreign_keys_off\nPRAGMA [main].foreign_keys = ON;\n",
+            '-- faren:foreign_keys_off\nPRAGMA "main"."foreign_keys" = ON;\n',
+            "-- faren:foreign_keys_off\nPRAGMA 'foreign_keys' = ON;\n",
+            # Quote/comment characters inside double-quoted identifiers must not desync scanning.
+            '-- faren:foreign_keys_off\nCREATE TABLE "t\'--/*" (id INT);\nBEGIN;\n',
         ),
         start=1,
     ):
@@ -287,14 +296,30 @@ def test_migration_0004_sql_contains_no_tx_or_pragma_statements(tmp_path: Path) 
         finally:
             conn.close()
 
-    # Comments and string literals mentioning BEGIN/COMMIT/PRAGMA foreign_keys are allowed.
+    # Comments, string literals, quoted identifiers, and non-keyword identifiers are allowed.
     ok_dir = _copy_migrations_up_to_0003(tmp_path / "migs_comment_ok")
     (ok_dir / "0004_comment_only.sql").write_text(
         "-- leading descriptive comment\n"
         "-- faren:foreign_keys_off\n"
-        "-- Do not use BEGIN, COMMIT, ROLLBACK, or PRAGMA foreign_keys here.\n"
-        "CREATE TABLE comment_ok (id INTEGER PRIMARY KEY, note TEXT NOT NULL);\n"
-        "INSERT INTO comment_ok (id, note) VALUES (1, 'commit -- not a comment');\n",
+        "-- Do not use BEGIN, COMMIT, ROLLBACK, END TRANSACTION, or PRAGMA foreign_keys here.\n"
+        "CREATE TABLE comment_ok (\n"
+        "    id INTEGER PRIMARY KEY,\n"
+        "    begin_at TEXT,\n"
+        "    commit_sha TEXT,\n"
+        "    rollback_reason TEXT,\n"
+        '    "commit" TEXT,\n'
+        '    "begin" TEXT,\n'
+        '    "col\'with--comment" TEXT,\n'
+        "    note TEXT NOT NULL\n"
+        ");\n"
+        "INSERT INTO comment_ok (id, begin_at, commit_sha, rollback_reason, note)\n"
+        "VALUES (\n"
+        "    1,\n"
+        "    '2026-12-10',\n"
+        "    'abc123',\n"
+        "    'none',\n"
+        "    CASE WHEN 1 = 1 THEN 'commit -- not a comment' END\n"
+        ");\n",
         encoding="utf-8",
     )
     ok_conn = open_connection(tmp_path / "comment_ok.db")
@@ -493,6 +518,53 @@ def test_migration_0004_preserves_all_child_rows_on_populated_db(tmp_path: Path)
             assert "seed_url" not in bak_cols
         finally:
             bak_conn.close()
+
+        # Verify post-0004 ON DELETE CASCADE / SET NULL integrity from rebuilt runs & sources.
+        conn.execute(
+            """
+            INSERT INTO probation_verifications (
+                verification_id, source_id, spec_version, run_id, bundle_id,
+                record_set_fingerprint, outcome, created_at
+            ) VALUES ('ver-run1', 'src-1', 2, 'run-1', 'bnd-1', 'fp-run1', 'verified', ?)
+            """,
+            (_TS2,),
+        )
+        conn.commit()
+
+        # Deleting run-1 cascades to its change_events and run-linked probation_verification.
+        conn.execute("DELETE FROM runs WHERE run_id = 'run-1'")
+        conn.commit()
+        assert (
+            conn.execute("SELECT COUNT(*) FROM change_events WHERE run_id = 'run-1'").fetchone()[0]
+            == 0
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM probation_verifications WHERE verification_id = 'ver-run1'"
+            ).fetchone()[0]
+            == 0
+        )
+        assert conn.execute("SELECT COUNT(*) FROM runs WHERE run_id = 'run-3'").fetchone()[0] == 1
+
+        # Deleting src-1 cascades to child tables and clears explore_sessions.snapshot_bundle_id.
+        conn.execute("DELETE FROM sources WHERE source_id = 'src-1'")
+        conn.commit()
+        for child_table in ("source_specs", "snapshots", "records", "runs", "change_events"):
+            remaining = conn.execute(
+                f"SELECT COUNT(*) FROM {child_table} WHERE source_id = 'src-1'"
+            ).fetchone()
+            assert remaining is not None and int(remaining[0]) == 0
+        sess_after = conn.execute(
+            "SELECT snapshot_bundle_id FROM explore_sessions WHERE session_id = 'sess-1'"
+        ).fetchone()
+        assert sess_after is not None and sess_after["snapshot_bundle_id"] is None
+
+        # Deleting src-exploring & src-2 cascades to explore_sessions and probation_verifications.
+        conn.execute("DELETE FROM sources WHERE source_id IN ('src-exploring', 'src-2')")
+        conn.commit()
+        assert conn.execute("SELECT COUNT(*) FROM explore_sessions").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM probation_verifications").fetchone()[0] == 0
+        assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
     finally:
         conn.close()
 

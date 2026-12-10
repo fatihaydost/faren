@@ -16,14 +16,18 @@ from faren.time import format_sqlite_utc
 
 DEFAULT_MIGRATIONS_DIR: Path = Path(__file__).resolve().parent / "migrations"
 _FOREIGN_KEYS_OFF_DIRECTIVE = "-- faren:foreign_keys_off"
-_SQL_COMMENT_OR_STRING_RE = re.compile(
-    r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'",
-    re.DOTALL,
-)
-_FORBIDDEN_TX_RE = re.compile(r"\b(BEGIN|COMMIT|ROLLBACK)\b", re.IGNORECASE)
-_FORBIDDEN_PRAGMA_FK_RE = re.compile(
-    r'\bPRAGMA\s+(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)?["`\[]?FOREIGN_KEYS["`\]]?\b',
-    re.IGNORECASE,
+_SQL_TOKEN_RE = re.compile(
+    r"""
+    (?P<comment>--[^\n]*|/\*.*?\*/)
+    |(?P<squote>'(?:''|[^'])*')
+    |(?P<dquote>"(?:""|[^"])*")
+    |(?P<bquote>`(?:``|[^`])*`)
+    |(?P<bracket>\[[^\]]*\])
+    |(?P<word>[A-Za-z_][A-Za-z0-9_]*)
+    |(?P<dot>\.)
+    |(?P<other>[^\s'"`\[\].A-Za-z_]+|[^\s])
+    """,
+    re.DOTALL | re.VERBOSE,
 )
 _LEADING_DIGITS_RE = re.compile(r"^(\d+)")
 
@@ -108,29 +112,70 @@ def _has_foreign_keys_off_directive(sql: str) -> bool:
     return False
 
 
-def _strip_sql_comments_and_strings(sql: str) -> str:
-    """Strip SQL line/block comments and single-quoted literals for directive safety scanning."""
-    return _SQL_COMMENT_OR_STRING_RE.sub(
-        lambda match: " '' " if match.group(0).startswith("'") else " ",
-        sql,
-    )
+def _tokenize_sql(sql: str) -> list[tuple[str, str, str]]:
+    """Tokenize SQL into non-comment ``(kind, raw, normalized_lower)`` tuples."""
+    tokens: list[tuple[str, str, str]] = []
+    for match in _SQL_TOKEN_RE.finditer(sql):
+        kind = match.lastgroup
+        if kind is None or kind == "comment":
+            continue
+        raw = match.group(0)
+        if kind == "word":
+            tokens.append(("word", raw, raw.lower()))
+        elif kind == "squote":
+            tokens.append(("squote", raw, raw[1:-1].replace("''", "'").lower()))
+        elif kind == "dquote":
+            tokens.append(("ident", raw, raw[1:-1].replace('""', '"').lower()))
+        elif kind == "bquote":
+            tokens.append(("ident", raw, raw[1:-1].replace("``", "`").lower()))
+        elif kind == "bracket":
+            tokens.append(("ident", raw, raw[1:-1].lower()))
+        elif kind == "dot":
+            tokens.append(("dot", raw, "."))
+        else:
+            tokens.append(("other", raw, raw))
+    return tokens
 
 
 def _validate_foreign_keys_off_sql(*, version: str, sql: str) -> None:
     """Reject transaction or foreign_keys PRAGMA statements inside foreign_keys_off migrations."""
-    executable_sql = _strip_sql_comments_and_strings(sql)
-    tx_match = _FORBIDDEN_TX_RE.search(executable_sql)
-    if tx_match is not None:
-        raise ValueError(
-            f"Migration {version} with {_FOREIGN_KEYS_OFF_DIRECTIVE} must not contain "
-            f"transaction control statement {tx_match.group(1).upper()!r}."
-        )
-    fk_match = _FORBIDDEN_PRAGMA_FK_RE.search(executable_sql)
-    if fk_match is not None:
-        raise ValueError(
-            f"Migration {version} with {_FOREIGN_KEYS_OFF_DIRECTIVE} must not contain "
-            f"{fk_match.group(0)!r}; foreign_keys state is managed by the migration runner."
-        )
+    tokens = _tokenize_sql(sql)
+    name_kinds = {"word", "ident", "squote"}
+    for idx, (kind, _, value) in enumerate(tokens):
+        if kind != "word":
+            continue
+        if value in {"begin", "commit", "rollback"}:
+            raise ValueError(
+                f"Migration {version} with {_FOREIGN_KEYS_OFF_DIRECTIVE} must not contain "
+                f"transaction control statement {value.upper()!r}."
+            )
+        if (
+            value == "end"
+            and idx + 1 < len(tokens)
+            and tokens[idx + 1][0] == "word"
+            and tokens[idx + 1][2] == "transaction"
+        ):
+            raise ValueError(
+                f"Migration {version} with {_FOREIGN_KEYS_OFF_DIRECTIVE} must not contain "
+                "transaction control statement 'END TRANSACTION'."
+            )
+        if value == "pragma":
+            target_idx = idx + 1
+            if target_idx >= len(tokens):
+                continue
+            if (
+                target_idx + 2 < len(tokens)
+                and tokens[target_idx][0] in name_kinds
+                and tokens[target_idx + 1][0] == "dot"
+            ):
+                target_idx += 2
+            target_kind, _, target_val = tokens[target_idx]
+            if target_kind in name_kinds and target_val == "foreign_keys":
+                snippet = " ".join(tok[1] for tok in tokens[idx : target_idx + 1])
+                raise ValueError(
+                    f"Migration {version} with {_FOREIGN_KEYS_OFF_DIRECTIVE} must not contain "
+                    f"{snippet!r}; foreign_keys state is managed by the migration runner."
+                )
 
 
 def _read_foreign_keys_pragma(conn: sqlite3.Connection) -> int:
@@ -140,7 +185,7 @@ def _read_foreign_keys_pragma(conn: sqlite3.Connection) -> int:
 
 
 def _fsync_directory(directory: Path) -> None:
-    """Best-effort POSIX fsync on a directory after atomic file replacement."""
+    """Fsync a POSIX directory entry after atomic file replacement."""
     dir_fd = os.open(directory, os.O_RDONLY)
     try:
         os.fsync(dir_fd)
@@ -171,22 +216,25 @@ def _create_pre_migration_backup(conn: sqlite3.Connection, *, version: str) -> P
         prefix=f".{db_file.name}.pre-{tag}.",
         suffix=".tmp",
     )
-    os.close(tmp_fd)
-    tmp_path = Path(tmp_name)
-
+    fd_closed = False
     try:
+        os.close(tmp_fd)
+        fd_closed = True
+        tmp_path = Path(tmp_name)
         backup_conn = sqlite3.connect(tmp_path)
         try:
             conn.backup(backup_conn)
         finally:
             backup_conn.close()
 
-        with tmp_path.open("rb") as handle:
+        with tmp_path.open("r+b") as handle:
             os.fsync(handle.fileno())
         os.replace(tmp_path, backup_path)
         _fsync_directory(db_file.parent)
     except BaseException:
-        tmp_path.unlink(missing_ok=True)
+        if not fd_closed:
+            os.close(tmp_fd)
+        Path(tmp_name).unlink(missing_ok=True)
         raise
 
     return backup_path
