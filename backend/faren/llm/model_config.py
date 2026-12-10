@@ -148,7 +148,7 @@ def assert_target_billing_allowed(
     3. ``provider == "openai_compat"`` is allowed ONLY when ``is_loopback_base_url`` is True;
        remote ``openai_compat`` targets always require the env override (B-R1a).
     4. ``provider == "openrouter"`` is allowed ONLY when ``is_openrouter_host(target.base_url)``,
-       ``target.model`` ends with ``:free``, ``extra_body`` omits ``route``, and any
+       ``target.model`` ends with ``:free``, ``extra_body`` omits ``route`` and ``model``, and any
        ``extra_body["models"]`` is a non-empty ``list[str]`` of ``:free`` slugs (B-R1b).
     """
     if target.provider == "fake":
@@ -204,7 +204,7 @@ def assert_target_billing_allowed(
             if not isinstance(key, str):
                 continue
             key_lower = key.lower()
-            if key_lower == "route":
+            if key_lower in {"route", "model"}:
                 raise PaidModelNotAllowedError(
                     f"OpenRouter target {target.name!r} sets extra_body[{key!r}], which can bypass "
                     f":free routing; remove it or set {FAREN_ALLOW_PAID_MODELS_ENV}=1",

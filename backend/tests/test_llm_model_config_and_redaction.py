@@ -159,6 +159,33 @@ async def test_paid_model_guard_rejects_remote_non_free_and_bypasses_at_load_and
             ),
         ),
         (
+            "openrouter-extra-body-model-override",
+            ModelTarget(
+                name="or-extra-model",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                extra_body={"model": "openai/gpt-4o"},
+            ),
+        ),
+        (
+            "openrouter-extra-body-model-uppercase",
+            ModelTarget(
+                name="or-extra-model-upper",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                extra_body={"MODEL": "openai/gpt-4o"},
+            ),
+        ),
+        (
+            "openrouter-extra-body-model-even-free",
+            ModelTarget(
+                name="or-extra-model-free",
+                provider="openrouter",
+                model="meta/muse-ember-1.1:free",
+                extra_body={"model": "meta/muse-ember-1.1:free"},
+            ),
+        ),
+        (
             "openrouter-non-openrouter-proxy-host",
             ModelTarget(
                 name="or-proxy",
@@ -215,6 +242,12 @@ async def test_paid_model_guard_rejects_remote_non_free_and_bypasses_at_load_and
     def _mutate_extra_body_route(target: ModelTarget) -> None:
         target.extra_body["route"] = "fallback"
 
+    def _mutate_extra_body_model(target: ModelTarget) -> None:
+        target.extra_body["model"] = "openai/gpt-4o"
+
+    def _mutate_extra_body_model_upper(target: ModelTarget) -> None:
+        target.extra_body["MODEL"] = "openai/gpt-4o"
+
     def _mutate_extra_body_models(target: ModelTarget) -> None:
         target.extra_body["models"] = ["meta/muse-ember-1.1:free", "openai/gpt-4o"]
 
@@ -225,6 +258,8 @@ async def test_paid_model_guard_rejects_remote_non_free_and_bypasses_at_load_and
     mutation_cases: list[tuple[str, Callable[[ModelTarget], None]]] = [
         ("mutate-model-paid", _mutate_model_paid),
         ("mutate-extra-body-route", _mutate_extra_body_route),
+        ("mutate-extra-body-model-paid", _mutate_extra_body_model),
+        ("mutate-extra-body-model-upper", _mutate_extra_body_model_upper),
         ("mutate-extra-body-models-paid", _mutate_extra_body_models),
         ("mutate-base-url-proxy", _mutate_base_url_proxy),
         ("mutate-provider-remote-compat", _mutate_to_remote_compat),
