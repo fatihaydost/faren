@@ -905,7 +905,18 @@
 
 .tbl tbody tr.row--new td:first-child,
 .tbl tbody tr.row--changed td:first-child {
-  box-shadow: inset 2px 0 0 var(--mark);
+  position: relative;
+}
+
+.tbl tbody tr.row--new td:first-child::before,
+.tbl tbody tr.row--changed td:first-child::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 2px;
+  background-color: var(--mark);
+  pointer-events: none;
 }
 
 .tbl tbody tr.row--gone td {

@@ -270,32 +270,57 @@ function getRowModifierClass(
 function renderEmptyFilterMessage(
   searchQuery: string | undefined,
   filterMode: RecordsFilterMode | undefined,
+  hasMore: boolean,
 ): { readonly title: string; readonly detail: string } {
   if (typeof searchQuery === "string" && searchQuery.trim().length > 0) {
-    return {
-      title: "Aramanızla eşleşen kayıt yok.",
-      detail: "Farklı bir anahtar kelime deneyin veya filtreyi temizleyin.",
-    };
+    return hasMore
+      ? {
+          title: "Yüklenen kayıtlar içinde aramanızla eşleşen kayıt yok.",
+          detail:
+            "Daha fazla yükle ile kalan kayıtları kontrol edin veya filtreyi temizleyin.",
+        }
+      : {
+          title: "Aramanızla eşleşen kayıt yok.",
+          detail: "Farklı bir anahtar kelime deneyin veya filtreyi temizleyin.",
+        };
   }
 
   if (filterMode === "changed") {
-    return {
-      title: "Son kontrolde değişen kayıt yok.",
-      detail: "Tüm kayıtları görmek için filtreyi Tümü olarak değiştirin.",
-    };
+    return hasMore
+      ? {
+          title: "Yüklenen kayıtlar içinde son kontrolde değişen kayıt yok.",
+          detail:
+            "Daha fazla yükle ile kalan kayıtları kontrol edin veya filtreyi Tümü olarak değiştirin.",
+        }
+      : {
+          title: "Son kontrolde değişen kayıt yok.",
+          detail: "Tüm kayıtları görmek için filtreyi Tümü olarak değiştirin.",
+        };
   }
 
   if (filterMode === "gone") {
-    return {
-      title: "Kalkan kayıt yok.",
-      detail: "Tüm kayıtları görmek için filtreyi Tümü olarak değiştirin.",
-    };
+    return hasMore
+      ? {
+          title: "Yüklenen kayıtlar içinde kalkan kayıt yok.",
+          detail:
+            "Daha fazla yükle ile kalan kayıtları kontrol edin veya filtreyi Tümü olarak değiştirin.",
+        }
+      : {
+          title: "Kalkan kayıt yok.",
+          detail: "Tüm kayıtları görmek için filtreyi Tümü olarak değiştirin.",
+        };
   }
 
-  return {
-    title: "Bu filtreyle eşleşen kayıt yok.",
-    detail: "Tüm kayıtları görmek için filtreyi temizleyin.",
-  };
+  return hasMore
+    ? {
+        title: "Yüklenen kayıtlar içinde bu filtreyle eşleşen kayıt yok.",
+        detail:
+          "Daha fazla yükle ile kalan kayıtları kontrol edin veya filtreyi temizleyin.",
+      }
+    : {
+        title: "Bu filtreyle eşleşen kayıt yok.",
+        detail: "Tüm kayıtları görmek için filtreyi temizleyin.",
+      };
 }
 
 function renderLoadMoreControl(
@@ -412,7 +437,11 @@ export function RecordsTable({
     }
 
     if (isFilteredEmpty) {
-      const emptyCopy = renderEmptyFilterMessage(searchQuery, filterMode);
+      const emptyCopy = renderEmptyFilterMessage(
+        searchQuery,
+        filterMode,
+        hasMore,
+      );
       const loadMoreControl = renderLoadMoreControl(
         hasMore,
         isLoadingMore,

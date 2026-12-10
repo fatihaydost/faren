@@ -1572,6 +1572,10 @@ describe("Static CSS & Component Hygiene Audit", () => {
     const mobileBlock = css.split(/@media\s*\(\s*max-width\s*:\s*720px\s*\)/)[1] ?? "";
     expect(mobileBlock).toMatch(/\.seg\s*\{[^}]*display\s*:\s*flex/);
     expect(mobileBlock).not.toMatch(/grid-template-columns\s*:\s*repeat\(3/);
+    // 6. Desktop table row accent bar uses ::before pseudo-element (avoids Chromium border-collapse inset shadow artifact)
+    expect(css).toMatch(
+      /\.tbl\s+tbody\s+tr\.row--new\s+td:first-child::before[\s\S]*background-color\s*:\s*var\(--mark\)/,
+    );
 
     // --mark MUST NEVER be assigned to normal text color (only icons .i / svg or non-text properties)
     const ruleRegex = /([^{}]+)\{([^{}]+)\}/g;

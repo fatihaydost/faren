@@ -814,7 +814,9 @@ describe("RecordsTable", () => {
         now={FIXED_NOW}
       />,
     );
-    expect(screen.getByText("Son kontrolde değişen kayıt yok.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Yüklenen kayıtlar içinde son kontrolde değişen kayıt yok."),
+    ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Daha fazla yükle" }),
     ).toBeInTheDocument();
@@ -826,6 +828,52 @@ describe("RecordsTable", () => {
         latestRunDiffs={diffs}
         operationalState={deriveSourceOperationalState(makeSourceDetail(), [], "connected")}
         filterMode="gone"
+        hasMore={true}
+        onLoadMore={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+    expect(
+      screen.getByText("Yüklenen kayıtlar içinde kalkan kayıt yok."),
+    ).toBeInTheDocument();
+
+    rerender(
+      <RecordsTable
+        detail={makeSourceDetail()}
+        records={[]}
+        latestRunDiffs={diffs}
+        operationalState={deriveSourceOperationalState(makeSourceDetail(), [], "connected")}
+        searchQuery="kuantum"
+        hasMore={true}
+        onLoadMore={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+    expect(
+      screen.getByText("Yüklenen kayıtlar içinde aramanızla eşleşen kayıt yok."),
+    ).toBeInTheDocument();
+
+    rerender(
+      <RecordsTable
+        detail={makeSourceDetail()}
+        records={[]}
+        latestRunDiffs={diffs}
+        operationalState={deriveSourceOperationalState(makeSourceDetail(), [], "connected")}
+        filterMode="changed"
+        hasMore={false}
+        now={FIXED_NOW}
+      />,
+    );
+    expect(screen.getByText("Son kontrolde değişen kayıt yok.")).toBeInTheDocument();
+
+    rerender(
+      <RecordsTable
+        detail={makeSourceDetail()}
+        records={[]}
+        latestRunDiffs={diffs}
+        operationalState={deriveSourceOperationalState(makeSourceDetail(), [], "connected")}
+        filterMode="gone"
+        hasMore={false}
         now={FIXED_NOW}
       />,
     );
