@@ -7,6 +7,7 @@ import errno
 import json
 import os
 import threading
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -637,6 +638,42 @@ def test_m2c_m7_persisted_sandbox_image_id_fsyncs_parent_dir(
     if o_directory:
         open_flags = events[open_dir_idx][1]
         assert open_flags & o_directory == o_directory
+    o_cloexec = getattr(os, "O_CLOEXEC", 0)
+    if o_cloexec:
+        open_flags = events[open_dir_idx][1]
+        assert open_flags & o_cloexec == o_cloexec
+
+    # Expected non-fsyncable-dir errnos (EINVAL/EBADF/EPERM/EACCES) are ignored on os.open too.
+    for ignored_errno in (errno.EINVAL, errno.EBADF, errno.EPERM, errno.EACCES):
+        dir_fsync_calls: list[int] = []
+
+        def open_err_on_dir(
+            path: Any,
+            flags: int,
+            *args: Any,
+            _err: int = ignored_errno,
+            **kwargs: Any,
+        ) -> int:
+            try:
+                if Path(os.fspath(path)).resolve() == id_file.parent.resolve():
+                    raise OSError(_err, "cannot open directory for fsync")
+            except OSError as exc:
+                if exc.errno == _err:
+                    raise
+            return real_open(path, flags, *args, **kwargs)
+
+        def track_fsync(fd: int, _calls: list[int] = dir_fsync_calls) -> None:
+            _calls.append(fd)
+            real_fsync(fd)
+
+        monkeypatch.setattr(os, "open", open_err_on_dir)
+        monkeypatch.setattr(os, "fsync", track_fsync)
+        monkeypatch.setattr(os, "close", real_close)
+
+        write_persisted_sandbox_image_id(id_file, digest)
+        assert read_persisted_sandbox_image_id(id_file) == digest
+        # Only the temp file fd was fsynced; parent dir open error was ignored cleanly.
+        assert len(dir_fsync_calls) == 1
 
     # Expected non-fsyncable-dir errnos (EINVAL/EBADF/EPERM/EACCES) are ignored and fd closed.
     for ignored_errno in (errno.EINVAL, errno.EBADF, errno.EPERM, errno.EACCES):
@@ -802,6 +839,78 @@ def test_m2c_n1_n2_cassette_guard_and_quoted_escape_redaction() -> None:
         assert scrubbed == expected, f"raw={raw!r} -> {scrubbed!r}"
         assert redact_secrets(scrubbed) == scrubbed
         assert_cassette_json_safe(json.dumps({"note": scrubbed}))
+
+
+def test_m2c_n1_n2_redos_bound_unclosed_multiline_and_embedded_json_regressions() -> None:
+    """Fix Round 1: linear ReDoS bound, unclosed/multiline quotes, and embedded dict keys."""
+    from faren.llm import assert_cassette_json_safe, redact_secrets
+
+    # (a) Linear-time ReDoS bound on large (n=20_000) unclosed / whitespace / backslash inputs.
+    n = 20_000
+    redos_payloads = [
+        '{"authorization": "Bearer' + (" " * n) + "\n",
+        '{"authorization": "Bearer' + (" " * n) + "raw-secret",
+        '{"x-api-key": "' + ("a" * n) + "\n",
+        '{"x-api-key": "' + ("\\" * n),
+        '{"authorization": "Bearer' + (" " * n) + '[REDACTED]"',
+    ]
+    start = time.monotonic()
+    for sample in redos_payloads:
+        scrubbed = redact_secrets(sample)
+        assert redact_secrets(scrubbed) == scrubbed
+        if "[REDACTED]" in sample:
+            assert_cassette_json_safe(json.dumps({"note": sample}))
+        else:
+            with pytest.raises(ValueError, match="secret header|Bearer|Basic"):
+                assert_cassette_json_safe(json.dumps({"note": sample}))
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.5, f"ReDoS regression: took {elapsed:.3f}s for n={n}"
+
+    # (b) Unclosed, newline-terminated, multiline, and lone-trailing-backslash quoted secrets.
+    unclosed_cases: list[tuple[str, str]] = [
+        ('{"x-api-key": "truncated-secret', '{"x-api-key": "[REDACTED]'),
+        ('{"authorization": "Basic dXNlcjpwYXNz', '{"authorization": "Basic [REDACTED]'),
+        ('{"x-api-key": "secret\\"}', '{"x-api-key": "[REDACTED]'),
+        ('{"x-api-key": "line1\nline2"}', '{"x-api-key": "[REDACTED]\nline2"}'),
+        (
+            'Error: {"x-api-key": "raw-secret\nnext line',
+            'Error: {"x-api-key": "[REDACTED]\nnext line',
+        ),
+        ('{"x-api-key": "secret\\', '{"x-api-key": "[REDACTED]'),
+        ('{"x-api-key": "secret\\\nnext line', '{"x-api-key": "[REDACTED]\nnext line'),
+        ('{"x-api-key": "\\', '{"x-api-key": "[REDACTED]'),
+    ]
+    for raw, expected in unclosed_cases:
+        with pytest.raises(ValueError, match="secret header|Bearer|Basic"):
+            assert_cassette_json_safe(json.dumps({"note": raw}))
+        scrubbed = redact_secrets(raw)
+        assert scrubbed == expected, f"raw={raw!r} -> {scrubbed!r}"
+        assert redact_secrets(scrubbed) == scrubbed
+        assert_cassette_json_safe(json.dumps({"note": scrubbed}))
+
+    # (c) Unicode-escaped and non-string forbidden header values in embedded JSON.
+    unsafe_embedded = [
+        json.dumps({"note": '{"\\u0078-api-key": "raw-secret"}'}),
+        json.dumps({"note": '{"\\u0061uthorization": "Bearer raw-secret"}'}),
+        json.dumps({"note": '{"x-api-key": ["raw-secret"]}'}),
+        json.dumps({"note": '{"x-api-key": 12345}'}),
+        json.dumps({"note": '{"x-api-key": {"nested": "raw"}}'}),
+        json.dumps({"note": '{"x-api-key": "[REDACTED]\\n"}'}),
+    ]
+    for payload in unsafe_embedded:
+        with pytest.raises(ValueError, match="secret header|Bearer|Basic"):
+            assert_cassette_json_safe(payload)
+
+    # Embedded JSON with safe/redacted forbidden header values stays allowed.
+    safe_embedded = [
+        json.dumps({"note": '{"\\u0078-api-key": "[REDACTED]"}'}),
+        json.dumps({"note": '{"x-api-key": ""}'}),
+        json.dumps({"note": '{"x-api-key": null}'}),
+        json.dumps({"note": '{"authorization": "Bearer [REDACTED]"}'}),
+        json.dumps({"note": '{"authorization": "Basic [REDACTED]"}'}),
+    ]
+    for safe_payload in safe_embedded:
+        assert_cassette_json_safe(safe_payload)
 
 
 async def test_m2c_wd_demo_preseed_lock_refuses_startup_before_seeding(

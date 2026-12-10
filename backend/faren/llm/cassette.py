@@ -64,30 +64,36 @@ _UNREDACTED_BASIC_HEADER_RE: re.Pattern[str] = re.compile(
     r"Basic\s+(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>\\]))[^\s'\"`,;}\])<>\\]+"
 )
 # Quoted / dict-repr / embedded-JSON secret header values inside decoded JSON strings (n1, n2).
+# Uses possessive quantifiers to stay strictly linear-time on unclosed/newline inputs.
 _UNREDACTED_QUOTED_SECRET_HEADER_RE: re.Pattern[str] = re.compile(
-    r"(?i)(?:(?P<kq>['\"])\s*(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)\s*(?P=kq)"
+    r"(?i)(?:(?P<kq>['\"])[ \t]*+"
+    r"(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)[ \t]*+(?P=kq)"
     r"|(?<![A-Za-z0-9_-])(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token))"
-    r"\s*[:=]\s*(?P<vq>['\"])"
-    r"(?!(?:(?:Bearer|Basic)[ \t]+)?\[REDACTED\](?:(?P=vq)|$))"
-    r"(?:(?:Bearer|Basic)[ \t]+)?"
-    r"(?:\\[^\r\n]|(?!(?P=vq))[^\\\r\n])+(?:(?P=vq)|$)"
+    r"\s*+[:=]\s*+(?P<vq>['\"])"
+    r"(?!(?:(?:Bearer|Basic)[ \t]++)?\[REDACTED\](?:(?P=vq)|[\r\n]|$))"
+    r"(?:(?:Bearer|Basic)[ \t]++)?"
+    r"(?:\\[^\r\n]|(?!(?P=vq))[^\\\r\n]|\\(?=[\r\n]|$))++"
+    r"(?:(?P=vq)|(?=[\r\n]|$))"
 )
 # Unquoted secret header / kv assignments inside decoded JSON strings (n1).
 # Bare 'api-key' requires '=' so benign prose like "the api-key: field is shown" stays allowed.
 _UNREDACTED_CUSTOM_HEADER_DECODED_RE: re.Pattern[str] = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])(?:"
-    r"(?:x-api-key|x-auth-token)\s*[:=]"
-    r"|(?:api-key|authorization|proxy-authorization)\s*="
-    r")\s*['\"]?"
-    r"(?!(?:(?:Bearer|Basic)\s+)?\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
-    r"(?:(?:Bearer|Basic)\s+)?[^\s'\"`,;}\])<>]+"
+    r"(?:x-api-key|x-auth-token)\s*+[:=]"
+    r"|(?:api-key|authorization|proxy-authorization)\s*+="
+    r")\s*+['\"]?"
+    r"(?!(?:(?:Bearer|Basic)[ \t]++)?\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
+    r"(?:(?:Bearer|Basic)[ \t]++)?[^\s'\"`,;}\])<>]++"
 )
 _UNREDACTED_BEARER_DECODED_RE: re.Pattern[str] = re.compile(
-    r"(?i)\bBearer\s+(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))[^\s'\"`,;}\])<>]+"
+    r"(?i)\bBearer\s++(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))[^\s'\"`,;}\])<>]++"
 )
 _UNREDACTED_BASIC_HEADER_DECODED_RE: re.Pattern[str] = re.compile(
-    r"(?i)(?<![A-Za-z0-9_-])(?:authorization|proxy-authorization)['\"]?\s*[:=]\s*['\"]?"
-    r"Basic\s+(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))[^\s'\"`,;}\])<>]+"
+    r"(?i)(?<![A-Za-z0-9_-])(?:authorization|proxy-authorization)['\"]?\s*+[:=]\s*+['\"]?"
+    r"Basic\s++(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))[^\s'\"`,;}\])<>]++"
+)
+_REDACTED_EMBEDDED_HEADER_VALUE_RE: re.Pattern[str] = re.compile(
+    r"(?i:(?:(?:Bearer|Basic)[ \t]++)?\[REDACTED\])"
 )
 _PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
     r"(?<![A-Za-z0-9._-])"
@@ -175,6 +181,14 @@ def _scrub_json_value(value: Any, secrets: Sequence[str]) -> Any:
 _MAX_EMBEDDED_JSON_DEPTH: int = 3
 
 
+def _is_safe_embedded_header_value(value: Any) -> bool:
+    if value is None or value == "":
+        return True
+    return (
+        isinstance(value, str) and _REDACTED_EMBEDDED_HEADER_VALUE_RE.fullmatch(value) is not None
+    )
+
+
 def _assert_embedded_json_strings_safe(
     value: Any,
     explicit_secrets: Sequence[str],
@@ -186,6 +200,14 @@ def _assert_embedded_json_strings_safe(
     elif isinstance(value, dict):
         for key, child in value.items():
             if isinstance(key, str):
+                if (
+                    key.strip().lower() in _FORBIDDEN_HEADER_KEYS
+                    and not _is_safe_embedded_header_value(child)
+                ):
+                    raise ValueError(
+                        f"Refusing to persist cassette: unredacted secret header key {key!r} "
+                        "detected in embedded JSON"
+                    )
                 _assert_decoded_text_safe(key, explicit_secrets, _depth=_depth)
             _assert_embedded_json_strings_safe(child, explicit_secrets, _depth=_depth)
     elif isinstance(value, list):

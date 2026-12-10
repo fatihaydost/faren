@@ -255,7 +255,7 @@ _NON_FSYNCABLE_DIR_ERRNOS: frozenset[int] = frozenset(
 
 def _fsync_directory_best_effort(directory: Path) -> None:
     """Best-effort ``os.fsync`` on ``directory`` after atomic file replacement (m7)."""
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         dir_fd = os.open(directory, flags)
     except OSError as exc:

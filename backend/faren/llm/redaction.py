@@ -12,26 +12,29 @@ from typing import Any
 REDACTED_TOKEN: str = "[REDACTED]"
 
 _BEARER_TOKEN_RE: re.Pattern[str] = re.compile(
-    r"(?i)\b(Bearer\s+)(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
-    r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])+"
+    r"(?i)\b(Bearer\s++)(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
+    r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])++"
 )
 # Quoted JSON/dict repr forms (e.g. {"x-api-key": "secret"}, {'Authorization': 'Basic ...'}).
-# Handles backslash-escaped characters inside quoted values (e.g. \" or \\) without skipping (n2).
+# Handles backslash-escaped characters (e.g. \" or \\), lone trailing backslashes, and
+# unclosed/newline-terminated values in strict linear time using possessive quantifiers (n2).
 _SECRET_HEADER_QUOTED_RE: re.Pattern[str] = re.compile(
-    r"(?i)(?P<key>(?P<kq>['\"])\s*(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)\s*(?P=kq)"
+    r"(?i)(?P<key>(?P<kq>['\"])[ \t]*+"
+    r"(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)[ \t]*+(?P=kq)"
     r"|(?<![A-Za-z0-9_-])(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token))"
-    r"(?P<sep>\s*[:=]\s*)(?P<vq>['\"])"
-    r"(?!(?:(?:Bearer|Basic)[ \t]+)?\[REDACTED\](?P=vq))"
-    r"(?P<scheme>(?:Bearer|Basic)[ \t]+)?"
-    r"(?P<val>(?:\\[^\r\n]|(?!(?P=vq))[^\\\r\n])+)(?P=vq)"
+    r"(?P<sep>\s*+[:=]\s*+)(?P<vq>['\"])"
+    r"(?!(?:(?:Bearer|Basic)[ \t]++)?\[REDACTED\](?:(?P=vq)|[\r\n]|$))"
+    r"(?P<scheme>(?:Bearer|Basic)[ \t]++)?"
+    r"(?P<val>(?:\\[^\r\n]|(?!(?P=vq))[^\\\r\n]|\\(?=[\r\n]|$))++)"
+    r"(?:(?P<close_vq>(?P=vq))|(?=[\r\n]|$))"
 )
 # Unquoted HTTP header / kv forms (e.g. Authorization: Basic ..., X-API-Key: ..., x-auth-token=...).
 _SECRET_HEADER_UNQUOTED_RE: re.Pattern[str] = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])(?P<prefix>(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
-    r"\s*[:=]\s*"
-    r"(?!(?:(?:Bearer|Basic)\s+)?\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
-    r"(?:(?:Bearer|Basic)\s+)?)"
-    r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])+"
+    r"\s*+[:=]\s*+"
+    r"(?!(?:(?:Bearer|Basic)[ \t]++)?\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
+    r"(?:(?:Bearer|Basic)[ \t]++)?)"
+    r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])++"
 )
 _PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
     r"(?<![A-Za-z0-9._-])"
@@ -70,8 +73,9 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
 
     def _replace_quoted_secret(match: re.Match[str]) -> str:
         vq = match.group("vq")
+        close_vq = match.group("close_vq") or ""
         scheme = match.group("scheme") or ""
-        return f"{match.group('key')}{match.group('sep')}{vq}{scheme}{REDACTED_TOKEN}{vq}"
+        return f"{match.group('key')}{match.group('sep')}{vq}{scheme}{REDACTED_TOKEN}{close_vq}"
 
     scrubbed = _SECRET_HEADER_QUOTED_RE.sub(_replace_quoted_secret, scrubbed)
     scrubbed = _SECRET_HEADER_UNQUOTED_RE.sub(rf"\g<prefix>{REDACTED_TOKEN}", scrubbed)
