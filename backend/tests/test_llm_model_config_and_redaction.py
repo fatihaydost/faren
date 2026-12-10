@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
+import json
 import logging
 import os
 import sqlite3
+import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,7 +16,9 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
 
+from faren.api.sse import EventBus, format_sse_frame
 from faren.errors import ModelCorrectableError
+from faren.events import make_health_changed_event, make_run_finished_event
 from faren.llm.budget_store import SqliteTokenBudgetStore
 from faren.llm.fake import FakeLLM
 from faren.llm.model_config import (
@@ -30,12 +35,34 @@ from faren.llm.model_config import (
     is_openrouter_host,
     load_openrouter_api_key,
 )
-from faren.llm.models import LLMRouterError, ModelTarget, ProviderKind, RouterConfig
+from faren.llm.models import (
+    CircuitBreakerConfig,
+    LLMChainExhaustedError,
+    LLMRouterError,
+    LLMTruncationError,
+    ModelTarget,
+    ProviderKind,
+    RouterConfig,
+)
 from faren.llm.openai_transport import OpenAICompatTransport
-from faren.llm.rate_limit import KeyedRpmLimiter
-from faren.llm.router import LLMRouter, RawLLMOutcome
+from faren.llm.rate_limit import KeyedRpmLimiter, LocalRpmLimitError
+from faren.llm.redaction import (
+    REDACTED_TOKEN,
+    SecretRedactionFilter,
+    install_log_record_redaction,
+    install_secret_redaction_on_handler,
+    redact_secrets,
+)
+from faren.llm.router import (
+    LLMRouter,
+    RawLLMOutcome,
+    TransportConnectionError,
+    TransportRateLimitError,
+    TransportStatusError,
+    TransportTimeoutError,
+)
 from faren.storage.db import Database
-from tests.support.llm_stub_server import FaultInjectionLLMStub
+from tests.support.llm_stub_server import FaultInjectionLLMStub, RecordedStubRequest, StubResponse
 
 
 class _Reply(BaseModel):
@@ -882,3 +909,580 @@ async def test_invoke_time_guard_blocks_mutated_target_before_http_budget_or_rpm
                 assert stub.request_count == 1
     finally:
         await db.close()
+
+
+def test_redact_secrets_single_pass_alternation_does_not_corrupt_redacted_token() -> None:
+    """Single-pass longest-first regex alternation prevents short secrets corrupting [REDACTED]."""
+    long_secret = "sk-or-v1-SYNTHETIC-CANARY-998877665544"
+    # Substrings of "[REDACTED]" would corrupt the replacement token under sequential .replace().
+    raw = (
+        f"header=Bearer {long_secret} code=RED status=ACT word=REDACTED "
+        "prefix=Bearer foo-extended-token"
+    )
+    scrubbed = redact_secrets(raw, [long_secret, "RED", "ACT", "REDACTED", "foo"])
+
+    assert long_secret not in scrubbed
+    assert "foo-extended-token" not in scrubbed
+    assert "[[REDACTED]" not in scrubbed
+    assert "[RED[REDACTED]" not in scrubbed
+    assert scrubbed == (
+        f"header=Bearer {REDACTED_TOKEN} code={REDACTED_TOKEN} "
+        f"status={REDACTED_TOKEN} word={REDACTED_TOKEN} prefix=Bearer {REDACTED_TOKEN}"
+    )
+    # Repeated redaction with short secrets remains strictly idempotent.
+    assert redact_secrets(scrubbed, [long_secret, "RED", "ACT", "REDACTED", "foo"]) == scrubbed
+
+    # Overlapping explicit secrets match the longest secret first without leaving trailing shards.
+    overlap_scrubbed = redact_secrets(
+        "token=custom-opaque-secret-long-999",
+        ["custom-opaque", "custom-opaque-secret-long-999"],
+    )
+    assert overlap_scrubbed == f"token={REDACTED_TOKEN}"
+
+
+async def test_synthetic_api_key_never_leaks_across_logs_child_loggers_telemetry_exceptions_and_sse(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Opus #15 / b1: synthetic key never leaks across logs, telemetry, errors, or SSE."""
+    synthetic_key = "sk-or-v1-SYNTHETIC-CANARY-998877665544"
+    opaque_cross_key = "opaque-cross-chain-secret-778899"
+    original_factory = logging.getLogRecordFactory()
+
+    # 1. Verify handler-level SecretRedactionFilter scrubs child loggers propagating to root
+    #    even BEFORE install_log_record_redaction is enabled.
+    handler_stream = io.StringIO()
+    handler = logging.StreamHandler(handler_stream)
+    handler.setFormatter(logging.Formatter("%(name)s:%(levelname)s:%(message)s"))
+    redaction_filter = install_secret_redaction_on_handler(
+        handler, [synthetic_key, opaque_cross_key]
+    )
+    assert isinstance(redaction_filter, SecretRedactionFilter)
+    caplog_filter = install_secret_redaction_on_handler(
+        caplog.handler, [synthetic_key, opaque_cross_key]
+    )
+
+    child_names = ("openai._base_client", "httpx._client", "faren.llm.openai_transport")
+    child_loggers = [logging.getLogger(name) for name in child_names]
+    saved_logger_states = [(lg, lg.level, lg.propagate) for lg in child_loggers]
+    root_logger = logging.getLogger()
+    saved_root_level = root_logger.level
+    root_logger.addHandler(handler)
+    root_logger.setLevel(logging.DEBUG)
+    for lg in child_loggers:
+        lg.setLevel(logging.DEBUG)
+        lg.propagate = True
+
+    uninstall_factory: Callable[[], None] | None = None
+    try:
+        # Phase 1: Handler-level filter ONLY (no LogRecordFactory yet).
+        with caplog.at_level(logging.DEBUG):
+            logging.getLogger("openai._base_client").debug(
+                "HTTP request Authorization: Bearer %s", synthetic_key
+            )
+            logging.getLogger("httpx._client").info(
+                "Upstream echoed key=%s and cross=%s", synthetic_key, opaque_cross_key
+            )
+            try:
+                raise RuntimeError(f"Connection failed for {synthetic_key} ({opaque_cross_key})")
+            except RuntimeError:
+                logging.getLogger("faren.llm.openai_transport").exception(
+                    "Transport boom %s", synthetic_key
+                )
+
+        handler_output_before_factory = handler_stream.getvalue()
+        assert synthetic_key not in handler_output_before_factory
+        assert opaque_cross_key not in handler_output_before_factory
+        assert REDACTED_TOKEN in handler_output_before_factory
+        assert synthetic_key not in caplog.text
+        assert opaque_cross_key not in caplog.text
+
+        # Phase 2: Remove handler filter from caplog.handler and prove LogRecordFactory (b1)
+        # scrubs child loggers process-wide even for handlers without filters.
+        caplog.handler.removeFilter(caplog_filter)
+        uninstall_factory = install_log_record_redaction([synthetic_key, opaque_cross_key])
+        caplog.clear()
+
+        with caplog.at_level(logging.DEBUG):
+            logging.getLogger("openai._base_client").warning(
+                "Child logger explicit canary: Authorization: Bearer %s", synthetic_key
+            )
+            logging.getLogger("httpx._client").debug(
+                "HTTPX child logger canary: %s / %s", synthetic_key, opaque_cross_key
+            )
+            logging.getLogger("faren.llm.openai_transport").warning(
+                "Faren transport canary: %s", synthetic_key
+            )
+
+            async with FaultInjectionLLMStub() as stub:
+                # Part A: 401 echoing Authorization header -> 500 echoing key -> 200 fallback.
+                stub.enqueue_echo_auth_error(401)
+                stub.enqueue_status(
+                    500,
+                    body={
+                        "error": {
+                            "message": (
+                                f"Server crash echoing {synthetic_key} and {opaque_cross_key}"
+                            )
+                        }
+                    },
+                )
+                stub.enqueue_completion('{"answer": "fallback-recovered"}')
+
+                primary = ModelTarget(
+                    name="stub-primary-401",
+                    provider="openai_compat",
+                    model="llama3.2",
+                    base_url=stub.base_url,
+                    api_key=SecretStr(synthetic_key),
+                    timeout_s=5.0,
+                    max_tokens=256,
+                )
+                secondary = ModelTarget(
+                    name="stub-secondary-500",
+                    provider="openai_compat",
+                    model="llama3.2",
+                    base_url=stub.base_url,
+                    api_key=SecretStr(synthetic_key),
+                    timeout_s=5.0,
+                    max_tokens=256,
+                )
+                fallback = ModelTarget(
+                    name="stub-fallback-200",
+                    provider="openai_compat",
+                    model="llama3.2",
+                    base_url=stub.base_url,
+                    api_key=SecretStr(synthetic_key),
+                    timeout_s=5.0,
+                    max_tokens=256,
+                )
+                other_role_target = ModelTarget(
+                    name="other-role-opaque",
+                    provider="openai_compat",
+                    model="llama3.2",
+                    base_url=stub.base_url,
+                    api_key=SecretStr(opaque_cross_key),
+                    timeout_s=5.0,
+                    max_tokens=256,
+                )
+
+                async with OpenAICompatTransport() as transport:
+                    router = LLMRouter(
+                        RouterConfig(
+                            chains={
+                                "explorer": [primary, secondary, fallback],
+                                "canary": [other_role_target],
+                            },
+                            pass_backoff_s=0.0,
+                        ),
+                        transport,
+                        env={},
+                    )
+
+                    result = await router.complete_structured(
+                        role="explorer",
+                        messages=[{"role": "user", "content": "audit redaction"}],
+                        response_model=_Reply,
+                        budget_key="src_redaction_failover",
+                    )
+
+                    assert result.parsed == _Reply(answer="fallback-recovered")
+                    assert [a.status for a in result.attempts] == [
+                        "client_error",
+                        "server_error",
+                        "ok",
+                    ]
+                    assert stub.request_count == 3
+
+                    telemetry_json = json.dumps(
+                        [a.model_dump(mode="json") for a in router.telemetry]
+                    )
+                    assert synthetic_key not in telemetry_json
+                    assert opaque_cross_key not in telemetry_json
+                    assert REDACTED_TOKEN in telemetry_json
+
+                    # Part B: Solo failing chain -> LLMChainExhaustedError + SSE payloads.
+                    stub.reset()
+
+                    def _echo_both_401(req: RecordedStubRequest) -> StubResponse:
+                        auth_header = req.headers.get("authorization", "")
+                        return StubResponse(
+                            status_code=401,
+                            json_body={
+                                "error": {
+                                    "message": (
+                                        f"Unauthorized {auth_header} / cross={opaque_cross_key}"
+                                    ),
+                                    "code": 401,
+                                }
+                            },
+                        )
+
+                    stub.enqueue(_echo_both_401)
+
+                    solo_router = LLMRouter(
+                        RouterConfig(
+                            chains={
+                                "analyst": [primary],
+                                "canary": [other_role_target],
+                            },
+                            pass_backoff_s=0.0,
+                        ),
+                        transport,
+                        env={},
+                    )
+
+                    with pytest.raises(LLMChainExhaustedError) as solo_exc_info:
+                        await solo_router.complete_structured(
+                            role="analyst",
+                            messages=[{"role": "user", "content": "solo failing 401"}],
+                            response_model=_Reply,
+                            budget_key="src_redaction_solo_401",
+                        )
+
+                    exhausted_err = solo_exc_info.value
+                    exhausted_tb = "".join(
+                        traceback.format_exception(
+                            type(exhausted_err), exhausted_err, exhausted_err.__traceback__
+                        )
+                    )
+                    solo_telemetry_json = json.dumps(
+                        [a.model_dump(mode="json") for a in solo_router.telemetry]
+                    )
+                    solo_attempts_json = json.dumps(
+                        [a.model_dump(mode="json") for a in exhausted_err.attempts]
+                    )
+
+                    for surface in (
+                        str(exhausted_err),
+                        exhausted_err.last_error or "",
+                        str(exhausted_err.last_exception or ""),
+                        exhausted_tb,
+                        solo_telemetry_json,
+                        solo_attempts_json,
+                    ):
+                        assert synthetic_key not in surface
+                        assert opaque_cross_key not in surface
+                    assert REDACTED_TOKEN in str(exhausted_err)
+
+                    # Part C: HTTP 200 schema-invalid JSON echoing synthetic key -> ValidationError.
+                    stub.reset()
+                    stub.enqueue_completion(
+                        f'{{"wrong_field": "{synthetic_key}", "cross": "{opaque_cross_key}"}}'
+                    )
+                    val_router = LLMRouter(
+                        RouterConfig(
+                            chains={
+                                "repairer": [primary],
+                                "canary": [other_role_target],
+                            },
+                            max_self_corrections_per_call=0,
+                            pass_backoff_s=0.0,
+                        ),
+                        transport,
+                        env={},
+                    )
+                    with pytest.raises(LLMChainExhaustedError) as val_exc_info:
+                        await val_router.complete_structured(
+                            role="repairer",
+                            messages=[{"role": "user", "content": "bad schema"}],
+                            response_model=_Reply,
+                            budget_key="src_redaction_validation",
+                            allow_self_correction=False,
+                            max_total_attempts=1,
+                        )
+                    val_err = val_exc_info.value
+                    val_telemetry_json = json.dumps(
+                        [a.model_dump(mode="json") for a in val_router.telemetry]
+                    )
+                    for surface in (
+                        str(val_err),
+                        val_err.last_error or "",
+                        str(val_err.last_exception or ""),
+                        val_telemetry_json,
+                    ):
+                        assert synthetic_key not in surface
+                        assert opaque_cross_key not in surface
+                    assert REDACTED_TOKEN in val_telemetry_json
+
+                    # Part D: Serialized SSE event payloads via real EventBus.
+                    bus = EventBus()
+                    async with bus.subscribe(radar_id="rad_redaction") as sub:
+                        health_event = make_health_changed_event(
+                            "src_redaction_solo_401",
+                            "run_redaction_1",
+                            previous_state="healthy",
+                            new_state="needs_attention",
+                            reason=str(exhausted_err),
+                            consecutive_suspect_runs=1,
+                            radar_id="rad_redaction",
+                        )
+                        finished_event = make_run_finished_event(
+                            "src_redaction_solo_401",
+                            "run_redaction_1",
+                            status="needs_attention",
+                            records_extracted=0,
+                            changes_detected=0,
+                            health_state="needs_attention",
+                            is_stale=True,
+                            duration_ms=42.5,
+                            radar_id="rad_redaction",
+                        )
+                        assert bus.publish(health_event) == 1
+                        assert bus.publish(finished_event) == 1
+
+                        received_health = await anext(sub)
+                        received_finished = await anext(sub)
+                        sse_payloads = "\n".join(
+                            [
+                                received_health.model_dump_json(),
+                                format_sse_frame(received_health),
+                                received_finished.model_dump_json(),
+                                format_sse_frame(received_finished),
+                            ]
+                        )
+                        assert synthetic_key not in sse_payloads
+                        assert opaque_cross_key not in sse_payloads
+                        assert REDACTED_TOKEN in sse_payloads
+
+        # 3. Verify ZERO synthetic key occurrences across caplog and handler formatted logs.
+        all_log_surfaces = "\n".join(
+            [
+                caplog.text,
+                handler_stream.getvalue(),
+                *[r.getMessage() for r in caplog.records],
+                *[r.exc_text or "" for r in caplog.records],
+            ]
+        )
+        assert synthetic_key not in all_log_surfaces
+        assert opaque_cross_key not in all_log_surfaces
+        assert REDACTED_TOKEN in caplog.text
+        assert any(r.name == "openai._base_client" for r in caplog.records)
+        assert any(r.name == "httpx._client" for r in caplog.records)
+        assert any(r.name == "faren.llm.openai_transport" for r in caplog.records)
+    finally:
+        if uninstall_factory is not None:
+            uninstall_factory()
+        logging.setLogRecordFactory(original_factory)
+        caplog.handler.removeFilter(caplog_filter)
+        root_logger.removeHandler(handler)
+        root_logger.setLevel(saved_root_level)
+        for lg, prev_level, prev_propagate in saved_logger_states:
+            lg.setLevel(prev_level)
+            lg.propagate = prev_propagate
+
+
+async def test_llm_router_redacts_all_error_paths_and_post_init_mutated_keys() -> None:
+    """LLMRouter scrubs every AttemptRecord.error_message and exception path, even mutated keys."""
+    initial_secret = "opaque-initial-router-secret-111"
+    mutated_secret = "opaque-post-init-mutated-secret-222"
+    bearer_secret = "sk-or-v1-SYNTHETIC-ROUTER-PATH-333"
+
+    # 1. Post-init mutated api_key + transport/provider/validation errors + self-correction.
+    target_a = ModelTarget(
+        name="target-a",
+        provider="fake",
+        model="fake-a",
+        api_key=SecretStr(initial_secret),
+    )
+    target_b = ModelTarget(
+        name="target-b",
+        provider="fake",
+        model="fake-b",
+        api_key=SecretStr(bearer_secret),
+    )
+    target_c = ModelTarget(
+        name="target-c",
+        provider="fake",
+        model="fake-c",
+        api_key=SecretStr("short-key"),
+    )
+    target_d = ModelTarget(
+        name="target-d",
+        provider="fake",
+        model="fake-d",
+        api_key=SecretStr("target-d-secret-999"),
+    )
+
+    fake = FakeLLM(
+        responses={
+            "target-a": [
+                TransportStatusError(500, f"500 leak {mutated_secret} / {bearer_secret}"),
+                TransportTimeoutError(f"timeout leak {mutated_secret}"),
+            ],
+            "target-b": [
+                RawLLMOutcome(
+                    text="",
+                    provider_error=f"provider_error leak {mutated_secret} and {bearer_secret}",
+                ),
+                TransportConnectionError(f"conn leak {mutated_secret}"),
+            ],
+            "target-c": [
+                TransportRateLimitError(
+                    f"429 leak {mutated_secret} and {bearer_secret}",
+                    retry_after_s=0.0,
+                ),
+                RawLLMOutcome(
+                    text='{"answer": "ok"}',
+                    finish_reason="stop",
+                    prompt_tokens=10,
+                    completion_tokens=5,
+                    total_tokens=15,
+                ),
+                _ok_outcome("final-after-self-correction"),
+            ],
+            "target-d": [
+                TransportStatusError(503, f"503 leak {mutated_secret}"),
+            ],
+        }
+    )
+
+    router = LLMRouter(
+        RouterConfig(
+            chains={"explorer": [target_a, target_b, target_c, target_d]},
+            circuit_breaker=CircuitBreakerConfig(failure_threshold=5, cooldown_seconds=60.0),
+            pass_backoff_s=0.0,
+        ),
+        fake,
+    )
+    # Post-init mutation of target_a.api_key MUST be dynamically collected and scrubbed.
+    target_a.api_key = SecretStr(mutated_secret)
+
+    # First trigger validation error via validator carrying mutated_secret, then succeed on pass 2.
+    validator_calls = 0
+
+    async def _validator(_parsed: _Reply) -> str:
+        nonlocal validator_calls
+        validator_calls += 1
+        if validator_calls == 1:
+            raise ModelCorrectableError(
+                f"Validator rejected {mutated_secret} and Bearer {bearer_secret}"
+            )
+        return "valid"
+
+    res = await router.complete_structured(
+        role="explorer",
+        messages=[{"role": "user", "content": "exercise all error paths"}],
+        response_model=_Reply,
+        budget_key="src_all_paths",
+        validator=_validator,
+    )
+    assert res.parsed == _Reply(answer="final-after-self-correction")
+
+    telemetry_json = json.dumps([a.model_dump(mode="json") for a in router.telemetry])
+    for secret in (initial_secret, mutated_secret, bearer_secret):
+        assert secret not in telemetry_json
+    assert REDACTED_TOKEN in telemetry_json
+
+    # Self-correction user feedback sent to target-c MUST also be scrubbed.
+    target_c_invocations = fake.invocations_for("target-c")
+    assert len(target_c_invocations) >= 2
+    feedback_dump = json.dumps(target_c_invocations[-1].messages)
+    assert mutated_secret not in feedback_dump
+    assert bearer_secret not in feedback_dump
+
+    # 2. Circuit-open + truncation + local RPM error paths all scrub configured secrets.
+    secret_in_name = "opaque-target-secret-444"
+    trunc_target = ModelTarget(
+        name=f"trunc-{secret_in_name}",
+        provider="fake",
+        model="fake-trunc",
+        api_key=SecretStr(secret_in_name),
+    )
+    trunc_fake = FakeLLM(
+        responses={
+            trunc_target.name: [
+                RawLLMOutcome(text='{"answer": "cut', finish_reason="length", completion_tokens=64)
+            ]
+        }
+    )
+    trunc_router = LLMRouter(
+        RouterConfig(chains={"analyst": [trunc_target]}, pass_backoff_s=0.0),
+        trunc_fake,
+    )
+    with pytest.raises(LLMChainExhaustedError) as trunc_exc_info:
+        await trunc_router.complete_structured(
+            role="analyst",
+            messages=[{"role": "user", "content": "truncate"}],
+            response_model=_Reply,
+            budget_key="src_trunc_redact",
+            max_total_attempts=1,
+        )
+    assert isinstance(trunc_exc_info.value.last_exception, LLMTruncationError)
+    assert secret_in_name not in str(trunc_exc_info.value)
+    assert secret_in_name not in str(trunc_exc_info.value.last_exception)
+    assert all(secret_in_name not in (a.error_message or "") for a in trunc_router.telemetry)
+
+    # Circuit-open path scrubs error_message if target name contains a secret.
+    trunc_router.circuit_breaker.open_immediately(trunc_target.name)
+    with pytest.raises(LLMChainExhaustedError) as cb_exc_info:
+        await trunc_router.complete_structured(
+            role="analyst",
+            messages=[{"role": "user", "content": "cb open"}],
+            response_model=_Reply,
+            budget_key="src_cb_redact",
+        )
+    assert secret_in_name not in str(cb_exc_info.value)
+    assert all(secret_in_name not in (a.error_message or "") for a in trunc_router.telemetry)
+
+    # Local RPM limiter error path scrubs any secret inside LocalRpmLimitError message.
+    rpm_target = ModelTarget(
+        name="rpm-target",
+        provider="fake",
+        model="fake-rpm",
+        api_key=SecretStr(secret_in_name),
+    )
+
+    class _LeakyRpmLimiter(KeyedRpmLimiter):
+        async def acquire(
+            self,
+            key_fingerprint: str,
+            *,
+            deadline: float | None = None,
+        ) -> float:
+            _ = (key_fingerprint, deadline)
+            raise LocalRpmLimitError(
+                10.0,
+                key_fingerprint=secret_in_name,
+                remaining_s=1.0,
+                message=f"RPM denied for {secret_in_name}",
+            )
+
+    rpm_router = LLMRouter(
+        RouterConfig(chains={"canary": [rpm_target]}, pass_backoff_s=0.0),
+        FakeLLM(),
+        rpm_limiter=_LeakyRpmLimiter(requests_per_minute=1.0),
+    )
+    with pytest.raises(LLMChainExhaustedError) as rpm_exc_info:
+        await rpm_router.complete_structured(
+            role="canary",
+            messages=[{"role": "user", "content": "rpm"}],
+            response_model=_Reply,
+            budget_key="src_rpm_redact",
+        )
+    assert isinstance(rpm_exc_info.value.last_exception, LocalRpmLimitError)
+    assert rpm_exc_info.value.last_exception.wait_s == pytest.approx(10.0)
+    assert secret_in_name not in str(rpm_exc_info.value)
+    assert secret_in_name not in str(rpm_exc_info.value.last_exception)
+    assert secret_in_name not in json.dumps(
+        [a.model_dump(mode="json") for a in rpm_router.telemetry]
+    )
+
+    # Plain LLMRouterError raised from validator is also scrubbed before escaping.
+    class _ValidatorRaisingRouterError:
+        async def __call__(self, _parsed: _Reply) -> None:
+            raise LLMRouterError(f"Router failure with {secret_in_name}")
+
+    err_router = LLMRouter(
+        RouterConfig(chains={"explorer": [rpm_target]}, pass_backoff_s=0.0),
+        FakeLLM(responses={rpm_target.name: [_ok_outcome("ok")]}),
+    )
+    with pytest.raises(LLMRouterError) as router_err_info:
+        await err_router.complete_structured(
+            role="explorer",
+            messages=[{"role": "user", "content": "router err"}],
+            response_model=_Reply,
+            budget_key="src_router_err_redact",
+            validator=_ValidatorRaisingRouterError(),
+        )
+    assert secret_in_name not in str(router_err_info.value)
+    assert REDACTED_TOKEN in str(router_err_info.value)

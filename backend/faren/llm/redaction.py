@@ -12,7 +12,8 @@ from typing import Any
 REDACTED_TOKEN: str = "[REDACTED]"
 
 _BEARER_TOKEN_RE: re.Pattern[str] = re.compile(
-    r"(?i)\b(Bearer\s+)(?!\[REDACTED\])([^\s'\"`,;}\])]+)"
+    r"(?i)\b(Bearer\s+)(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
+    r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])+"
 )
 _PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
     r"(?<![A-Za-z0-9._-])"
@@ -41,9 +42,13 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
         return text
 
     scrubbed = text
-    for secret in _normalize_secrets(secrets):
-        if secret in scrubbed:
-            scrubbed = scrubbed.replace(secret, REDACTED_TOKEN)
+    sorted_secrets = _normalize_secrets(secrets)
+    if sorted_secrets:
+        # Include REDACTED_TOKEN in the longest-first alternation so repeated passes stay
+        # idempotent even when a short secret (e.g. "RED", "ACT") is a substring of "[REDACTED]".
+        alternation_tokens = sorted((REDACTED_TOKEN, *sorted_secrets), key=len, reverse=True)
+        pattern = re.compile("|".join(re.escape(token) for token in alternation_tokens))
+        scrubbed = pattern.sub(lambda _match: REDACTED_TOKEN, scrubbed)
 
     scrubbed = _BEARER_TOKEN_RE.sub(rf"\1{REDACTED_TOKEN}", scrubbed)
     scrubbed = _PROVIDER_KEY_RE.sub(REDACTED_TOKEN, scrubbed)
@@ -56,17 +61,22 @@ def _scrub_log_record(record: logging.LogRecord, secrets: Sequence[str]) -> logg
         rendered = record.getMessage()
     except Exception:
         rendered = str(record.msg)
-    record.msg = redact_secrets(rendered, secrets)
+    scrubbed_msg = redact_secrets(rendered, secrets)
+    record.msg = scrubbed_msg
     record.args = None
+    if isinstance(getattr(record, "message", None), str):
+        record.message = scrubbed_msg
 
     if record.exc_text:
         record.exc_text = redact_secrets(record.exc_text, secrets)
+        record.exc_info = None
     elif record.exc_info and isinstance(record.exc_info, tuple) and record.exc_info[0] is not None:
         exc_type, exc_value, exc_tb = record.exc_info
         formatted_exc = "".join(traceback.format_exception(exc_type, exc_value, exc_tb)).rstrip(
             "\n"
         )
         record.exc_text = redact_secrets(formatted_exc, secrets)
+        record.exc_info = None
 
     if isinstance(record.stack_info, str):
         record.stack_info = redact_secrets(record.stack_info, secrets)

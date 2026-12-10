@@ -317,6 +317,22 @@ class OpenAICompatTransport:
             return None
         return parse_retry_after(raw_value)
 
+    def _collect_secrets(self, target: ModelTarget) -> tuple[str, ...]:
+        secrets: list[str] = []
+        raw_key = target.api_key.get_secret_value()
+        if raw_key:
+            secrets.append(raw_key)
+        if self._default_headers:
+            for key, value in self._default_headers.items():
+                if key.lower() == "authorization":
+                    stripped = value.strip()
+                    if stripped:
+                        secrets.append(stripped)
+                        parts = stripped.split(None, 1)
+                        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+                            secrets.append(parts[1].strip())
+        return tuple(secrets)
+
     async def invoke(
         self,
         target: ModelTarget,
@@ -330,7 +346,7 @@ class OpenAICompatTransport:
         """Invoke ``target`` once (non-streaming, ``max_retries=0``) and normalize the outcome."""
         request_timeout_s = _validate_timeout_s(timeout_s)
         raw_key = target.api_key.get_secret_value()
-        secrets: tuple[str, ...] = (raw_key,) if raw_key else ()
+        secrets = self._collect_secrets(target)
         client = self.get_client(target, timeout_s=request_timeout_s)
 
         extra_body: dict[str, Any] | None = dict(target.extra_body) if target.extra_body else None
