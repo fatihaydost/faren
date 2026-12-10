@@ -7,7 +7,7 @@ import json
 import math
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -22,6 +22,7 @@ from faren.llm.guards import (
     is_truncated_reason,
     normalize_finish_reason,
 )
+from faren.llm.model_config import assert_target_billing_allowed
 from faren.llm.models import (
     AttemptRecord,
     AttemptStatus,
@@ -349,6 +350,7 @@ class LLMRouter:
         circuit_breaker: CircuitBreaker | None = None,
         sleep_fn: Callable[[float], Awaitable[None]] | None = None,
         rpm_limiter: KeyedRpmLimiter | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         if budget_tracker is not None and budget_store is not None:
             raise ValueError(
@@ -361,8 +363,13 @@ class LLMRouter:
                 "global_daily_token_budget",
             )
 
+        for chain in config.chains.values():
+            for target in chain:
+                assert_target_billing_allowed(target, env=env)
+
         self._config: RouterConfig = config
         self._transport: LLMTransport = transport
+        self._env: Mapping[str, str] | None = env
         self._clock: Callable[[], float] = clock or time.monotonic
         if budget_store is not None:
             self._budget_store: TokenBudgetStore = budget_store
@@ -462,6 +469,10 @@ class LLMRouter:
                 [],
                 f"No model targets configured for role {role!r}",
             )
+
+        # Enforce paid-model billing guard at invoke time before touching RPM/budget/network (R7d).
+        for target in chain:
+            assert_target_billing_allowed(target, env=self._env)
 
         chain_len = len(chain)
         hard_cap = min(max_total_attempts or chain_len * 2, chain_len * 2)
@@ -568,6 +579,9 @@ class LLMRouter:
                 response_format = _build_response_format(target, response_model)
 
                 while network_attempts < hard_cap:
+                    # Re-check billing guard right before RPM/budget/transport (R7d).
+                    assert_target_billing_allowed(target, env=self._env)
+
                     remaining = deadline - self._clock()
                     if remaining <= 0.0:
                         last_error = f"Call deadline of {effective_deadline_s:.3f}s exceeded"
