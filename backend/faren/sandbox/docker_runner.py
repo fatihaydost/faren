@@ -29,6 +29,11 @@ from faren.sandbox.base import (
     SnapshotReader,
 )
 from faren.sandbox.docker_config import (
+    CONTAINER_NAME_PREFIX,
+    DEFAULT_STDIO_CAPTURE_BYTES,
+    SANDBOX_INSTANCE_LABEL_KEY,
+    SANDBOX_LABEL_KEY,
+    SANDBOX_LABEL_VALUE,
     DockerSandboxConfig,
     build_container_name,
     build_docker_argv,
@@ -43,6 +48,7 @@ from faren.sandbox.run_dir import (
 from faren.sources.models import ExtractorCode, SnapshotBundle
 
 DEFAULT_CLI_TIMEOUT_S: float = 10.0
+DEFAULT_MAX_CONCURRENT_SANDBOXES: int = 2
 DEFAULT_MAX_STDERR_TAIL_CHARS: int = 4_096
 
 _STREAM_CHUNK_SIZE: int = 8_192
@@ -92,6 +98,15 @@ class SubprocessExecFn(Protocol):
         stdout: int | None = ...,
         stderr: int | None = ...,
     ) -> SubprocessHandle: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ReapReport:
+    """Outcome summary returned by ``DockerSandboxRunner.reap_orphans``."""
+
+    containers_removed: int
+    run_dirs_removed: int
+    docker_available: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,18 +223,19 @@ async def _collect_process_output(
     stderr_task = asyncio.create_task(
         read_bounded_stream(proc.stderr, max_bytes=max_stdio_bytes, keep=stderr_keep)
     )
+    wait_task = asyncio.create_task(proc.wait())
     try:
         stdout_bytes, stderr_bytes, returncode = await asyncio.gather(
             stdout_task,
             stderr_task,
-            proc.wait(),
+            wait_task,
         )
     except BaseException:
-        for task in (stdout_task, stderr_task):
+        for task in (stdout_task, stderr_task, wait_task):
             if not task.done():
                 task.cancel()
         with suppress(BaseException):
-            await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+            await asyncio.gather(stdout_task, stderr_task, wait_task, return_exceptions=True)
         raise
 
     final_rc = proc.returncode if proc.returncode is not None else returncode
@@ -318,7 +334,11 @@ class DockerSandboxRunner:
 
         self._config = config
         self._reader_factory = reader_factory
-        self._semaphore: asyncio.Semaphore | None = semaphore
+        self._semaphore: asyncio.Semaphore = (
+            semaphore
+            if semaphore is not None
+            else asyncio.Semaphore(DEFAULT_MAX_CONCURRENT_SANDBOXES)
+        )
         self._cli_timeout_s = validated_cli_timeout
         self._max_stderr_tail_chars = validated_stderr_chars
         self._clock: Callable[[], float] = clock if clock is not None else time.perf_counter
@@ -394,11 +414,12 @@ class DockerSandboxRunner:
                 timed_out=False,
             )
 
+        helper_stdio_bytes = max(self._config.max_stdio_bytes, DEFAULT_STDIO_CAPTURE_BYTES)
         try:
             rc, stdout_bytes, stderr_bytes = await asyncio.wait_for(
                 _collect_process_output(
                     proc,
-                    max_stdio_bytes=self._config.max_stdio_bytes,
+                    max_stdio_bytes=helper_stdio_bytes,
                     stdout_keep="head",
                     stderr_keep="tail",
                 ),
@@ -781,7 +802,6 @@ class DockerSandboxRunner:
                 start=start,
             )
         finally:
-            self._active_containers.pop(container_name, None)
             try:
                 if container_launched:
                     cleanup_task = asyncio.create_task(
@@ -792,6 +812,128 @@ class DockerSandboxRunner:
                     await asyncio.shield(cleanup_task)
             finally:
                 cleanup_run_dir(staged.run_dir)
+                self._active_containers.pop(container_name, None)
+
+    def _sweep_stale_run_dirs(self) -> int:
+        """Delete stale ``faren-sb-*`` directories under ``run_base_dir`` not currently active."""
+        try:
+            base_dir = self._config.run_base_dir.expanduser().resolve()
+            if not base_dir.exists() or not base_dir.is_dir():
+                return 0
+            entries = list(base_dir.iterdir())
+        except OSError:
+            return 0
+
+        active_dirs: set[Path] = set()
+        for active_path in self._active_containers.values():
+            with suppress(OSError):
+                active_dirs.add(active_path.resolve())
+
+        removed = 0
+        for entry in entries:
+            if not entry.name.startswith(CONTAINER_NAME_PREFIX):
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_dir():
+                    continue
+                resolved_entry = entry.resolve()
+            except OSError:
+                continue
+            if resolved_entry.parent != base_dir or resolved_entry in active_dirs:
+                continue
+            cleanup_run_dir(entry)
+            try:
+                still_exists = entry.exists()
+            except OSError:
+                still_exists = True
+            if not still_exists:
+                removed += 1
+        return removed
+
+    async def reap_orphans(self) -> ReapReport:
+        """Reap instance-scoped orphan Docker containers and stale ``faren-sb-*`` run dirs.
+
+        Scoped strictly by ``label=faren.sandbox=1`` AND
+        ``label=faren.sandbox.instance=<instance_id>`` so sibling instances or concurrent
+        tests on the same host are never disturbed. Never raises when Docker is unavailable
+        or stalls past ``cli_timeout_s`` (``A-R3``).
+        """
+        docker_available = False
+        containers_removed = 0
+
+        ps_res = await self._run_helper_cli(
+            [
+                self._config.docker_bin,
+                "ps",
+                "-aq",
+                "--filter",
+                f"label={SANDBOX_LABEL_KEY}={SANDBOX_LABEL_VALUE}",
+                "--filter",
+                f"label={SANDBOX_INSTANCE_LABEL_KEY}={self._config.instance_id}",
+            ],
+            label=f"listing orphan containers for instance {self._config.instance_id!r}",
+        )
+
+        if ps_res.ok and ps_res.returncode == 0:
+            docker_available = True
+            raw_ids = [line.strip() for line in ps_res.stdout.splitlines() if line.strip()]
+            candidate_ids = list(dict.fromkeys(raw_ids))
+            for cid in candidate_ids:
+                if (
+                    cid in self._active_containers
+                    or cid.startswith("-")
+                    or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cid)
+                ):
+                    continue
+                rm_res = await self._run_helper_cli(
+                    [self._config.docker_bin, "rm", "-f", cid],
+                    label=f"reaping orphan container {cid!r}",
+                )
+                if not rm_res.ok:
+                    docker_available = False
+                    break
+                if rm_res.returncode == 0:
+                    containers_removed += 1
+
+        run_dirs_removed = self._sweep_stale_run_dirs()
+        return ReapReport(
+            containers_removed=containers_removed,
+            run_dirs_removed=run_dirs_removed,
+            docker_available=docker_available,
+        )
+
+    async def _close_active_entry(self, container_name: str, run_dir: Path) -> None:
+        try:
+            await self._bounded_docker_rm(container_name)
+        finally:
+            cleanup_run_dir(run_dir)
+
+    async def close(self) -> None:
+        """Force-remove all active containers, clean their run dirs, and drain pending cleanups."""
+        active_snapshot = list(self._active_containers.items())
+        for container_name, _ in active_snapshot:
+            self._active_containers.pop(container_name, None)
+
+        if active_snapshot:
+            await asyncio.gather(
+                *(
+                    self._close_active_entry(container_name, run_dir)
+                    for container_name, run_dir in active_snapshot
+                ),
+                return_exceptions=True,
+            )
+
+        pending_tasks = [task for task in self._background_cleanup_tasks if not task.done()]
+        if pending_tasks:
+            drain_budget = self._cli_timeout_s + min(self._cli_timeout_s, _REAP_MAX_S)
+            done, still_pending = await asyncio.wait(pending_tasks, timeout=drain_budget)
+            if done:
+                await asyncio.gather(*done, return_exceptions=True)
+            if still_pending:
+                for task in still_pending:
+                    task.cancel()
+                with suppress(BaseException):
+                    await asyncio.gather(*still_pending, return_exceptions=True)
 
     async def run(self, request: SandboxRequest) -> SandboxRunResult:
         """Execute an ``ExtractorCode`` request inside an isolated hardened Docker container."""
@@ -804,26 +946,21 @@ class DockerSandboxRunner:
         container_name = build_container_name(request.run_id)
         extractor_source = request.extractor.source
 
-        if self._semaphore is not None:
-            async with self._semaphore:
-                return await self._run_under_slot(
-                    request,
-                    extractor_source=extractor_source,
-                    container_name=container_name,
-                )
-
-        return await self._run_under_slot(
-            request,
-            extractor_source=extractor_source,
-            container_name=container_name,
-        )
+        async with self._semaphore:
+            return await self._run_under_slot(
+                request,
+                extractor_source=extractor_source,
+                container_name=container_name,
+            )
 
 
 __all__ = [
     "DEFAULT_CLI_TIMEOUT_S",
+    "DEFAULT_MAX_CONCURRENT_SANDBOXES",
     "DEFAULT_MAX_STDERR_TAIL_CHARS",
     "AsyncByteStream",
     "DockerSandboxRunner",
+    "ReapReport",
     "SnapshotReaderFactory",
     "SubprocessExecFn",
     "SubprocessHandle",

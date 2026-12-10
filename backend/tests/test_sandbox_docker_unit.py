@@ -45,7 +45,9 @@ from faren.sandbox.docker_config import (
 )
 from faren.sandbox.docker_runner import (
     DEFAULT_CLI_TIMEOUT_S,
+    DEFAULT_MAX_CONCURRENT_SANDBOXES,
     DockerSandboxRunner,
+    ReapReport,
     read_bounded_stream,
 )
 from faren.sandbox.image_builder import (
@@ -1357,6 +1359,11 @@ class _FakeSubprocess:
         self._returncode = -9
         self._done.set()
 
+    def finish(self, returncode: int | None = None) -> None:
+        if self._returncode is None:
+            self._returncode = self._final_rc if returncode is None else returncode
+            self._done.set()
+
 
 def _extract_mount_host_path(argv: tuple[str, ...], container_target: str) -> Path:
     """Extract the host path from `-v <host>:<container_target>[:mode]` in docker run argv."""
@@ -2215,4 +2222,566 @@ async def test_docker_runner_launches_verified_image_id_not_tag(tmp_path: Path) 
     assert oversized_res.records == []
     assert oversized_res.oom_killed is False
     assert "max_output_bytes" in oversized_res.stderr_tail
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+
+async def test_docker_runner_semaphore_limits_concurrent_runs_to_two_and_starts_timeout_after_acquire(  # noqa: E501
+    tmp_path: Path,
+) -> None:
+    """A-R4: Default Semaphore(2) caps concurrent runs/staging and starts timeout after acquire."""
+    assert DEFAULT_MAX_CONCURRENT_SANDBOXES == 2
+
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    config = DockerSandboxConfig(run_base_dir=run_base_dir)
+
+    active_runs = 0
+    max_active_runs = 0
+    max_staged_dirs_seen = 0
+    staged_events: list[tuple[str, float]] = []
+    run_starts: dict[str, float] = {}
+    run_ends: dict[str, float] = {}
+    t_origin = time.monotonic()
+
+    def _tracking_reader_factory(b: SnapshotBundle) -> SnapshotReader:
+        _ = b
+        staged_events.append(("reader_called", time.monotonic() - t_origin))
+        return reader
+
+    async def _timed_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        nonlocal active_runs, max_active_runs, max_staged_dirs_seen
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            name_idx = argv.index("--name") + 1
+            cname = argv[name_idx]
+            active_runs += 1
+            max_active_runs = max(max_active_runs, active_runs)
+            staged_count = len(list(run_base_dir.glob("faren-sb-*")))
+            max_staged_dirs_seen = max(max_staged_dirs_seen, staged_count)
+            run_starts[cname] = time.monotonic() - t_origin
+
+            out_host = _extract_mount_host_path(argv, "/out/output.json")
+            out_host.write_text(json.dumps([{"container": cname}]), encoding="utf-8")
+            proc = _FakeSubprocess(returncode=0, hang=True)
+            loop = asyncio.get_running_loop()
+
+            def _complete(p: _FakeSubprocess = proc, c: str = cname) -> None:
+                nonlocal active_runs
+                run_ends[c] = time.monotonic() - t_origin
+                active_runs -= 1
+                p.finish(0)
+
+            loop.call_later(0.10, _complete)
+            return proc
+        if argv[1] == "inspect":
+            state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    # Default semaphore (semaphore=None) enforces DEFAULT_MAX_CONCURRENT_SANDBOXES == 2.
+    runner = DockerSandboxRunner(
+        config,
+        _tracking_reader_factory,
+        exec_fn=_timed_exec,
+    )
+
+    t0 = time.monotonic()
+    results = await asyncio.gather(
+        runner.run(_make_code_request(bundle, run_id="run_sem_1", timeout_s=0.15)),
+        runner.run(_make_code_request(bundle, run_id="run_sem_2", timeout_s=0.15)),
+        runner.run(_make_code_request(bundle, run_id="run_sem_3", timeout_s=0.15)),
+    )
+    total_elapsed = time.monotonic() - t0
+
+    assert max_active_runs == 2
+    assert max_staged_dirs_seen <= 2
+    # All 3 runs succeed (including the queued 3rd run whose wall-clock wait + run > 0.15s).
+    assert [r.status for r in results] == ["ok", "ok", "ok"]
+    assert total_elapsed >= 0.18
+    # The 3rd reader_factory / staging call happened only after at least one initial run finished.
+    assert len(staged_events) == 3
+    first_finish = min(run_ends.values())
+    assert staged_events[2][1] >= first_finish
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # Semaphore slot is always released after timeout and cancellation so subsequent runs proceed.
+    sem_one = asyncio.Semaphore(1)
+    cancel_started = asyncio.Event()
+
+    async def _timeout_then_ok_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            name = argv[argv.index("--name") + 1]
+            if name.endswith("hang_timeout"):
+                return _FakeSubprocess(hang=True)
+            if name.endswith("hang_cancel"):
+                return _FakeSubprocess(hang=True, on_start=cancel_started.set)
+            out_host = _extract_mount_host_path(argv, "/out/output.json")
+            out_host.write_text('[{"recovered": true}]', encoding="utf-8")
+            return _FakeSubprocess(returncode=0)
+        if argv[1] == "inspect":
+            state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1] in ("kill", "rm"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    recovery_runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        semaphore=sem_one,
+        cli_timeout_s=0.2,
+        exec_fn=_timeout_then_ok_exec,
+    )
+    timeout_res = await recovery_runner.run(
+        _make_code_request(bundle, run_id="run_hang_timeout", timeout_s=0.04)
+    )
+    assert timeout_res.status == "timeout"
+
+    cancel_task = asyncio.create_task(
+        recovery_runner.run(_make_code_request(bundle, run_id="run_hang_cancel", timeout_s=5.0))
+    )
+    await asyncio.wait_for(cancel_started.wait(), timeout=1.0)
+    cancel_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancel_task
+
+    after_res = await asyncio.wait_for(
+        recovery_runner.run(_make_code_request(bundle, run_id="run_after_recovery", timeout_s=1.0)),
+        timeout=1.0,
+    )
+    assert after_res.status == "ok"
+    assert after_res.records == [{"recovered": True}]
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+
+async def test_docker_runner_reap_orphans_is_scoped_by_instance_label_sweeps_stale_dirs_and_respects_cli_timeout(  # noqa: E501
+    tmp_path: Path,
+) -> None:
+    """Instance-scoped orphan reaping, stale run_dir sweep, small stdio floor, and A-R3 bounds."""
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    base_a = tmp_path / "instance-a"
+    base_b = tmp_path / "instance-b"
+    config_a = DockerSandboxConfig(run_base_dir=base_a, max_stdio_bytes=32)
+    config_b = DockerSandboxConfig(run_base_dir=base_b)
+    assert config_a.instance_id != config_b.instance_id
+
+    # Pre-seed stale run_dirs, unrelated entries, symlinks, and instance B dirs.
+    base_a.mkdir()
+    base_b.mkdir()
+    stale_a1 = base_a / "faren-sb-orphan_1-xyz"
+    stale_a2 = base_a / "faren-sb-orphan_2-abc"
+    stale_a1.mkdir()
+    (stale_a1 / "output.json").write_text("stale", encoding="utf-8")
+    stale_a2.mkdir()
+    unrelated_dir = base_a / "keep-unrelated"
+    unrelated_dir.mkdir()
+    unrelated_file = base_a / "faren-sb-not-a-dir.txt"
+    unrelated_file.write_text("file", encoding="utf-8")
+    external_target = tmp_path / "external_keep"
+    external_target.mkdir()
+    (external_target / "sentinel.txt").write_text("intact", encoding="utf-8")
+    symlink_orphan = base_a / "faren-sb-symlink-trap"
+    symlink_orphan.symlink_to(external_target)
+
+    stale_b = base_b / "faren-sb-instance-b-keep"
+    stale_b.mkdir()
+
+    # Fake container store scoped by instance label (instance A has 3 orphans > 32B stdio cap,
+    # instance B has 1 container that MUST survive instance A's reap).
+    containers_by_instance: dict[str, list[str]] = {
+        config_a.instance_id: [
+            "a1b2c3d4e5f60001",
+            "a1b2c3d4e5f60002",
+            "a1b2c3d4e5f60003",
+        ],
+        config_b.instance_id: ["b9b8b7b6b5b49999"],
+    }
+    recorded_cmds: list[tuple[str, ...]] = []
+    active_run_started = asyncio.Event()
+    active_proc_holder: list[_FakeSubprocess] = []
+    active_run_dir_holder: list[Path] = []
+
+    async def _scoped_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        recorded_cmds.append(argv)
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            out_host = _extract_mount_host_path(argv, "/out/output.json")
+            out_host.write_text('[{"active": "survived"}]', encoding="utf-8")
+            active_run_dir_holder.append(out_host.parent)
+            proc = _FakeSubprocess(returncode=0, hang=True, on_start=active_run_started.set)
+            active_proc_holder.append(proc)
+            return proc
+        if argv[1] == "inspect":
+            state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1] == "ps":
+            assert argv == (
+                "docker",
+                "ps",
+                "-aq",
+                "--filter",
+                f"label={SANDBOX_LABEL_KEY}=1",
+                "--filter",
+                f"label={SANDBOX_INSTANCE_LABEL_KEY}={config_a.instance_id}",
+            )
+            listed = list(containers_by_instance[config_a.instance_id])
+            # Also echo the active container name to prove active entries are never reaped.
+            listed.append("faren-sb-run_active_during_reap")
+            return _FakeSubprocess(returncode=0, stdout=("\n".join(listed) + "\n").encode("utf-8"))
+        if argv[1:3] == ("rm", "-f"):
+            target = argv[3]
+            for ids in containers_by_instance.values():
+                if target in ids:
+                    ids.remove(target)
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner_a = DockerSandboxRunner(config_a, lambda _b: reader, exec_fn=_scoped_exec)
+    active_task = asyncio.create_task(
+        runner_a.run(_make_code_request(bundle, run_id="run_active_during_reap", timeout_s=5.0))
+    )
+    try:
+        await asyncio.wait_for(active_run_started.wait(), timeout=1.0)
+        assert len(active_run_dir_holder) == 1
+        active_dir = active_run_dir_holder[0]
+        assert active_dir.is_dir()
+
+        report = await runner_a.reap_orphans()
+        assert isinstance(report, ReapReport)
+        with pytest.raises(FrozenInstanceError):
+            report.containers_removed = 99  # type: ignore[misc]
+
+        # All 3 orphan IDs (> 32-byte max_stdio_bytes!) were removed; active & instance B untouched.
+        assert report == ReapReport(
+            containers_removed=3,
+            run_dirs_removed=2,
+            docker_available=True,
+        )
+        assert containers_by_instance[config_a.instance_id] == []
+        assert containers_by_instance[config_b.instance_id] == ["b9b8b7b6b5b49999"]
+        assert ("docker", "rm", "-f", "faren-sb-run_active_during_reap") not in recorded_cmds
+        assert not stale_a1.exists()
+        assert not stale_a2.exists()
+        assert active_dir.is_dir()
+        assert unrelated_dir.is_dir()
+        assert unrelated_file.is_file()
+        assert symlink_orphan.is_symlink()
+        assert (external_target / "sentinel.txt").read_text(encoding="utf-8") == "intact"
+        assert stale_b.is_dir()
+
+        # Active run completes cleanly after reap_orphans(), also proving control-plane
+        # docker inspect JSON (> 32B max_stdio_bytes) is never truncated by small stdio caps.
+        active_proc_holder[0].finish(0)
+        active_res = await asyncio.wait_for(active_task, timeout=1.0)
+        assert active_res.status == "ok"
+        assert active_res.records == [{"active": "survived"}]
+    finally:
+        if not active_task.done():
+            active_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await active_task
+
+    # Empty `docker ps` + absent run_base_dir -> no rm -f, no dir created, docker_available=True.
+    empty_base = tmp_path / "never-created-base"
+    empty_cmds: list[tuple[str, ...]] = []
+
+    async def _empty_ps_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        empty_cmds.append(argv)
+        if argv[1] == "ps":
+            return _FakeSubprocess(returncode=0, stdout=b"")
+        raise AssertionError(f"docker rm must not run when ps returns empty: {argv!r}")
+
+    empty_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=empty_base),
+        lambda _b: reader,
+        exec_fn=_empty_ps_exec,
+    )
+    empty_report = await empty_runner.reap_orphans()
+    assert empty_report == ReapReport(
+        containers_removed=0,
+        run_dirs_removed=0,
+        docker_available=True,
+    )
+    assert len(empty_cmds) == 1
+    assert not empty_base.exists()
+
+    # Daemon down -> never raises, docker_available=False, still sweeps stale faren-sb-* dirs!
+    down_base = tmp_path / "daemon-down-base"
+    down_base.mkdir()
+    down_stale = down_base / "faren-sb-leftover-1"
+    down_stale.mkdir()
+
+    async def _daemon_down_ps_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1] == "ps":
+            return _FakeSubprocess(
+                returncode=1,
+                stderr=b"Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n",
+            )
+        raise AssertionError(f"Unexpected command when daemon down: {argv!r}")
+
+    down_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=down_base),
+        lambda _b: reader,
+        exec_fn=_daemon_down_ps_exec,
+    )
+    down_report = await down_runner.reap_orphans()
+    assert down_report == ReapReport(
+        containers_removed=0,
+        run_dirs_removed=1,
+        docker_available=False,
+    )
+    assert not down_stale.exists()
+
+    # Hanging `docker ps` -> returns docker_available=False within cli_timeout_s, kills child,
+    # and still sweeps stale faren-sb-* dirs (A-R3).
+    hang_base = tmp_path / "daemon-hang-base"
+    hang_base.mkdir()
+    hang_stale = hang_base / "faren-sb-leftover-hang"
+    hang_stale.mkdir()
+    stalled_ps_proc = _FakeSubprocess(hang=True)
+
+    async def _hanging_ps_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1] == "ps":
+            return stalled_ps_proc
+        raise AssertionError(f"Unexpected command on hanging ps: {argv!r}")
+
+    hang_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=hang_base),
+        lambda _b: reader,
+        cli_timeout_s=0.05,
+        exec_fn=_hanging_ps_exec,
+    )
+    t_hang = time.monotonic()
+    hang_report = await hang_runner.reap_orphans()
+    elapsed_hang = time.monotonic() - t_hang
+    assert elapsed_hang < 1.0
+    assert hang_report == ReapReport(
+        containers_removed=0,
+        run_dirs_removed=1,
+        docker_available=False,
+    )
+    assert stalled_ps_proc.killed is True
+    assert stalled_ps_proc.waited is True
+    assert not hang_stale.exists()
+
+    # Missing docker binary (FileNotFoundError) -> docker_available=False, still sweeps stale dirs.
+    missing_base = tmp_path / "missing-bin-base"
+    missing_base.mkdir()
+    missing_stale = missing_base / "faren-sb-leftover-nobin"
+    missing_stale.mkdir()
+
+    async def _missing_bin_ps_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = (argv, kwargs)
+        raise FileNotFoundError("docker not found")
+
+    missing_bin_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=missing_base, docker_bin="/nonexistent/docker"),
+        lambda _b: reader,
+        exec_fn=_missing_bin_ps_exec,
+    )
+    missing_report = await missing_bin_runner.reap_orphans()
+    assert missing_report == ReapReport(
+        containers_removed=0,
+        run_dirs_removed=1,
+        docker_available=False,
+    )
+    assert not missing_stale.exists()
+
+    # Stalled `docker rm -f` mid-reap aborts cleanly within cli_timeout_s, kills child, and sweeps.
+    rm_hang_base = tmp_path / "rm-hang-base"
+    rm_hang_base.mkdir()
+    rm_hang_stale = rm_hang_base / "faren-sb-leftover-rm-hang"
+    rm_hang_stale.mkdir()
+    stalled_reap_rm = _FakeSubprocess(hang=True)
+    rm_hang_targets: list[str] = []
+
+    async def _stalled_rm_reap_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1] == "ps":
+            return _FakeSubprocess(
+                returncode=0,
+                stdout=b"orphan_ok_1\norphan_hang_2\norphan_skipped_3\n",
+            )
+        if argv[1:3] == ("rm", "-f"):
+            target = argv[3]
+            rm_hang_targets.append(target)
+            if target == "orphan_ok_1":
+                return _FakeSubprocess(returncode=0)
+            if target == "orphan_hang_2":
+                return stalled_reap_rm
+            raise AssertionError(f"Should stop reaping after stalled rm -f, saw {target!r}")
+        raise AssertionError(f"Unexpected command: {argv!r}")
+
+    rm_hang_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=rm_hang_base),
+        lambda _b: reader,
+        cli_timeout_s=0.05,
+        exec_fn=_stalled_rm_reap_exec,
+    )
+    t_rm_hang = time.monotonic()
+    rm_hang_report = await rm_hang_runner.reap_orphans()
+    assert time.monotonic() - t_rm_hang < 1.0
+    assert rm_hang_report == ReapReport(
+        containers_removed=1,
+        run_dirs_removed=1,
+        docker_available=False,
+    )
+    assert rm_hang_targets == ["orphan_ok_1", "orphan_hang_2"]
+    assert stalled_reap_rm.killed is True
+    assert stalled_reap_rm.waited is True
+    assert not rm_hang_stale.exists()
+
+
+async def test_docker_runner_close_force_removes_active_containers(tmp_path: Path) -> None:
+    """close() force-removes every active container, cleans run_dirs, and drains pending cleanup."""
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    config = DockerSandboxConfig(run_base_dir=run_base_dir)
+
+    rm_calls: list[tuple[str, ...]] = []
+    started_names: list[str] = []
+    both_started = asyncio.Event()
+    captured_dirs: list[Path] = []
+
+    async def _active_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            cname = argv[argv.index("--name") + 1]
+            out_host = _extract_mount_host_path(argv, "/out/output.json")
+            captured_dirs.append(out_host.parent)
+            started_names.append(cname)
+            if len(started_names) == 2:
+                both_started.set()
+            return _FakeSubprocess(hang=True)
+        if argv[1:3] == ("rm", "-f"):
+            rm_calls.append(argv)
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.2,
+        exec_fn=_active_exec,
+    )
+    task_1 = asyncio.create_task(
+        runner.run(_make_code_request(bundle, run_id="run_close_1", timeout_s=5.0))
+    )
+    task_2 = asyncio.create_task(
+        runner.run(_make_code_request(bundle, run_id="run_close_2", timeout_s=5.0))
+    )
+    try:
+        await asyncio.wait_for(both_started.wait(), timeout=1.0)
+        assert len(captured_dirs) == 2
+        assert all(d.is_dir() for d in captured_dirs)
+
+        await runner.close()
+
+        assert ("docker", "rm", "-f", "faren-sb-run_close_1") in rm_calls
+        assert ("docker", "rm", "-f", "faren-sb-run_close_2") in rm_calls
+        assert all(not d.exists() for d in captured_dirs)
+
+        # Second close() is an idempotent no-op with zero extra rm calls.
+        rm_count_after_first_close = len(rm_calls)
+        await runner.close()
+        assert len(rm_calls) == rm_count_after_first_close
+    finally:
+        for task in (task_1, task_2):
+            task.cancel()
+        await asyncio.gather(task_1, task_2, return_exceptions=True)
+
+    # close() also stays bounded within cli_timeout_s when rm -f hangs (A-R3).
+    stalled_rm_proc = _FakeSubprocess(hang=True)
+    hang_started = asyncio.Event()
+
+    async def _stalled_close_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(hang=True, on_start=hang_started.set)
+        if argv[1:3] == ("rm", "-f"):
+            return stalled_rm_proc
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    stalled_runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.05,
+        exec_fn=_stalled_close_exec,
+    )
+    stalled_task = asyncio.create_task(
+        stalled_runner.run(_make_code_request(bundle, run_id="run_close_hang", timeout_s=5.0))
+    )
+    try:
+        await asyncio.wait_for(hang_started.wait(), timeout=1.0)
+        t0 = time.monotonic()
+        await stalled_runner.close()
+        assert time.monotonic() - t0 < 1.0
+        assert stalled_rm_proc.killed is True
+        assert stalled_rm_proc.waited is True
+        assert list(run_base_dir.glob("faren-sb-*")) == []
+    finally:
+        stalled_task.cancel()
+        await asyncio.gather(stalled_task, return_exceptions=True)
+
+    # close() also awaits in-flight background cleanup tasks cleanly before returning.
+    bg_cleanup_finished = False
+    bg_rm_started = asyncio.Event()
+    bg_run_started = asyncio.Event()
+
+    async def _bg_cleanup_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(hang=True, on_start=bg_run_started.set)
+        if argv[1:3] == ("rm", "-f"):
+            bg_rm_proc = _FakeSubprocess(returncode=0, hang=True, on_start=bg_rm_started.set)
+            loop = asyncio.get_running_loop()
+
+            def _finish_rm(p: _FakeSubprocess = bg_rm_proc) -> None:
+                nonlocal bg_cleanup_finished
+                bg_cleanup_finished = True
+                p.finish(0)
+
+            loop.call_later(0.05, _finish_rm)
+            return bg_rm_proc
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    bg_runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.5,
+        exec_fn=_bg_cleanup_exec,
+    )
+    bg_task = asyncio.create_task(
+        bg_runner.run(_make_code_request(bundle, run_id="run_close_bg", timeout_s=5.0))
+    )
+    await asyncio.wait_for(bg_run_started.wait(), timeout=1.0)
+    # First cancel triggers shielded cleanup_task; second cancel detaches the caller while
+    # leaving cleanup_task pending in _background_cleanup_tasks.
+    bg_task.cancel()
+    await asyncio.wait_for(bg_rm_started.wait(), timeout=1.0)
+    bg_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await bg_task
+    assert bg_cleanup_finished is False
+
+    await bg_runner.close()
+    assert bg_cleanup_finished is True
     assert list(run_base_dir.glob("faren-sb-*")) == []
