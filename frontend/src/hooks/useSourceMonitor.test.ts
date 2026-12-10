@@ -3127,6 +3127,23 @@ describe("useSourceMonitor", () => {
           state: "running",
         });
         state.exploreSessions![sourceId] = next;
+        const currentDetail = state.details[sourceId];
+        if (currentDetail !== undefined) {
+          state.details[sourceId] = {
+            ...currentDetail,
+            graduation_state: "exploring",
+            latest_explore_state: "running",
+          };
+        }
+        state.sources = state.sources.map((s) =>
+          s.source_id === sourceId
+            ? {
+                ...s,
+                graduation_state: "exploring",
+                latest_explore_state: "running",
+              }
+            : s,
+        );
         return makeJsonResponse(next, 202);
       };
 
@@ -3351,6 +3368,437 @@ describe("useSourceMonitor", () => {
         result.current.sources.find((s) => s.source_id === "src_other")
           ?.graduation_state,
       ).toBe("scripted");
+    });
+
+    it("preserves 409 Conflict error message after refreshAll settles in approveSession, rejectSession, and reExplore", async () => {
+      const exploringSummary = makeSourceSummary({
+        source_id: "src_conflict",
+        name: "Conflict Source",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "awaiting_approval",
+      });
+      const state: MockBackendState = {
+        sources: [exploringSummary],
+        details: {
+          src_conflict: makeSourceDetail({
+            ...exploringSummary,
+            record_schema: null,
+            record_key: [],
+            schema_locked: false,
+          }),
+        },
+        records: {
+          src_conflict: {
+            __head__: makeRecordsResponse({
+              source_id: "src_conflict",
+              records: [],
+              total_count: 0,
+            }),
+          },
+        },
+        events: {
+          src_conflict: {
+            __head__: makeEventsResponse({
+              source_id: "src_conflict",
+              events: [],
+              total_count: 0,
+            }),
+          },
+        },
+        exploreSessions: {
+          src_conflict: makeExploreSession({
+            session_id: "exp_c1",
+            source_id: "src_conflict",
+            state: "awaiting_approval",
+          }),
+        },
+        approveHandler: () =>
+          makeJsonResponse({ detail: "Session already approved" }, 409),
+        rejectHandler: () =>
+          makeJsonResponse({ detail: "Another explore session is running" }, 409),
+        reExploreHandler: () =>
+          makeJsonResponse({ detail: "Source is currently busy" }, 409),
+      };
+
+      const { fetchMock } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useSourceMonitor({ eventSourceFactory: (url) => new MockEventSource(url) }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      await act(async () => {
+        const res = await result.current.approveSession("exp_c1");
+        expect(res).toBeNull();
+        await flushMicrotasks();
+      });
+      expect(result.current.error).toBe("Session already approved");
+
+      await act(async () => {
+        const res = await result.current.rejectSession("exp_c1", { retry: true });
+        expect(res).toBeNull();
+        await flushMicrotasks();
+      });
+      expect(result.current.error).toBe("Another explore session is running");
+
+      await act(async () => {
+        const res = await result.current.reExplore("src_conflict", {
+          confirm_schema_reset: false,
+        });
+        expect(res).toBeNull();
+        await flushMicrotasks();
+      });
+      expect(result.current.error).toBe("Source is currently busy");
+
+      // A normal manual refresh clears the preserved conflict error cleanly
+      await act(async () => {
+        await result.current.refresh();
+        await flushMicrotasks();
+      });
+      expect(result.current.error).toBeNull();
+    });
+
+    it("guards against concurrent double-click mutations and isolates mid-mutation source switch without overwriting the new source", async () => {
+      const exploringSummary = makeSourceSummary({
+        source_id: "src_exp",
+        name: "Exploring",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "awaiting_approval",
+      });
+      const keepSummary = makeSourceSummary({
+        source_id: "src_keep",
+        name: "Keep Source",
+        extractor_kind: "code",
+        graduation_state: "scripted",
+        latest_explore_state: "approved",
+      });
+
+      const approveDeferred = createDeferred<Response>();
+      let approveCalls = 0;
+      const reExploreDeferred = createDeferred<Response>();
+      let reExploreCalls = 0;
+
+      const state: MockBackendState = {
+        sources: [exploringSummary, keepSummary],
+        details: {
+          src_exp: makeSourceDetail({
+            ...exploringSummary,
+            record_schema: null,
+            record_key: [],
+            schema_locked: false,
+          }),
+          src_keep: makeSourceDetail(keepSummary),
+        },
+        records: {
+          src_exp: {
+            __head__: makeRecordsResponse({
+              source_id: "src_exp",
+              records: [],
+              total_count: 0,
+            }),
+          },
+          src_keep: {
+            __head__: makeRecordsResponse({
+              source_id: "src_keep",
+              records: [makeRecord({ record_key: "keep-01" })],
+              total_count: 1,
+            }),
+          },
+        },
+        events: {
+          src_exp: {
+            __head__: makeEventsResponse({
+              source_id: "src_exp",
+              events: [],
+              total_count: 0,
+            }),
+          },
+          src_keep: {
+            __head__: makeEventsResponse({
+              source_id: "src_keep",
+              events: [],
+              total_count: 0,
+            }),
+          },
+        },
+        exploreSessions: {
+          src_exp: makeExploreSession({
+            session_id: "exp_race",
+            source_id: "src_exp",
+            state: "awaiting_approval",
+          }),
+        },
+        approveHandler: () => {
+          approveCalls += 1;
+          return approveDeferred.promise;
+        },
+        reExploreHandler: () => {
+          reExploreCalls += 1;
+          return reExploreDeferred.promise;
+        },
+      };
+
+      const { fetchMock, requests } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useSourceMonitor({ eventSourceFactory: (url) => new MockEventSource(url) }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      // Rapid double-click on approveSession sends ONLY 1 network request
+      let firstApprove: Promise<ExploreApproveResponse | null> | undefined;
+      let secondApprove: Promise<ExploreApproveResponse | null> | undefined;
+      act(() => {
+        firstApprove = result.current.approveSession("exp_race");
+        secondApprove = result.current.approveSession("exp_race");
+      });
+      expect(approveCalls).toBe(1);
+      expect(result.current.isMutatingExplore).toBe(true);
+      await expect(secondApprove).resolves.toBeNull();
+
+      // Switch away to src_keep BEFORE approve resolves
+      await act(async () => {
+        result.current.selectSource("src_keep");
+        await flushMicrotasks();
+      });
+      expect(result.current.selectedSourceId).toBe("src_keep");
+      expect(result.current.detail?.source_id).toBe("src_keep");
+      // Graduated scripted code source with latest_explore_state="approved" makes ZERO /explore-session GETs
+      expect(
+        requests.some(
+          (r) =>
+            r.method === "GET" &&
+            r.url === "/api/sources/src_keep/explore-session",
+        ),
+      ).toBe(false);
+
+      requests.length = 0;
+
+      // Approve for src_exp fails with 409 after user already switched to src_keep
+      await act(async () => {
+        approveDeferred.resolve(
+          makeJsonResponse({ detail: "Conflict on src_exp" }, 409),
+        );
+        await firstApprove;
+        await flushMicrotasks();
+      });
+
+      // Must NOT clobber src_keep's error or detail; refreshes sidebar sources only
+      expect(result.current.selectedSourceId).toBe("src_keep");
+      expect(result.current.detail?.source_id).toBe("src_keep");
+      expect(result.current.error).toBeNull();
+      expect(result.current.isMutatingExplore).toBe(false);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        "GET /api/sources",
+      ]);
+
+      // Mid-mutation source switch on successful reExplore also refreshes sources-only
+      requests.length = 0;
+      let reExplorePromise: Promise<ExploreSessionDTO | null> | undefined;
+      act(() => {
+        reExplorePromise = result.current.reExplore("src_exp", {
+          confirm_schema_reset: false,
+        });
+        // Concurrent second reExplore is ignored
+        void result.current.reExplore("src_exp", {
+          confirm_schema_reset: false,
+        });
+      });
+      expect(reExploreCalls).toBe(1);
+
+      await act(async () => {
+        reExploreDeferred.resolve(
+          makeJsonResponse(
+            makeExploreSession({
+              session_id: "exp_re2",
+              source_id: "src_exp",
+              state: "running",
+            }),
+            202,
+          ),
+        );
+        await reExplorePromise;
+        await flushMicrotasks();
+      });
+
+      expect(result.current.selectedSourceId).toBe("src_keep");
+      expect(result.current.detail?.source_id).toBe("src_keep");
+      expect(result.current.exploreSession).toBeNull();
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        "POST /api/sources/src_exp/re-explore",
+        "GET /api/sources",
+      ]);
+    });
+
+    it("clears stale source data immediately on deleted-source fallback when fallback load fails, handles probation 404 -> null, and avoids empty-preview flash on explore.updated(awaiting_approval)", async () => {
+      const exploringSummary = makeSourceSummary({
+        source_id: "src_gone",
+        name: "Soon Gone",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "running",
+      });
+      const brokenFallbackSummary = makeSourceSummary({
+        source_id: "src_broken",
+        name: "Broken Fallback",
+        graduation_state: "probation",
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+      });
+
+      const state: MockBackendState = {
+        sources: [exploringSummary, brokenFallbackSummary],
+        details: {
+          src_gone: makeSourceDetail({
+            ...exploringSummary,
+            record_schema: null,
+            record_key: [],
+            schema_locked: false,
+          }),
+          // Intentionally omit src_broken detail so fallback fetch returns 404
+        },
+        records: {
+          src_gone: {
+            __head__: makeRecordsResponse({
+              source_id: "src_gone",
+              records: [makeRecord({ record_key: "stale-rec-1" })],
+              total_count: 1,
+            }),
+          },
+        },
+        events: {
+          src_gone: {
+            __head__: makeEventsResponse({
+              source_id: "src_gone",
+              events: [],
+              total_count: 0,
+            }),
+          },
+        },
+        exploreSessions: {
+          src_gone: makeExploreSession({
+            session_id: "exp_flash",
+            source_id: "src_gone",
+            state: "running",
+            candidate_spec: null,
+            turns_used: 1,
+            total_tokens: 300,
+          }),
+        },
+        probation: {},
+      };
+
+      const { fetchMock: baseFetch } = createRoutedFetch(state);
+      const pendingRefreshDetail = createDeferred<Response>();
+      let holdNextGoneDetail = false;
+      const fetchMock = vi.fn<typeof fetch>(
+        async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const url = getRequestUrl(input);
+          if (holdNextGoneDetail && url === "/api/sources/src_gone") {
+            holdNextGoneDetail = false;
+            return pendingRefreshDetail.promise;
+          }
+          return baseFetch(input, init);
+        },
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const sseSources: MockEventSource[] = [];
+      const { result } = renderHook(() =>
+        useSourceMonitor({
+          eventSourceFactory: (url) => {
+            const es = new MockEventSource(url);
+            sseSources.push(es);
+            return es;
+          },
+        }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+      act(() => {
+        sseSources[0]?.emitOpen();
+      });
+
+      expect(result.current.exploreSession?.state).toBe("running");
+
+      // Hold the immediate refresh so we can observe the optimistic patch before REST completes
+      holdNextGoneDetail = true;
+      act(() => {
+        sseSources[0]?.emitSSE({
+          v: 1,
+          event_id: "01JFA000000000000000000920",
+          ts: "2026-12-10T09:40:00Z",
+          radar_id: null,
+          source_id: "src_gone",
+          run_id: null,
+          type: "explore.updated",
+          payload: {
+            session_id: "exp_flash",
+            state: "awaiting_approval",
+            turns_used: 3,
+            total_tokens: 1500,
+            preview_record_count: 6,
+            failure_reason: null,
+          },
+        });
+      });
+
+      // Must keep state="running" (no empty-preview flash while candidate_spec === null) while updating progress
+      expect(result.current.exploreSession?.state).toBe("running");
+      expect(result.current.exploreSession?.turns_used).toBe(3);
+      expect(result.current.exploreSession?.total_tokens).toBe(1500);
+
+      // Now remove src_gone from /api/sources and trigger refresh -> fallback src_broken fails 404
+      state.sources = [brokenFallbackSummary];
+      delete state.details["src_gone"];
+      delete state.records["src_gone"];
+      delete state.events["src_gone"];
+      delete state.exploreSessions!["src_gone"];
+
+      await act(async () => {
+        await result.current.refresh();
+        await flushMicrotasks();
+      });
+
+      // Stale src_gone detail/records/exploreSession MUST be cleared even though src_broken load failed
+      expect(result.current.selectedSourceId).toBe("src_broken");
+      expect(result.current.detail).toBeNull();
+      expect(result.current.records).toEqual([]);
+      expect(result.current.exploreSession).toBeNull();
+      expect(result.current.error).not.toBeNull();
+
+      // Now make src_broken detail valid (probation state) while /probation returns 404 -> cleanly null with zero error
+      state.details["src_broken"] = makeSourceDetail(brokenFallbackSummary);
+      state.records["src_broken"] = {
+        __head__: makeRecordsResponse({ source_id: "src_broken" }),
+      };
+      state.events["src_broken"] = {
+        __head__: makeEventsResponse({ source_id: "src_broken" }),
+      };
+
+      await act(async () => {
+        await result.current.refresh();
+        await flushMicrotasks();
+      });
+
+      expect(result.current.detail?.source_id).toBe("src_broken");
+      expect(result.current.probation).toBeNull();
+      expect(result.current.error).toBeNull();
     });
   });
 });

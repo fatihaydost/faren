@@ -697,8 +697,8 @@ export function parseHealthResponse(raw: unknown): HealthResponse | null {
     devLoopbackAllow = [...rawDevLoopbackAllow];
   }
 
-  const sandboxImagePinSource: SandboxImagePinSource =
-    rawPinSource === undefined ? "none" : (rawPinSource as SandboxImagePinSource);
+  const sandboxImagePinSource =
+    rawPinSource === undefined ? "none" : rawPinSource;
   if (!isSandboxImagePinSource(sandboxImagePinSource)) {
     return null;
   }

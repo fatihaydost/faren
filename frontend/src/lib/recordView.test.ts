@@ -1367,6 +1367,27 @@ describe("M2c recordView extensions (m2, m3, m12, D1, D2)", () => {
       total: 0,
     });
     expect(explicitNullDiffs.latestChangeAt).toBe(runTs);
+
+    // Non-zero serverSummary prefers lastRunAt over stale older-run latestChangeAt
+    const newerRunTs = "2026-12-10T12:00:00.000000Z";
+    const newerWithOlderEvents = deriveLatestRunDiffs(page1Events, newerRunTs, {
+      new_count: 2,
+      changed_count: 0,
+      gone_count: 0,
+      total_events: 2,
+    });
+    expect(newerWithOlderEvents.isFromLatestRun).toBe(true);
+    expect(newerWithOlderEvents.latestChangeAt).toBe(newerRunTs);
+
+    // Zero serverSummary with non-matching events sets isFromLatestRun = false
+    const zeroWithOlderEvents = deriveLatestRunDiffs(page1Events, newerRunTs, {
+      new_count: 0,
+      changed_count: 0,
+      gone_count: 0,
+      total_events: 0,
+    });
+    expect(zeroWithOlderEvents.isFromLatestRun).toBe(false);
+    expect(zeroWithOlderEvents.latestChangeAt).toBe(runTs);
   });
 
   it("surfaces sandbox_unavailable operational state while preserving healthy healthState and isStale=false (m12)", () => {
@@ -1481,6 +1502,43 @@ describe("M2c recordView extensions (m2, m3, m12, D1, D2)", () => {
         schema_locked: true,
       }),
     ).toBe("Yeniden inceleme gerekli");
+
+    // SourceSummaryDTO-shaped object (schema_locked omitted, active_spec_version set) on Canary-failure return
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "exploring",
+        extractor_kind: "code",
+        active_spec_version: 1,
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "approved",
+      }),
+    ).toBe("Yeniden inceleme gerekli");
+
+    // Brand-new SourceSummaryDTO-shaped object (active_spec_version: null, schema_locked omitted)
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "exploring",
+        extractor_kind: null,
+        active_spec_version: null,
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: null,
+      }),
+    ).toBe("İnceleme bekleniyor");
+
+    // Explicit schema_locked: false overrides active_spec_version fallback
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "exploring",
+        extractor_kind: "code",
+        active_spec_version: 1,
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "rejected",
+        schema_locked: false,
+      }),
+    ).toBe("İnceleme bekleniyor");
 
     expect(
       getGraduationBadgeLabelTr({

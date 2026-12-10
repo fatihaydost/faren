@@ -516,17 +516,20 @@ export function deriveLatestRunDiffs(
   }
 
   if (serverSummary !== undefined) {
+    const hasServerChanges = serverSummary.total_events > 0;
+    const normalizedLastRunAt =
+      typeof lastRunAt === "string" && lastRunAt.trim().length > 0
+        ? lastRunAt
+        : null;
     return {
-      isFromLatestRun: true,
+      isFromLatestRun: hasServerChanges || groupMatchesLatestRun,
       latestRunId:
         groupMatchesLatestRun && newestGroup !== null
           ? newestGroup.runId
           : null,
-      latestChangeAt:
-        latestChangeAt ??
-        (typeof lastRunAt === "string" && lastRunAt.trim().length > 0
-          ? lastRunAt
-          : null),
+      latestChangeAt: hasServerChanges
+        ? (normalizedLastRunAt ?? latestChangeAt)
+        : latestChangeAt,
       byRecordKey,
       summary: {
         newCount: serverSummary.new_count,
@@ -815,7 +818,10 @@ export type GraduationBadgeSource = Pick<
   | "probation_verified_runs"
   | "probation_required_runs"
   | "latest_explore_state"
-> & { readonly schema_locked?: boolean };
+> & {
+  readonly active_spec_version?: number | null;
+  readonly schema_locked?: boolean;
+};
 
 /**
  * Derives localized Turkish graduation badge labels per M2c D1 & strict D2:
@@ -839,7 +845,12 @@ export function getGraduationBadgeLabelTr(
       if (source.latest_explore_state === "failed") {
         return "İnceleme başarısız";
       }
-      if (source.schema_locked === true) {
+      if (
+        source.schema_locked === true ||
+        (source.schema_locked === undefined &&
+          source.active_spec_version !== null &&
+          source.active_spec_version !== undefined)
+      ) {
         return "Yeniden inceleme gerekli";
       }
       return "İnceleme bekleniyor";

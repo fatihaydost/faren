@@ -123,6 +123,7 @@ type PendingInvalidationScope = "none" | "sources_only" | "full";
 interface RefreshAllOptions {
   readonly isInitial?: boolean;
   readonly reconcileRunningFromServer?: boolean;
+  readonly preserveError?: boolean;
 }
 
 const DEFAULT_CLIENT: SourceMonitorClient = {
@@ -193,11 +194,7 @@ interface SourceBundleResult {
 }
 
 function shouldFetchExploreSession(detail: SourceDetailDTO): boolean {
-  return (
-    detail.graduation_state === "exploring" ||
-    (detail.latest_explore_state !== null &&
-      detail.latest_explore_state !== undefined)
-  );
+  return detail.graduation_state === "exploring";
 }
 
 function shouldFetchProbation(detail: SourceDetailDTO): boolean {
@@ -234,7 +231,14 @@ async function fetchM2cSidecars(
           })
       : Promise.resolve(null),
     needProbation
-      ? client.fetchSourceProbation(detail.source_id, signal)
+      ? client
+          .fetchSourceProbation(detail.source_id, signal)
+          .catch((err: unknown) => {
+            if (err instanceof ApiError && err.status === 404) {
+              return null;
+            }
+            throw err;
+          })
       : Promise.resolve(null),
   ]);
 
@@ -638,6 +642,7 @@ export function useSourceMonitor(
       const isInitial = refreshOptions.isInitial === true;
       const reconcileRunningFromServer =
         refreshOptions.reconcileRunningFromServer === true;
+      const preserveError = refreshOptions.preserveError === true;
 
       clearDebounceTimer();
       sourcesControllerRef.current?.abort();
@@ -685,7 +690,9 @@ export function useSourceMonitor(
         setChangeEvents(nextEvents.events);
         setEventsTotalCount(nextEvents.total_count);
         setEventsNextCursor(nextEvents.next_cursor ?? null);
-        setError(null);
+        if (!preserveError) {
+          setError(null);
+        }
         applyServerRunningHintForDetail(nextDetail);
       };
 
@@ -719,7 +726,9 @@ export function useSourceMonitor(
 
           if (resolvedId === null) {
             clearSelectedSourceData();
-            setError(null);
+            if (!preserveError) {
+              setError(null);
+            }
             return;
           }
 
@@ -839,10 +848,12 @@ export function useSourceMonitor(
         selectedSourceIdRef.current = fallbackId;
         setSelectedSourceId(fallbackId);
         setRunNotice(null);
+        clearSelectedSourceData();
 
         if (fallbackId === null) {
-          clearSelectedSourceData();
-          setError(null);
+          if (!preserveError) {
+            setError(null);
+          }
           return;
         }
 
@@ -1038,18 +1049,24 @@ export function useSourceMonitor(
         }
         case "explore.updated": {
           if (event.source_id === selectedSourceIdRef.current) {
-            setExploreSession((prev) =>
-              prev !== null && prev.session_id === event.payload.session_id
-                ? {
-                    ...prev,
-                    state: event.payload.state,
-                    turns_used: event.payload.turns_used,
-                    total_tokens: event.payload.total_tokens,
-                    preview_record_count: event.payload.preview_record_count,
-                    failure_reason: event.payload.failure_reason,
-                  }
-                : prev,
-            );
+            setExploreSession((prev) => {
+              if (prev === null || prev.session_id !== event.payload.session_id) {
+                return prev;
+              }
+              const nextState =
+                event.payload.state === "awaiting_approval" &&
+                prev.candidate_spec === null
+                  ? prev.state
+                  : event.payload.state;
+              return {
+                ...prev,
+                state: nextState,
+                turns_used: event.payload.turns_used,
+                total_tokens: event.payload.total_tokens,
+                preview_record_count: event.payload.preview_record_count,
+                failure_reason: event.payload.failure_reason,
+              };
+            });
           }
           scheduleInvalidation(
             resolveScope(event.source_id),
@@ -1106,6 +1123,9 @@ export function useSourceMonitor(
         controller.abort();
       }
       mutationControllersRef.current.clear();
+      activeExploreMutationsRef.current = 0;
+      isLoadingMoreRecordsRef.current = false;
+      isLoadingMoreEventsRef.current = false;
       activeManualRunBySourceRef.current.clear();
     };
   }, [clearDebounceTimer, refreshAll]);
@@ -1470,6 +1490,12 @@ export function useSourceMonitor(
 
   const startExplore = useCallback(
     async (payload: ExploreStartRequest): Promise<ExploreStartResponse> => {
+      if (!mountedRef.current) {
+        throw new DOMException("Component unmounted", "AbortError");
+      }
+      if (activeExploreMutationsRef.current > 0) {
+        throw new ApiError(409, "Başka bir inceleme işlemi sürüyor");
+      }
       const controller = beginExploreMutation();
       try {
         const res = await clientRef.current.startSourceExplore(
@@ -1516,9 +1542,10 @@ export function useSourceMonitor(
 
   const approveSession = useCallback(
     async (sessionId: string): Promise<ExploreApproveResponse | null> => {
-      if (!mountedRef.current) {
+      if (!mountedRef.current || activeExploreMutationsRef.current > 0) {
         return null;
       }
+      const originSourceId = selectedSourceIdRef.current;
       const controller = beginExploreMutation();
       setRunNotice(null);
       setError(null);
@@ -1533,23 +1560,32 @@ export function useSourceMonitor(
         if (selectedSourceIdRef.current === res.source.source_id) {
           setDetail(res.source);
           setExploreSession(res.session);
+          await refreshAll();
+        } else {
+          await refreshSourcesOnly();
         }
-        await refreshAll();
         return res;
       } catch (err: unknown) {
         if (!mountedRef.current || isAbortError(err, controller.signal)) {
           return null;
         }
-        setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
-        if (err instanceof ApiError && err.isConflict) {
-          await refreshAll();
+        const stillOnOrigin =
+          originSourceId !== null &&
+          selectedSourceIdRef.current === originSourceId;
+        if (stillOnOrigin) {
+          setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+          if (err instanceof ApiError && err.isConflict) {
+            await refreshAll({ preserveError: true });
+          }
+        } else if (err instanceof ApiError && err.isConflict) {
+          await refreshSourcesOnly();
         }
         return null;
       } finally {
         endExploreMutation(controller);
       }
     },
-    [beginExploreMutation, endExploreMutation, refreshAll],
+    [beginExploreMutation, endExploreMutation, refreshAll, refreshSourcesOnly],
   );
 
   const rejectSession = useCallback(
@@ -1557,9 +1593,10 @@ export function useSourceMonitor(
       sessionId: string,
       payload: ExploreRejectRequest,
     ): Promise<ExploreRejectResponse | null> => {
-      if (!mountedRef.current) {
+      if (!mountedRef.current || activeExploreMutationsRef.current > 0) {
         return null;
       }
+      const originSourceId = selectedSourceIdRef.current;
       const controller = beginExploreMutation();
       setRunNotice(null);
       setError(null);
@@ -1574,23 +1611,32 @@ export function useSourceMonitor(
         }
         if (selectedSourceIdRef.current === res.rejected_session.source_id) {
           setExploreSession(res.next_session ?? res.rejected_session);
+          await refreshAll();
+        } else {
+          await refreshSourcesOnly();
         }
-        await refreshAll();
         return res;
       } catch (err: unknown) {
         if (!mountedRef.current || isAbortError(err, controller.signal)) {
           return null;
         }
-        setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
-        if (err instanceof ApiError && err.isConflict) {
-          await refreshAll();
+        const stillOnOrigin =
+          originSourceId !== null &&
+          selectedSourceIdRef.current === originSourceId;
+        if (stillOnOrigin) {
+          setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+          if (err instanceof ApiError && err.isConflict) {
+            await refreshAll({ preserveError: true });
+          }
+        } else if (err instanceof ApiError && err.isConflict) {
+          await refreshSourcesOnly();
         }
         return null;
       } finally {
         endExploreMutation(controller);
       }
     },
-    [beginExploreMutation, endExploreMutation, refreshAll],
+    [beginExploreMutation, endExploreMutation, refreshAll, refreshSourcesOnly],
   );
 
   const reExplore = useCallback(
@@ -1598,12 +1644,14 @@ export function useSourceMonitor(
       sourceId: string,
       payload: ReExploreRequest,
     ): Promise<ExploreSessionDTO | null> => {
-      if (!mountedRef.current) {
+      if (!mountedRef.current || activeExploreMutationsRef.current > 0) {
         return null;
       }
       const controller = beginExploreMutation();
-      setRunNotice(null);
-      setError(null);
+      if (selectedSourceIdRef.current === sourceId) {
+        setRunNotice(null);
+        setError(null);
+      }
       try {
         const res = await clientRef.current.reExploreSource(
           sourceId,
@@ -1615,33 +1663,41 @@ export function useSourceMonitor(
         }
         if (selectedSourceIdRef.current === sourceId) {
           setExploreSession(res);
+          await refreshAll();
+        } else {
+          await refreshSourcesOnly();
         }
-        await refreshAll();
         return res;
       } catch (err: unknown) {
         if (!mountedRef.current || isAbortError(err, controller.signal)) {
           return null;
         }
-        setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
-        if (err instanceof ApiError && err.isConflict) {
-          await refreshAll();
+        if (selectedSourceIdRef.current === sourceId) {
+          setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+          if (err instanceof ApiError && err.isConflict) {
+            await refreshAll({ preserveError: true });
+          }
+        } else if (err instanceof ApiError && err.isConflict) {
+          await refreshSourcesOnly();
         }
         return null;
       } finally {
         endExploreMutation(controller);
       }
     },
-    [beginExploreMutation, endExploreMutation, refreshAll],
+    [beginExploreMutation, endExploreMutation, refreshAll, refreshSourcesOnly],
   );
 
   const deleteSource = useCallback(
     async (sourceId: string): Promise<boolean> => {
-      if (!mountedRef.current) {
+      if (!mountedRef.current || activeExploreMutationsRef.current > 0) {
         return false;
       }
       const controller = beginExploreMutation();
-      setRunNotice(null);
-      setError(null);
+      if (selectedSourceIdRef.current === sourceId) {
+        setRunNotice(null);
+        setError(null);
+      }
       try {
         await clientRef.current.deleteUnapprovedSource(
           sourceId,
@@ -1650,6 +1706,9 @@ export function useSourceMonitor(
         if (!mountedRef.current || controller.signal.aborted) {
           return false;
         }
+        setSources((prev) =>
+          prev.filter((item) => item.source_id !== sourceId),
+        );
         if (selectedSourceIdRef.current === sourceId) {
           selectedSourceIdRef.current = null;
           setSelectedSourceId(null);
@@ -1663,7 +1722,9 @@ export function useSourceMonitor(
         if (!mountedRef.current || isAbortError(err, controller.signal)) {
           return false;
         }
-        setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+        if (selectedSourceIdRef.current === sourceId) {
+          setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+        }
         return false;
       } finally {
         endExploreMutation(controller);
