@@ -24,6 +24,7 @@ from faren.radar.models import (
     WebAlert,
     compute_next_run_at,
 )
+from faren.radar.scheduler import RadarScheduler
 
 __all__ = [
     "MAX_ANALYST_ITEMS_FOR_LLM",
@@ -42,6 +43,7 @@ __all__ = [
     "HealthState",
     "ItemScore",
     "RadarBrief",
+    "RadarScheduler",
     "RunResult",
     "RunStatus",
     "RunTriggerKind",
