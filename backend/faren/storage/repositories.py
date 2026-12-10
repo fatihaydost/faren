@@ -943,7 +943,7 @@ class SourceRepository:
         next_run_at: datetime,
         updated_at: datetime,
     ) -> bool:
-        """Advance ``next_run_at`` and ``updated_at`` atomically before a scheduled run."""
+        """Advance ``next_run_at`` and ``updated_at`` atomically if source is still schedulable."""
         next_run_iso = format_sqlite_utc(next_run_at)
         updated_iso = format_sqlite_utc(updated_at)
         cursor = conn.execute(
@@ -952,6 +952,18 @@ class SourceRepository:
             SET next_run_at = ?,
                 updated_at = CASE WHEN created_at > ? THEN created_at ELSE ? END
             WHERE source_id = ?
+              AND schedule_enabled = 1
+              AND graduation_state IN ('probation', 'scripted')
+              AND health_state != 'needs_attention'
+              AND (
+                  radar_id IS NULL
+                  OR EXISTS (
+                      SELECT 1
+                      FROM radars r
+                      WHERE r.radar_id = sources.radar_id
+                        AND r.status = 'active'
+                  )
+              )
             """,
             (next_run_iso, updated_iso, updated_iso, source_id),
         )
@@ -971,8 +983,9 @@ class SourceRepository:
     ) -> SourceRow | None:
         """Update schedule, ``notify_on_gone``, and/or ``radar_id`` on ``source_id``.
 
-        When ``schedule_enabled`` flips ``False -> True`` and ``next_run_at`` is omitted,
-        initializes ``next_run_at = now + timedelta(seconds=effective_interval_s)`` (``n1``).
+        When ``next_run_at`` is omitted and ``schedule_enabled`` flips ``False -> True``
+        (``n1``) OR ``schedule_interval_s`` changes while already enabled, computes
+        ``next_run_at = now + timedelta(seconds=effective_interval_s)``.
         When ``schedule_enabled`` flips ``True -> False`` (or is explicitly set ``False``)
         and ``next_run_at`` is omitted, clears ``next_run_at = None``.
         """
@@ -1012,7 +1025,9 @@ class SourceRepository:
             effective_next_run_at = (
                 validate_utc_datetime(next_run_at) if next_run_at is not None else None
             )
-        elif not existing.schedule_enabled and effective_schedule_enabled:
+        elif effective_schedule_enabled and (
+            not existing.schedule_enabled or effective_interval_s != existing.schedule_interval_s
+        ):
             effective_next_run_at = effective_now + timedelta(seconds=effective_interval_s)
         elif not effective_schedule_enabled and (
             existing.schedule_enabled or schedule_enabled is False
@@ -1043,12 +1058,20 @@ class SourceRepository:
     ) -> None:
         """Replace ``radar_id`` membership with ``source_ids`` atomically.
 
-        Validates that every requested ``source_id`` exists before mutating any row, raising
-        ``KeyError`` if any ``source_id`` does not exist.
+        Validates that ``radar_id`` and every requested ``source_id`` exist before mutating
+        any row, raising ``LookupError`` if ``radar_id`` is missing and ``KeyError`` if any
+        ``source_id`` does not exist.
         """
         _require_non_blank(radar_id, "radar_id")
         effective_now = validate_utc_datetime(now) if now is not None else datetime.now(UTC)
         updated_iso = format_sqlite_utc(effective_now)
+
+        radar_exists = conn.execute(
+            "SELECT 1 FROM radars WHERE radar_id = ?",
+            (radar_id,),
+        ).fetchone()
+        if radar_exists is None:
+            raise LookupError(f"Radar not found: {radar_id}")
 
         normalized_ids: list[str] = []
         seen: set[str] = set()

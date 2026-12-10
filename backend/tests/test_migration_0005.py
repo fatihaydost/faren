@@ -666,6 +666,16 @@ def test_migration_0005_delete_radar_cascade_and_fk_integrity_c2_n5(tmp_path: Pa
         assert fb_row["brief_id"] is None
         assert fb_row["event_id"] == "evt-member"
 
+        # Deleting change_events sets feedback.event_id = NULL (ON DELETE SET NULL).
+        conn.execute("DELETE FROM change_events WHERE event_id = 'evt-member'")
+        conn.commit()
+        fb_after_evt_delete = conn.execute(
+            "SELECT brief_id, event_id FROM feedback WHERE feedback_id = 'fb-member'"
+        ).fetchone()
+        assert fb_after_evt_delete is not None
+        assert fb_after_evt_delete["brief_id"] is None
+        assert fb_after_evt_delete["event_id"] is None
+
         # Deleting run-standalone sets run_id = NULL on standalone brief & alert without deleting.
         conn.execute("DELETE FROM runs WHERE run_id = 'run-standalone'")
         conn.commit()
@@ -1014,10 +1024,12 @@ async def test_update_schedule_claim_set_members_and_outcome(tmp_path: Path) -> 
             assert enabled.next_run_at == _TS1 + timedelta(seconds=300)
             assert enabled.updated_at == _TS1
 
-            # Omitting radar_id and next_run_at (_UNSET) preserves both when editing other fields.
+            # Omitting radar_id and next_run_at (_UNSET) preserves both when editing other fields
+            # or passing the same schedule_interval_s while already enabled.
             tweaked = SourceRepository.update_schedule(
                 conn,
                 "src-1",
+                schedule_interval_s=300,
                 notify_on_gone=False,
                 now=_TS1 + timedelta(seconds=10),
             )
@@ -1025,6 +1037,19 @@ async def test_update_schedule_claim_set_members_and_outcome(tmp_path: Path) -> 
             assert tweaked.radar_id == "rad-1"
             assert tweaked.next_run_at == _TS1 + timedelta(seconds=300)
             assert tweaked.notify_on_gone is False
+
+            # Changing schedule_interval_s while already enabled recomputes next_run_at = now + new.
+            resized_at = _TS1 + timedelta(seconds=15)
+            resized = SourceRepository.update_schedule(
+                conn,
+                "src-1",
+                schedule_interval_s=900,
+                now=resized_at,
+            )
+            assert resized is not None
+            assert resized.schedule_interval_s == 900
+            assert resized.next_run_at == resized_at + timedelta(seconds=900)
+            assert resized.radar_id == "rad-1"
 
             # Explicit radar_id=None detaches radar; explicit next_run_at=None clears next_run_at.
             cleared = SourceRepository.update_schedule(
@@ -1147,6 +1172,205 @@ async def test_update_schedule_claim_set_members_and_outcome(tmp_path: Path) -> 
 
             SourceRepository.set_radar_members(conn, "rad-2", [], now=_TS2)
             assert SourceRepository.list_by_radar(conn, "rad-2") == []
+
+            # Nonexistent radar_id raises LookupError upfront for both empty & non-empty lists.
+            with pytest.raises(LookupError, match="Radar not found"):
+                SourceRepository.set_radar_members(conn, "rad-missing", [], now=_TS2)
+            with pytest.raises(LookupError, match="Radar not found"):
+                SourceRepository.set_radar_members(conn, "rad-missing", ["src-1"], now=_TS2)
+            src1_untouched = SourceRepository.get(conn, "src-1")
+            assert src1_untouched is not None and src1_untouched.radar_id is None
+
+        await db.run(_exercise)
+    finally:
+        await db.close()
+
+
+async def test_claim_scheduled_run_race_guards_and_validation_edge_cases(tmp_path: Path) -> None:
+    """Verify claim race guards, negative update_schedule inputs, UTC offsets, and >500 chunking."""
+    db = Database(tmp_path / "edge_cases.db")
+    await db.initialize()
+    try:
+        tz_plus3 = timezone(timedelta(hours=3))
+        tz_minus5 = timezone(timedelta(hours=-5))
+        naive_dt = datetime(2026, 12, 11, 12, 0, 0)
+
+        def _exercise(conn: sqlite3.Connection) -> None:
+            _insert_radar(conn, "rad-active", name="Active", status="active")
+            _insert_radar(conn, "rad-paused", name="Paused", status="paused")
+
+            # Sources covering every race-guard rejection condition plus valid probation/suspect.
+            SourceRepository.insert(
+                conn,
+                _make_source(
+                    "src-disabled",
+                    graduation_state="scripted",
+                    health_state="healthy",
+                    schedule_enabled=False,
+                    next_run_at=_TS0,
+                ),
+            )
+            SourceRepository.insert(
+                conn,
+                _make_source(
+                    "src-exploring",
+                    graduation_state="exploring",
+                    active_spec_version=None,
+                    health_state="healthy",
+                    schedule_enabled=True,
+                    next_run_at=_TS0,
+                ),
+            )
+            SourceRepository.insert(
+                conn,
+                _make_source(
+                    "src-needs-attention",
+                    graduation_state="scripted",
+                    health_state="needs_attention",
+                    schedule_enabled=True,
+                    next_run_at=_TS0,
+                ),
+            )
+            SourceRepository.insert(
+                conn,
+                _make_source(
+                    "src-paused-radar",
+                    graduation_state="scripted",
+                    health_state="healthy",
+                    schedule_enabled=True,
+                    next_run_at=_TS0,
+                    radar_id="rad-paused",
+                ),
+            )
+            SourceRepository.insert(
+                conn,
+                _make_source(
+                    "src-probation-ok",
+                    graduation_state="probation",
+                    health_state="suspect",
+                    schedule_enabled=True,
+                    next_run_at=_TS0,
+                    radar_id="rad-active",
+                ),
+            )
+
+            # claim_scheduled_run returns False without mutating next_run_at for unschedulable rows.
+            for blocked_id in (
+                "src-disabled",
+                "src-exploring",
+                "src-needs-attention",
+                "src-paused-radar",
+            ):
+                assert (
+                    SourceRepository.claim_scheduled_run(
+                        conn,
+                        blocked_id,
+                        next_run_at=_TS2,
+                        updated_at=_TS1,
+                    )
+                    is False
+                )
+                reloaded = SourceRepository.get(conn, blocked_id)
+                assert reloaded is not None
+                assert reloaded.next_run_at == _TS0
+                assert reloaded.updated_at == _TS0
+
+            # Valid probation + suspect on active Radar claims cleanly and normalizes offset to UTC.
+            next_plus3 = _TS2.astimezone(tz_plus3)
+            upd_plus3 = _TS1.astimezone(tz_plus3)
+            assert (
+                SourceRepository.claim_scheduled_run(
+                    conn,
+                    "src-probation-ok",
+                    next_run_at=next_plus3,
+                    updated_at=upd_plus3,
+                )
+                is True
+            )
+            claimed = SourceRepository.get(conn, "src-probation-ok")
+            assert claimed is not None
+            assert claimed.next_run_at == _TS2
+            assert claimed.updated_at == _TS1
+
+            # Naive datetime rejection on claim_scheduled_run.
+            with pytest.raises(ValueError, match="timezone-aware"):
+                SourceRepository.claim_scheduled_run(
+                    conn, "src-probation-ok", next_run_at=naive_dt, updated_at=_TS1
+                )
+            with pytest.raises(ValueError, match="timezone-aware"):
+                SourceRepository.claim_scheduled_run(
+                    conn, "src-probation-ok", next_run_at=_TS2, updated_at=naive_dt
+                )
+
+            # Naive datetime rejection & offset-to-UTC normalization on update_run_schedule_outcome.
+            with pytest.raises(ValueError, match="timezone-aware"):
+                SourceRepository.update_run_schedule_outcome(
+                    conn,
+                    "src-probation-ok",
+                    consecutive_fetch_errors=1,
+                    next_run_at=naive_dt,
+                    updated_at=_TS1,
+                )
+            with pytest.raises(ValueError, match="timezone-aware"):
+                SourceRepository.update_run_schedule_outcome(
+                    conn,
+                    "src-probation-ok",
+                    consecutive_fetch_errors=1,
+                    next_run_at=_TS2,
+                    updated_at=naive_dt,
+                )
+            outcome_next_utc = _TS2 + timedelta(minutes=10)
+            outcome_upd_utc = _TS2 + timedelta(seconds=5)
+            SourceRepository.update_run_schedule_outcome(
+                conn,
+                "src-probation-ok",
+                consecutive_fetch_errors=2,
+                next_run_at=outcome_next_utc.astimezone(tz_minus5),
+                updated_at=outcome_upd_utc.astimezone(tz_minus5),
+            )
+            after_outcome = SourceRepository.get(conn, "src-probation-ok")
+            assert after_outcome is not None
+            assert after_outcome.consecutive_fetch_errors == 2
+            assert after_outcome.next_run_at == outcome_next_utc
+            assert after_outcome.updated_at == outcome_upd_utc
+
+            # Negative input validation on update_schedule.
+            for bad_interval in (True, 59, 86401):
+                with pytest.raises(ValueError):
+                    SourceRepository.update_schedule(
+                        conn,
+                        "src-probation-ok",
+                        schedule_interval_s=bad_interval,
+                        now=_TS2,
+                    )
+            with pytest.raises(ValueError, match="radar_id"):
+                SourceRepository.update_schedule(conn, "src-probation-ok", radar_id="   ", now=_TS2)
+            with pytest.raises(ValueError, match="timezone-aware"):
+                SourceRepository.update_schedule(
+                    conn, "src-probation-ok", schedule_enabled=True, now=naive_dt
+                )
+            with pytest.raises(ValueError, match="timezone-aware"):
+                SourceRepository.update_schedule(
+                    conn,
+                    "src-probation-ok",
+                    schedule_enabled=True,
+                    next_run_at=naive_dt,
+                    now=_TS2,
+                )
+
+            # Chunking (>500 items exercising _DELETE_CHUNK_SIZE on validate, attach, and detach).
+            bulk_ids = [f"src-bulk-{i:04d}" for i in range(520)]
+            for sid in bulk_ids:
+                SourceRepository.insert(conn, _make_source(sid, created_at=_TS0))
+            SourceRepository.set_radar_members(conn, "rad-active", bulk_ids, now=_TS2)
+            assert len(SourceRepository.list_by_radar(conn, "rad-active")) == 520
+
+            # Replace with 5 members -> detaches 515 (>500) in chunks.
+            kept = bulk_ids[:5]
+            SourceRepository.set_radar_members(conn, "rad-active", kept, now=_TS2)
+            assert [s.source_id for s in SourceRepository.list_by_radar(conn, "rad-active")] == kept
+            detached_sample = SourceRepository.get(conn, bulk_ids[-1])
+            assert detached_sample is not None and detached_sample.radar_id is None
 
         await db.run(_exercise)
     finally:
