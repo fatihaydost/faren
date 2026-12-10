@@ -1,5 +1,19 @@
-"""Host-side Explorer Agent, DOM inspection, expectation clamping, and memorization gate."""
+"""Host-side Explorer Agent, DOM inspection, expectation clamping, memorization gate, and Canary."""
 
+from faren.agent.canary import (
+    CANARY_MIN_GROUNDED_RECORDS,
+    CANARY_SAMPLE_LIMIT,
+    DEFAULT_CANARY_CALL_DEADLINE_S,
+    DEFAULT_CANARY_MIN_OVERLAP,
+    CanaryDiffRow,
+    CanaryDiffStatus,
+    CanaryExtractionResponse,
+    CanaryOutcome,
+    CanaryVerificationResult,
+    CanaryVerifier,
+    compare_canary_against_extractor,
+    ground_canary_records,
+)
 from faren.agent.dom_inspector import (
     INSPECT_TIMEOUT_S,
     MAX_INITIAL_DOM_CHARS,
@@ -63,6 +77,10 @@ from faren.agent.models import (
 )
 
 __all__ = [
+    "CANARY_MIN_GROUNDED_RECORDS",
+    "CANARY_SAMPLE_LIMIT",
+    "DEFAULT_CANARY_CALL_DEADLINE_S",
+    "DEFAULT_CANARY_MIN_OVERLAP",
     "DEFAULT_EXPLORER_TURN_DEADLINE_S",
     "DEFAULT_MAX_MEMORIZED_RATIO",
     "DEFAULT_MIN_VALUE_CHARS",
@@ -87,6 +105,12 @@ __all__ = [
     "MIN_EXPLORER_KEY_OVERLAP",
     "UNTRUSTED_END",
     "UNTRUSTED_START",
+    "CanaryDiffRow",
+    "CanaryDiffStatus",
+    "CanaryExtractionResponse",
+    "CanaryOutcome",
+    "CanaryVerificationResult",
+    "CanaryVerifier",
     "CleanedDomResult",
     "ExplorerAction",
     "ExplorerActionEnvelope",
@@ -106,8 +130,10 @@ __all__ = [
     "check_literal_memorization",
     "clamp_explorer_expectations",
     "clean_html_for_agent",
+    "compare_canary_against_extractor",
     "decode_snapshot_bytes",
     "escape_untrusted_delimiters",
+    "ground_canary_records",
     "inspect_snapshot",
     "sanitize_agent_feedback",
     "sanitize_single_line_summary",

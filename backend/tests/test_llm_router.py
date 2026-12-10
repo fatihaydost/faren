@@ -1335,3 +1335,139 @@ def test_attempt_record_rejects_naive_timestamp_and_normalizes_utc() -> None:
     )
     assert record.timestamp == datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
     assert record.timestamp.tzinfo == UTC
+
+
+async def test_complete_structured_exclude_target_names_skips_excluded_and_preserves_order() -> (
+    None
+):
+    """Keyword-only exclude_target_names skips excluded targets while preserving chain order."""
+    first = _make_target("canary-first", model="fake/model-a")
+    second = _make_target("canary-second", model="fake/model-b")
+    third = _make_target("canary-third", model="fake/model-c")
+    config = RouterConfig(chains={"canary": [first, second, third]})
+
+    fake = FakeLLM(
+        responses={
+            "canary-first": [_ok_outcome(summary="should-not-run", count=99)],
+            "canary-second": [
+                TransportRateLimitError("HTTP 429 on second"),
+                _ok_outcome(summary="from-second", count=2),
+            ],
+            "canary-third": [_ok_outcome(summary="from-third", count=3)],
+        }
+    )
+    router = LLMRouter(config, fake)
+
+    # Excluding canary-first starts at canary-second, then fails over to canary-third (never first).
+    res1 = await router.complete_structured(
+        role="canary",
+        messages=[{"role": "user", "content": "Check page"}],
+        response_model=_SampleOutput,
+        budget_key="source:src_exclude_1",
+        exclude_target_names=frozenset({"canary-first"}),
+    )
+    assert res1.target_name == "canary-third"
+    assert res1.parsed == _SampleOutput(summary="from-third", count=3)
+    assert [att.target_name for att in res1.attempts] == ["canary-second", "canary-third"]
+    assert fake.invocations_for("canary-first") == []
+
+    # Plain set[str] is also accepted cleanly; excluding first and third hits second.
+    res2 = await router.complete_structured(
+        role="canary",
+        messages=[{"role": "user", "content": "Check page again"}],
+        response_model=_SampleOutput,
+        budget_key="source:src_exclude_2",
+        exclude_target_names={"canary-first", "canary-third"},
+    )
+    assert res2.target_name == "canary-second"
+    assert res2.parsed == _SampleOutput(summary="from-second", count=2)
+    assert fake.invocations_for("canary-first") == []
+
+
+async def test_complete_structured_exclude_all_targets_raises_and_redacts_secrets() -> None:
+    """Excluding all targets raises LLMChainExhaustedError and keeps excluded secrets redacted."""
+    from pydantic import SecretStr
+
+    excluded_secret = "sk-or-v1-EXCLUDED-TARGET-SECRET-777777"
+    t1 = ModelTarget(
+        name="canary-a",
+        provider="fake",
+        model="fake/a",
+        api_key=SecretStr(excluded_secret),
+    )
+    t2 = ModelTarget(
+        name="canary-b",
+        provider="fake",
+        model="fake/b",
+        api_key=SecretStr(""),
+    )
+    config = RouterConfig(chains={"canary": [t1, t2]})
+    fake = FakeLLM(
+        responses={"canary-b": [TransportStatusError(500, f"upstream echoed {excluded_secret}")]}
+    )
+    router = LLMRouter(config, fake)
+
+    # Excluding t1 still redacts t1's secret if an error echoes it.
+    with pytest.raises(LLMChainExhaustedError) as err_partial:
+        await router.complete_structured(
+            role="canary",
+            messages=[{"role": "user", "content": "Check redaction"}],
+            response_model=_SampleOutput,
+            budget_key="source:src_exclude_redact",
+            max_total_attempts=1,
+            exclude_target_names=frozenset({"canary-a"}),
+        )
+    assert excluded_secret not in str(err_partial.value)
+    assert fake.invocations_for("canary-a") == []
+
+    # Excluding ALL configured targets raises dedicated message with 0 attempts / 0 wire calls.
+    calls_before = fake.call_count
+    with pytest.raises(LLMChainExhaustedError) as err_all:
+        await router.complete_structured(
+            role="canary",
+            messages=[{"role": "user", "content": "Check all excluded"}],
+            response_model=_SampleOutput,
+            budget_key="source:src_exclude_all",
+            exclude_target_names=frozenset({"canary-a", "canary-b"}),
+        )
+    assert err_all.value.role == "canary"
+    assert err_all.value.attempts == []
+    assert "All model targets configured for role 'canary' were excluded" in str(err_all.value)
+    assert fake.call_count == calls_before
+
+    # Unconfigured role still raises the original "No model targets configured" error.
+    with pytest.raises(LLMChainExhaustedError) as err_empty:
+        await router.complete_structured(
+            role="analyst",
+            messages=[{"role": "user", "content": "No targets"}],
+            response_model=_SampleOutput,
+            budget_key="source:src_empty_role",
+            exclude_target_names=frozenset({"nonexistent"}),
+        )
+    assert "No model targets configured for role 'analyst'" in str(err_empty.value)
+
+
+async def test_complete_structured_exclude_target_names_rejects_invalid_types() -> None:
+    """Bare str, bytes, lists, and non-string entries are rejected with TypeError."""
+    config = RouterConfig(chains={"canary": [_make_target("primary")]})
+    router = LLMRouter(config, FakeLLM(responses={"primary": [_ok_outcome()]}))
+
+    invalid_values: list[Any] = [
+        "primary",
+        b"primary",
+        bytearray(b"primary"),
+        ["primary"],
+        ("primary",),
+        123,
+        None,
+        {"primary", 42},
+    ]
+    for bad in invalid_values:
+        with pytest.raises(TypeError, match=r"must be a set|must all be strings"):
+            await router.complete_structured(
+                role="canary",
+                messages=[{"role": "user", "content": "Invalid exclude"}],
+                response_model=_SampleOutput,
+                budget_key="source:src_bad_exclude",
+                exclude_target_names=bad,
+            )
