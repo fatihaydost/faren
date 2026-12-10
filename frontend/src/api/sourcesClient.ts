@@ -126,53 +126,42 @@ function isFiniteNonNegativeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
-function isGraduationState(value: unknown): value is GraduationState {
+function hasEnumKey<T extends string>(
+  map: Readonly<Record<T, true>>,
+  value: unknown,
+): value is T {
   return (
     typeof value === "string" &&
-    Object.prototype.hasOwnProperty.call(GRADUATION_STATE_MAP, value)
+    Object.prototype.hasOwnProperty.call(map, value)
   );
+}
+
+function isGraduationState(value: unknown): value is GraduationState {
+  return hasEnumKey(GRADUATION_STATE_MAP, value);
 }
 
 function isHealthState(value: unknown): value is HealthState {
-  return (
-    typeof value === "string" &&
-    Object.prototype.hasOwnProperty.call(HEALTH_STATE_MAP, value)
-  );
+  return hasEnumKey(HEALTH_STATE_MAP, value);
 }
 
 function isRunRowStatus(value: unknown): value is RunRowStatus {
-  return (
-    typeof value === "string" &&
-    Object.prototype.hasOwnProperty.call(RUN_ROW_STATUS_MAP, value)
-  );
+  return hasEnumKey(RUN_ROW_STATUS_MAP, value);
 }
 
 function isRunStatus(value: unknown): value is RunStatus {
-  return (
-    typeof value === "string" &&
-    Object.prototype.hasOwnProperty.call(RUN_STATUS_MAP, value)
-  );
+  return hasEnumKey(RUN_STATUS_MAP, value);
 }
 
 function isRecordStatus(value: unknown): value is RecordStatus {
-  return (
-    typeof value === "string" &&
-    Object.prototype.hasOwnProperty.call(RECORD_STATUS_MAP, value)
-  );
+  return hasEnumKey(RECORD_STATUS_MAP, value);
 }
 
 function isChangeKind(value: unknown): value is ChangeKind {
-  return (
-    typeof value === "string" &&
-    Object.prototype.hasOwnProperty.call(CHANGE_KIND_MAP, value)
-  );
+  return hasEnumKey(CHANGE_KIND_MAP, value);
 }
 
 function isFieldType(value: unknown): value is FieldType {
-  return (
-    typeof value === "string" &&
-    Object.prototype.hasOwnProperty.call(FIELD_TYPE_MAP, value)
-  );
+  return hasEnumKey(FIELD_TYPE_MAP, value);
 }
 
 function isAbortError(error: unknown): boolean {
@@ -701,11 +690,14 @@ export async function fetchSourceDetail(
   );
 }
 
-export async function fetchSourceRecords(
-  sourceId: string,
-  options?: FetchSourceRecordsOptions,
-): Promise<RecordsListResponse> {
-  const encodedId = encodeSourceId(sourceId);
+function buildPaginatedUrl(
+  basePath: string,
+  options?: {
+    status?: RecordStatusFilter;
+    limit?: number;
+    cursor?: string | null;
+  },
+): string {
   const params = new URLSearchParams();
   if (options?.status !== undefined) {
     params.set("status", options.status);
@@ -722,10 +714,15 @@ export async function fetchSourceRecords(
   }
 
   const query = params.toString();
-  const url =
-    query.length > 0
-      ? `/api/sources/${encodedId}/records?${query}`
-      : `/api/sources/${encodedId}/records`;
+  return query.length > 0 ? `${basePath}?${query}` : basePath;
+}
+
+export async function fetchSourceRecords(
+  sourceId: string,
+  options?: FetchSourceRecordsOptions,
+): Promise<RecordsListResponse> {
+  const encodedId = encodeSourceId(sourceId);
+  const url = buildPaginatedUrl(`/api/sources/${encodedId}/records`, options);
 
   return requestJson(
     url,
@@ -740,23 +737,7 @@ export async function fetchSourceChangeEvents(
   options?: FetchSourceChangeEventsOptions,
 ): Promise<ChangeEventsListResponse> {
   const encodedId = encodeSourceId(sourceId);
-  const params = new URLSearchParams();
-  if (options?.limit !== undefined) {
-    params.set("limit", formatPositiveLimit(options.limit));
-  }
-  if (
-    options?.cursor !== undefined &&
-    options.cursor !== null &&
-    options.cursor.length > 0
-  ) {
-    params.set("cursor", options.cursor);
-  }
-
-  const query = params.toString();
-  const url =
-    query.length > 0
-      ? `/api/sources/${encodedId}/change-events?${query}`
-      : `/api/sources/${encodedId}/change-events`;
+  const url = buildPaginatedUrl(`/api/sources/${encodedId}/change-events`, options);
 
   return requestJson(
     url,

@@ -32,7 +32,7 @@ function sanitizeSingleLineMessage(
   }
 
   const normalized = message
-    .replace(/[\r\n\t\u2028\u2029]+/g, " ")
+    .replace(/[\r\n\t\u000B\u000C\u0085\u2028\u2029]+/g, " ")
     .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -41,11 +41,12 @@ function sanitizeSingleLineMessage(
     return null;
   }
 
-  if (normalized.length <= MAX_ERROR_DETAIL_LENGTH) {
+  const codePoints = Array.from(normalized);
+  if (codePoints.length <= MAX_ERROR_DETAIL_LENGTH) {
     return normalized;
   }
 
-  return `${normalized.slice(0, MAX_ERROR_DETAIL_LENGTH - 1)}…`;
+  return `${codePoints.slice(0, MAX_ERROR_DETAIL_LENGTH - 1).join("")}…`;
 }
 
 function renderOperationalHealthBanner(

@@ -248,11 +248,6 @@ export function getRecordTitle(
     }
   }
 
-  const fallbackTitle = record.data["title"];
-  if (typeof fallbackTitle === "string" && fallbackTitle.trim().length > 0) {
-    return fallbackTitle.trim();
-  }
-
   return record.record_key;
 }
 

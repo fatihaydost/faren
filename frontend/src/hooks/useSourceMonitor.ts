@@ -313,6 +313,7 @@ export function useSourceMonitor(
   const sourceDataSeqRef = useRef(0);
   const recordsMoreSeqRef = useRef(0);
   const eventsMoreSeqRef = useRef(0);
+  const lastErrorFromSourcesOnlyRef = useRef(false);
 
   // Active AbortControllers
   const sourcesControllerRef = useRef<AbortController | null>(null);
@@ -457,6 +458,10 @@ export function useSourceMonitor(
         return;
       }
       setSources(nextSources);
+      if (lastErrorFromSourcesOnlyRef.current) {
+        lastErrorFromSourcesOnlyRef.current = false;
+        setError(null);
+      }
     } catch (err: unknown) {
       if (
         !mountedRef.current ||
@@ -465,6 +470,7 @@ export function useSourceMonitor(
       ) {
         return;
       }
+      lastErrorFromSourcesOnlyRef.current = true;
       setError(formatErrorMessage(err, FALLBACK_LOAD_ERROR_TR));
     } finally {
       if (sourcesControllerRef.current === controller) {
@@ -768,6 +774,7 @@ export function useSourceMonitor(
           sourceDataControllerRef.current = null;
         }
         if (mountedRef.current && dataSeq === sourceDataSeqRef.current) {
+          setIsInitialLoading(false);
           setIsSourceLoading(false);
         }
       }

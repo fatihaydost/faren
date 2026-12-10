@@ -591,5 +591,35 @@ describe("AppShell", () => {
 
     fireEvent.keyDown(listbox, { key: "ArrowUp" });
     expect(document.activeElement).toBe(options[4]);
+
+    // ArrowDown on trigger while already open steps focus back into listbox
+    switchBtn?.focus();
+    if (switchBtn !== null) {
+      fireEvent.keyDown(switchBtn, { key: "ArrowDown" });
+    }
+    expect(document.activeElement).toBe(options[0]);
+  });
+
+  it("renders empty mobile switcher menu without invalid empty listbox role", () => {
+    const { container } = render(
+      <AppShell
+        sources={[]}
+        selectedSourceId={null}
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+      >
+        <div>İçerik</div>
+      </AppShell>,
+    );
+
+    const switchBtn = container.querySelector<HTMLButtonElement>(".mbar button.switch");
+    expect(switchBtn).not.toBeNull();
+    if (switchBtn !== null) {
+      fireEvent.click(switchBtn);
+    }
+
+    expect(screen.queryByRole("listbox")).toBeNull();
+    const emptyRegion = screen.getByRole("region", { name: "İzlenen kaynaklar" });
+    expect(within(emptyRegion).getByText("Henüz kaynak yok")).toBeInTheDocument();
   });
 });

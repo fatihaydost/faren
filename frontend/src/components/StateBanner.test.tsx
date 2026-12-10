@@ -761,4 +761,25 @@ describe("StateBanner", () => {
     expect(code?.textContent).toContain("<img src=x onerror=alert(1)>");
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("collapses vertical-tab/form-feed/NEL control separators cleanly without splitting surrogate pairs", () => {
+    const detail = makeSourceDetail({
+      health_state: "healthy",
+      last_run_status: "fetch_error",
+      last_error_message: `alpha\u000Bbeta\u000Cgamma\u0085delta ${"🚀".repeat(250)}`,
+    });
+
+    render(
+      <StateBanner
+        detail={detail}
+        operationalState={deriveState(detail, [], "connected")}
+      />,
+    );
+
+    const code = screen.getByRole("alert").querySelector("code.state-banner-detail");
+    expect(code?.textContent).toContain("alpha beta gamma delta");
+    expect(code?.textContent?.endsWith("…")).toBe(true);
+    // Must not contain unpaired UTF-16 surrogates
+    expect(/[\uD800-\uDFFF]/.test((code?.textContent ?? "").replace(/🚀/g, ""))).toBe(false);
+  });
 });

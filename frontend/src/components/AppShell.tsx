@@ -227,19 +227,27 @@ export function AppShell({
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
         return;
       }
-      if (isSwitcherOpen || sources.length === 0) {
+      if (sources.length === 0) {
         return;
       }
       event.preventDefault();
       const activeIndex = sources.findIndex(
         (source) => source.source_id === selectedSourceId,
       );
-      if (activeIndex >= 0) {
-        pendingFocusIndexRef.current = activeIndex;
-      } else {
-        pendingFocusIndexRef.current =
-          event.key === "ArrowUp" ? sources.length - 1 : 0;
+      const targetIndex =
+        activeIndex >= 0
+          ? activeIndex
+          : event.key === "ArrowUp"
+            ? sources.length - 1
+            : 0;
+      if (isSwitcherOpen) {
+        const optionButton = optionRefs.current[targetIndex];
+        if (optionButton !== null && optionButton !== undefined) {
+          optionButton.focus();
+        }
+        return;
       }
+      pendingFocusIndexRef.current = targetIndex;
       setIsSwitcherOpen(true);
     },
     [isSwitcherOpen, sources, selectedSourceId],
@@ -378,17 +386,24 @@ export function AppShell({
               </button>
 
               {isSwitcherOpen ? (
-                <div
-                  id={listboxId}
-                  role="listbox"
-                  aria-label="İzlenen kaynaklar"
-                  className="mbar-menu"
-                  onKeyDown={handleListboxKeyDown}
-                >
-                  {sources.length === 0 ? (
+                sources.length === 0 ? (
+                  <div
+                    id={listboxId}
+                    role="region"
+                    aria-label="İzlenen kaynaklar"
+                    className="mbar-menu"
+                  >
                     <p className="mbar-menu-empty">Henüz kaynak yok</p>
-                  ) : (
-                    sources.map((source, index) => {
+                  </div>
+                ) : (
+                  <div
+                    id={listboxId}
+                    role="listbox"
+                    aria-label="İzlenen kaynaklar"
+                    className="mbar-menu"
+                    onKeyDown={handleListboxKeyDown}
+                  >
+                    {sources.map((source, index) => {
                       const isSelected = source.source_id === selectedSourceId;
                       const meta = getSourceSidebarMeta(source);
 
@@ -413,9 +428,9 @@ export function AppShell({
                           </span>
                         </button>
                       );
-                    })
-                  )}
-                </div>
+                    })}
+                  </div>
+                )
               ) : null}
             </div>
 

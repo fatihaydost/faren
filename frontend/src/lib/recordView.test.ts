@@ -1201,4 +1201,36 @@ describe("deriveSourceOperationalState (all 7 operational states + edge cases)",
     expect(getConnectionStatusLabelTr("connecting")).toBe("Bağlanıyor");
     expect(getConnectionStatusLabelTr("disconnected")).toBe("Bağlantı kesildi");
   });
+
+  it("matches formatted Turkish date and integer queries and falls back to record_key when titleField is null", () => {
+    const rec = makeRecord({
+      record_key: "SCH-2026-99",
+      data: {
+        id: "SCH-2026-99",
+        title: "Kuantum Araştırma Bursu",
+        deadline: "2026-12-15",
+        stipend: 2200,
+        url: "https://example.test/burs",
+      },
+    });
+    const emptyDiffs = deriveLatestRunDiffs([], "2026-12-10T09:00:00.000000Z");
+
+    expect(
+      filterRecords([rec], {
+        query: "15 Ara",
+        filter: "all",
+        latestRunDiffs: emptyDiffs,
+        schema: FIXTURE_SCHEMA,
+      }),
+    ).toHaveLength(1);
+    expect(
+      filterRecords([rec], {
+        query: "2.200",
+        filter: "all",
+        latestRunDiffs: emptyDiffs,
+        schema: FIXTURE_SCHEMA,
+      }),
+    ).toHaveLength(1);
+    expect(getRecordTitle(rec, null)).toBe("SCH-2026-99");
+  });
 });
