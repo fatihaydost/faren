@@ -49,10 +49,15 @@ from faren.events import (
     DiffComputedEvent,
     DiffComputedPayload,
     EventPublisher,
+    ExploreSessionState,
+    ExploreUpdatedEvent,
+    ExploreUpdatedPayload,
     ExtractCompletedEvent,
     ExtractCompletedPayload,
     FetchCompletedEvent,
     FetchCompletedPayload,
+    GraduationChangedEvent,
+    GraduationChangedPayload,
     HealthChangedEvent,
     HealthChangedPayload,
     HeartbeatPayload,
@@ -64,8 +69,10 @@ from faren.events import (
     SSEEventType,
     SystemHeartbeatEvent,
     make_diff_computed_event,
+    make_explore_updated_event,
     make_extract_completed_event,
     make_fetch_completed_event,
+    make_graduation_changed_event,
     make_health_changed_event,
     make_heartbeat_event,
     make_run_finished_event,
@@ -74,14 +81,17 @@ from faren.events import (
 )
 from faren.radar.models import RunStatus
 from faren.records.models import FieldDef, RecordSchema
+from faren.storage.repositories import ExploreSessionState as RepoExploreSessionState
 
-EXPECTED_M1_SSE_EVENT_TYPES: tuple[str, ...] = (
+EXPECTED_SSE_EVENT_TYPES: tuple[str, ...] = (
     "system.heartbeat",
     "run.started",
     "fetch.completed",
     "extract.completed",
     "diff.computed",
     "health.changed",
+    "explore.updated",
+    "graduation.changed",
     "run.finished",
 )
 
@@ -217,7 +227,8 @@ def test_sse_event_discriminated_union_validates_per_type_payload_and_utc_ts() -
     assert api_make_heartbeat_event is make_heartbeat_event
     assert EventPublisher is events_models_module.EventPublisher
     assert parse_sse_event is events_models_module.parse_sse_event
-    assert get_args(SSEEventType) == EXPECTED_M1_SSE_EVENT_TYPES
+    assert get_args(SSEEventType) == EXPECTED_SSE_EVENT_TYPES
+    assert get_args(ExploreSessionState) == get_args(RepoExploreSessionState)
 
     ts = datetime(2026, 12, 9, 17, 0, 0, 123_000, tzinfo=UTC)
     plus_three = datetime(2026, 12, 9, 20, 0, 0, 123_000, tzinfo=timezone(timedelta(hours=3)))
@@ -275,6 +286,31 @@ def test_sse_event_discriminated_union_validates_per_type_payload_and_utc_ts() -
                 now=ts,
             ),
             HealthChangedEvent,
+        ),
+        (
+            make_explore_updated_event(
+                "src_1",
+                session_id="exp_1",
+                state="awaiting_approval",
+                turns_used=3,
+                total_tokens=4200,
+                preview_record_count=6,
+                now=ts,
+            ),
+            ExploreUpdatedEvent,
+        ),
+        (
+            make_graduation_changed_event(
+                "src_1",
+                previous_state="probation",
+                new_state="scripted",
+                probation_verified_runs=2,
+                probation_required_runs=2,
+                reason="probation_graduated (2/2)",
+                run_id="run_1",
+                now=ts,
+            ),
+            GraduationChangedEvent,
         ),
         (
             make_run_finished_event(
@@ -671,8 +707,8 @@ def test_sse_event_rejects_unknown_type_wrong_version_and_invalid_ulid() -> None
     # Discriminated union schema emits oneOf + discriminator on "type".
     union_schema = TypeAdapter(SSEEvent).json_schema(mode="serialization")
     assert union_schema["discriminator"]["propertyName"] == "type"
-    assert set(union_schema["discriminator"]["mapping"].keys()) == set(EXPECTED_M1_SSE_EVENT_TYPES)
-    assert len(union_schema["oneOf"]) == 7
+    assert set(union_schema["discriminator"]["mapping"].keys()) == set(EXPECTED_SSE_EVENT_TYPES)
+    assert len(union_schema["oneOf"]) == 9
 
 
 def test_m1_api_dtos_freeze_and_validate_contracts() -> None:
@@ -819,3 +855,272 @@ def test_m1_api_dtos_freeze_and_validate_contracts() -> None:
         RunTriggerResponse.model_validate({**resp.model_dump(), "duration_ms": float("nan")})
     with pytest.raises(ValidationError):
         RunTriggerResponse.model_validate({**resp.model_dump(), "records_extracted": True})
+
+
+def test_explore_updated_and_graduation_changed_sse_events_roundtrip() -> None:
+    """M2c explore.updated and graduation.changed enforce source_id, nullable run_id, & payloads."""
+    ts = datetime(2026, 12, 10, 14, 0, 0, tzinfo=UTC)
+    plus_three = datetime(2026, 12, 10, 17, 0, 0, tzinfo=timezone(timedelta(hours=3)))
+
+    # 1. explore.updated supports run_id=None (session outside a monitoring run) & all 5 states.
+    for state in ("running", "awaiting_approval", "approved", "rejected", "failed"):
+        failure_reason = "budget cap exceeded" if state == "failed" else None
+        evt = make_explore_updated_event(
+            "src_exp",
+            session_id="exp_01",
+            state=state,
+            turns_used=4,
+            total_tokens=12_345,
+            preview_record_count=6 if state != "running" else 0,
+            failure_reason=failure_reason,
+            radar_id="rad_1",
+            now=plus_three,
+        )
+        assert isinstance(evt, ExploreUpdatedEvent)
+        assert evt.type == "explore.updated"
+        assert evt.source_id == "src_exp"
+        assert evt.run_id is None
+        assert evt.radar_id == "rad_1"
+        assert evt.ts == ts
+        assert evt.ts.tzinfo is UTC
+        assert evt.payload.state == state
+        assert evt.payload.failure_reason == failure_reason
+        assert parse_sse_event(evt.model_dump_json()) == evt
+        assert parse_sse_event(evt.model_dump(mode="python")) == evt
+
+    # explore.updated also accepts optional non-blank run_id and default preview_record_count=0.
+    evt_with_run = make_explore_updated_event(
+        "src_exp",
+        session_id="exp_02",
+        state="running",
+        turns_used=0,
+        total_tokens=0,
+        run_id="run_42",
+        now=ts,
+    )
+    assert evt_with_run.run_id == "run_42"
+    assert evt_with_run.payload.preview_record_count == 0
+    assert parse_sse_event(evt_with_run.model_dump_json()) == evt_with_run
+
+    # 2. graduation.changed works both outside a run (run_id=None) and inside a run (run_id set).
+    grad_approval = make_graduation_changed_event(
+        "src_grad",
+        previous_state="exploring",
+        new_state="probation",
+        probation_verified_runs=0,
+        probation_required_runs=2,
+        reason="preview_approved",
+        now=ts,
+    )
+    assert isinstance(grad_approval, GraduationChangedEvent)
+    assert grad_approval.type == "graduation.changed"
+    assert grad_approval.source_id == "src_grad"
+    assert grad_approval.run_id is None
+    assert parse_sse_event(grad_approval.model_dump_json()) == grad_approval
+
+    grad_promoted = make_graduation_changed_event(
+        "src_grad",
+        previous_state="probation",
+        new_state="scripted",
+        probation_verified_runs=2,
+        probation_required_runs=2,
+        reason="probation_graduated (2/2)",
+        run_id="run_99",
+        radar_id="rad_1",
+        now=ts,
+    )
+    assert grad_promoted.run_id == "run_99"
+    assert grad_promoted.payload == GraduationChangedPayload(
+        previous_state="probation",
+        new_state="scripted",
+        probation_verified_runs=2,
+        probation_required_runs=2,
+        reason="probation_graduated (2/2)",
+    )
+    assert parse_sse_event(grad_promoted.model_dump_json()) == grad_promoted
+
+    # Frozen immutability on envelopes and payloads.
+    with pytest.raises(ValidationError):
+        evt_with_run.source_id = "other"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        evt_with_run.payload.turns_used = 9  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        grad_promoted.payload.new_state = "exploring"  # type: ignore[misc]
+
+    # Omitted run_id in JSON parses cleanly to run_id=None.
+    parsed_omitted_run = parse_sse_event(
+        {
+            "v": 1,
+            "event_id": new_ulid(40_000),
+            "ts": ts.isoformat(),
+            "source_id": "src_grad",
+            "type": "graduation.changed",
+            "payload": {
+                "previous_state": "probation",
+                "new_state": "exploring",
+                "probation_verified_runs": 0,
+                "probation_required_runs": 2,
+                "reason": "canary_mismatch: overlap 20% < 60%",
+            },
+        }
+    )
+    assert isinstance(parsed_omitted_run, GraduationChangedEvent)
+    assert parsed_omitted_run.run_id is None
+
+    # Blank/missing source_id and blank run_id are rejected on both event types.
+    for sample in (
+        {
+            "type": "explore.updated",
+            "payload": {
+                "session_id": "exp_1",
+                "state": "running",
+                "turns_used": 1,
+                "total_tokens": 100,
+                "preview_record_count": 0,
+            },
+        },
+        {
+            "type": "graduation.changed",
+            "payload": {
+                "previous_state": "probation",
+                "new_state": "probation",
+                "probation_verified_runs": 1,
+                "probation_required_runs": 2,
+                "reason": "probation_verified (1/2)",
+            },
+        },
+    ):
+        for bad_source_id in (None, "", "   "):
+            with pytest.raises(ValidationError):
+                parse_sse_event(
+                    {
+                        "v": 1,
+                        "event_id": new_ulid(41_000),
+                        "ts": ts.isoformat(),
+                        "source_id": bad_source_id,
+                        "run_id": None,
+                        **sample,
+                    }
+                )
+        for bad_run_id in ("", "   "):
+            with pytest.raises(ValidationError):
+                parse_sse_event(
+                    {
+                        "v": 1,
+                        "event_id": new_ulid(41_001),
+                        "ts": ts.isoformat(),
+                        "source_id": "src_1",
+                        "run_id": bad_run_id,
+                        **sample,
+                    }
+                )
+
+    # Payload validation: bools, negative ints, blank strings, extra fields, naive timestamps.
+    with pytest.raises(ValidationError):
+        ExploreUpdatedPayload(session_id="   ", state="running", turns_used=0, total_tokens=0)
+    with pytest.raises(ValidationError):
+        ExploreUpdatedPayload(session_id="exp_1", state="running", turns_used=True, total_tokens=0)
+    with pytest.raises(ValidationError):
+        ExploreUpdatedPayload(session_id="exp_1", state="running", turns_used=-1, total_tokens=0)
+    with pytest.raises(ValidationError):
+        ExploreUpdatedPayload(session_id="exp_1", state="running", turns_used=0, total_tokens=False)
+    with pytest.raises(ValidationError):
+        ExploreUpdatedPayload(
+            session_id="exp_1",
+            state="running",
+            turns_used=0,
+            total_tokens=0,
+            preview_record_count=True,
+        )
+    with pytest.raises(ValidationError):
+        ExploreUpdatedPayload(
+            session_id="exp_1",
+            state="failed",
+            turns_used=1,
+            total_tokens=10,
+            failure_reason="   ",
+        )
+    with pytest.raises(ValidationError):
+        ExploreUpdatedPayload.model_validate(
+            {
+                "session_id": "exp_1",
+                "state": "running",
+                "turns_used": 0,
+                "total_tokens": 0,
+                "extra_key": "nope",
+            }
+        )
+
+    with pytest.raises(ValidationError):
+        GraduationChangedPayload(
+            previous_state="probation",
+            new_state="scripted",
+            probation_verified_runs=True,
+            probation_required_runs=2,
+            reason="ok",
+        )
+    with pytest.raises(ValidationError):
+        GraduationChangedPayload(
+            previous_state="probation",
+            new_state="scripted",
+            probation_verified_runs=-1,
+            probation_required_runs=2,
+            reason="ok",
+        )
+    with pytest.raises(ValidationError):
+        GraduationChangedPayload(
+            previous_state="probation",
+            new_state="scripted",
+            probation_verified_runs=0,
+            probation_required_runs=0,
+            reason="ok",
+        )
+    with pytest.raises(ValidationError):
+        GraduationChangedPayload(
+            previous_state="probation",
+            new_state="scripted",
+            probation_verified_runs=0,
+            probation_required_runs=True,
+            reason="ok",
+        )
+    with pytest.raises(ValidationError):
+        GraduationChangedPayload(
+            previous_state="probation",
+            new_state="scripted",
+            probation_verified_runs=2,
+            probation_required_runs=2,
+            reason="   ",
+        )
+    with pytest.raises(ValidationError):
+        GraduationChangedPayload.model_validate(
+            {
+                "previous_state": "probation",
+                "new_state": "scripted",
+                "probation_verified_runs": 2,
+                "probation_required_runs": 2,
+                "reason": "ok",
+                "extra_key": "nope",
+            }
+        )
+
+    # Naive now raises ValueError on both factories.
+    naive_dt = datetime(2026, 12, 10, 14, 0, 0)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        make_explore_updated_event(
+            "src_1",
+            session_id="exp_1",
+            state="running",
+            turns_used=0,
+            total_tokens=0,
+            now=naive_dt,
+        )
+    with pytest.raises(ValueError, match="timezone-aware"):
+        make_graduation_changed_event(
+            "src_1",
+            previous_state="exploring",
+            new_state="probation",
+            probation_verified_runs=0,
+            probation_required_runs=2,
+            reason="approved",
+            now=naive_dt,
+        )

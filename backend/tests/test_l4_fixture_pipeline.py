@@ -356,6 +356,7 @@ async def _seed_fixture_source(
                     name=name,
                     seed_url=seed_url,
                     active_spec_version=1,
+                    graduation_state="scripted",
                     created_at=now,
                     updated_at=now,
                 ),

@@ -53,6 +53,11 @@ from faren.sources.patch import (
     apply_patch_operations,
     validate_extractor_ast,
 )
+from faren.sources.probation import (
+    SourceNotReadyError,
+    compute_record_set_fingerprint,
+    select_probation_fingerprint_fields,
+)
 
 __all__ = [
     "DEFAULT_SUSPECT_ESCALATION_THRESHOLD",
@@ -88,6 +93,7 @@ __all__ = [
     "SearchReplaceBlock",
     "SnapshotBundle",
     "SnapshotDoc",
+    "SourceNotReadyError",
     "SourceSpec",
     "SourceSpecPatch",
     "SpecAuthor",
@@ -96,8 +102,10 @@ __all__ = [
     "build_fixture_announcements_schema",
     "build_fixture_announcements_spec",
     "compute_next_health",
+    "compute_record_set_fingerprint",
     "create_default_builtin_registry",
     "extract_fixture_announcements",
+    "select_probation_fingerprint_fields",
     "validate_extractor_ast",
     "validate_relative_snapshot_path",
 ]

@@ -491,6 +491,7 @@ async def test_mutating_post_requires_origin_and_json_content_type(tmp_path: Pat
             name="Scholarships",
             seed_url="http://127.0.0.1:8765/announcements",
             active_spec_version=1,
+            graduation_state="scripted",
             created_at=now,
             updated_at=now,
         )

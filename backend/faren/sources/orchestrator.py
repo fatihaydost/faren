@@ -7,12 +7,18 @@ import logging
 import re
 import sqlite3
 import statistics
-from collections.abc import Callable, Sequence
+import weakref
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
+from faren.agent.canary import (
+    DEFAULT_CANARY_CALL_DEADLINE_S,
+    CanaryVerificationResult,
+    CanaryVerifier,
+)
 from faren.events import (
     EventPublisher,
     ExtractEventStatus,
@@ -20,17 +26,26 @@ from faren.events import (
     make_diff_computed_event,
     make_extract_completed_event,
     make_fetch_completed_event,
+    make_graduation_changed_event,
     make_health_changed_event,
     make_run_finished_event,
     make_run_started_event,
 )
 from faren.fetch.http_fetcher import FetchedDocument, FetchError
 from faren.ids import new_ulid
-from faren.radar.models import ChangeEvent, HealthMetrics, HealthState, RunResult, RunStatus
+from faren.llm.models import LLMRouterError
+from faren.radar.models import (
+    ChangeEvent,
+    GraduationState,
+    HealthMetrics,
+    HealthState,
+    RunResult,
+    RunStatus,
+)
 from faren.records.diff import DiffOutcome, compute_record_diff
-from faren.records.models import RecordSchema, validate_record_batch
-from faren.records.quarantine import AnomalyDecision, AnomalyKind, evaluate_run_anomaly
-from faren.sandbox.base import SandboxRequest, SandboxRunner, SandboxStatus
+from faren.records.models import Record, RecordSchema, validate_record_batch
+from faren.records.quarantine import AnomalyKind, evaluate_run_anomaly
+from faren.sandbox.base import SandboxRequest, SandboxRunner, SandboxStatus, SnapshotReader
 from faren.sources.health import (
     DEFAULT_SUSPECT_ESCALATION_THRESHOLD,
     HealthTransition,
@@ -38,9 +53,14 @@ from faren.sources.health import (
     compute_next_health,
 )
 from faren.sources.models import FetchPlan, SnapshotBundle, SourceSpec
+from faren.sources.probation import SourceNotReadyError, compute_record_set_fingerprint
 from faren.storage.db import Database
 from faren.storage.repositories import (
     ChangeEventRepository,
+    ExploreSessionRepository,
+    ProbationOutcome,
+    ProbationVerificationRepository,
+    ProbationVerificationRow,
     RecordRepository,
     RunRepository,
     RunRow,
@@ -131,6 +151,50 @@ class SnapshotStoreProtocol(Protocol):
         ...
 
 
+@runtime_checkable
+class CanaryVerifierProtocol(Protocol):
+    """Independent Canary verification boundary satisfied by ``CanaryVerifier`` and stubs."""
+
+    async def verify(
+        self,
+        *,
+        source_id: str,
+        bundle: SnapshotBundle,
+        reader: SnapshotReader,
+        schema: RecordSchema,
+        record_key: Sequence[str],
+        extractor_records: Sequence[tuple[str, Mapping[str, Any]]],
+        budget_key: str,
+        explorer_model: str | None = None,
+        call_deadline_s: float = DEFAULT_CANARY_CALL_DEADLINE_S,
+    ) -> CanaryVerificationResult:
+        """Independently verify extracted records against the snapshot's primary DOM subtree."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class _ProbationPrecheck:
+    current_source: SourceRow
+    previous_records: list[Record]
+    recent_counts: list[int]
+    already_verified: bool
+    explorer_model: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ProbationCheckResult:
+    fingerprint: str
+    outcome: ProbationOutcome
+    overlap_score: float | None = None
+    grounded_canary_count: int = 0
+    canary_model: str | None = None
+    used_distinct_model: bool | None = None
+    llm_calls: int = 0
+    total_tokens: int = 0
+    diff_table: list[dict[str, Any]] | None = None
+    detail: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class _ExtractErrorCommit:
     updated_source: SourceRow
@@ -143,10 +207,14 @@ class _Stage5Commit:
     updated_source: SourceRow
     final_run: RunRow
     diff: DiffOutcome
-    decision: AnomalyDecision
     transition: HealthTransition
     run_status: RunStatus
     changes_detected: int
+    diff_bulk_summary: bool
+    diff_quarantined: bool
+    graduation_changed: bool
+    previous_graduation_state: GraduationState
+    graduation_reason: str | None
 
 
 def _datetime_to_epoch_ms(dt: datetime) -> int:
@@ -273,6 +341,16 @@ def _format_exception_message(exc: BaseException) -> str:
     return _truncate_error_summary(_redact_host_paths(raw))
 
 
+def _format_canary_mismatch_detail(detail: str) -> str:
+    """Format a bounded single-line ``canary_mismatch: <detail>`` failure summary (C4)."""
+    fallback = "Canary verification mismatch"
+    cleaned = _truncate_error_summary(_redact_host_paths(detail.strip())) if detail.strip() else ""
+    if cleaned.lower().startswith("canary_mismatch:"):
+        cleaned = cleaned[len("canary_mismatch:") :].strip()
+    body = cleaned or fallback
+    return _truncate_error_summary(f"canary_mismatch: {body}")
+
+
 class SourceRunOrchestrator:
     """Single-source M1 pipeline orchestrator with strict commit-before-publish SSE ordering.
 
@@ -295,6 +373,7 @@ class SourceRunOrchestrator:
         event_publisher: EventPublisher,
         *,
         llm: Any = None,
+        canary_verifier: CanaryVerifierProtocol | None = None,
         clock: Callable[[], datetime] | None = None,
         suspect_escalation_threshold: int = DEFAULT_SUSPECT_ESCALATION_THRESHOLD,
         alert_on_gone: bool = False,
@@ -320,6 +399,7 @@ class SourceRunOrchestrator:
         self._sandbox_runner = sandbox_runner
         self._event_publisher = event_publisher
         self._llm = llm
+        self._canary_verifier = canary_verifier
         self._custom_clock = clock is not None
         self._clock: Callable[[], datetime] = (
             clock if clock is not None else lambda: datetime.now(UTC)
@@ -327,7 +407,15 @@ class SourceRunOrchestrator:
         self._suspect_escalation_threshold = suspect_escalation_threshold
         self._alert_on_gone = alert_on_gone
         self._radar_id = radar_id
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+    def get_source_lock(self, source_id: str) -> asyncio.Lock:
+        """Return the shared per-source ``asyncio.Lock`` (reused by ExploreService per C9)."""
+        lock = self._locks.get(source_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[source_id] = lock
+        return lock
 
     def _now(self) -> datetime:
         return validate_utc_datetime(self._clock())
@@ -360,16 +448,158 @@ class SourceRunOrchestrator:
 
     async def run_source(self, source_id: str) -> RunResult:
         """Execute a full crash-safe monitoring run for ``source_id`` and return ``RunResult``."""
-        lock = self._locks.setdefault(source_id, asyncio.Lock())
+        lock = self.get_source_lock(source_id)
         if lock.locked():
             raise RunAlreadyInProgressError(source_id)
 
+        async with lock:
+            return await self._execute_locked_run(source_id)
+
+    async def _evaluate_probation_outside_tx(
+        self,
+        *,
+        source: SourceRow,
+        spec: SourceSpec,
+        run_id: str,
+        bundle: SnapshotBundle,
+        validated_records: Sequence[tuple[str, dict[str, Any]]],
+        preview_now: datetime,
+    ) -> _ProbationCheckResult | None:
+        """Run Stage 4.5 probation fingerprint lookup & independent Canary outside ``db.run``."""
+        fingerprint = compute_record_set_fingerprint(validated_records, spec.record_schema)
+
+        def _load_precheck(conn: sqlite3.Connection) -> _ProbationPrecheck:
+            current_source = SourceRepository.get(conn, source.source_id)
+            if current_source is None:
+                raise SourceNotFoundError(source.source_id)
+            previous_records = RecordRepository.list_all(
+                conn, current_source.source_id, status="all"
+            )
+            recent_counts = RunRepository.recent_healthy_record_counts(
+                conn, current_source.source_id, limit=_ROLLING_MEDIAN_WINDOW
+            )
+            already_verified = ProbationVerificationRepository.has_verified_fingerprint(
+                conn,
+                current_source.source_id,
+                spec.version,
+                fingerprint,
+            )
+            latest_explore = ExploreSessionRepository.latest_for_source(
+                conn, current_source.source_id
+            )
+            explorer_model = latest_explore.explorer_model if latest_explore is not None else None
+            return _ProbationPrecheck(
+                current_source=current_source,
+                previous_records=previous_records,
+                recent_counts=recent_counts,
+                already_verified=already_verified,
+                explorer_model=explorer_model,
+            )
+
+        precheck = await self._db.run(_load_precheck)
+        if (
+            precheck.current_source.graduation_state != "probation"
+            or precheck.current_source.active_spec_version != spec.version
+        ):
+            return None
+
+        rolling_median = (
+            float(statistics.median(precheck.recent_counts)) if precheck.recent_counts else None
+        )
+        preview_diff = compute_record_diff(
+            precheck.previous_records,
+            validated_records,
+            schema=spec.record_schema,
+            source_id=precheck.current_source.source_id,
+            run_id=run_id,
+            now=preview_now,
+            baseline_established=precheck.current_source.baseline_established,
+            alert_on_gone=self._alert_on_gone,
+        )
+        preview_decision = evaluate_run_anomaly(
+            precheck.previous_records,
+            validated_records,
+            preview_diff,
+            schema=spec.record_schema,
+            record_key=spec.record_key,
+            expectations=spec.expectations,
+            baseline_established=precheck.current_source.baseline_established,
+            rolling_median_count=rolling_median,
+            source_id=precheck.current_source.source_id,
+            run_id=run_id,
+            now=preview_now,
+        )
+        if not preview_decision.apply_diff:
+            return None
+
+        if precheck.already_verified:
+            return _ProbationCheckResult(
+                fingerprint=fingerprint,
+                outcome="unchanged_skipped",
+                detail="Record set fingerprint already verified for this spec version",
+            )
+
+        open_reader_fn = getattr(self._snapshot_store, "open_reader", None)
+        if not callable(open_reader_fn):
+            return _ProbationCheckResult(
+                fingerprint=fingerprint,
+                outcome="inconclusive",
+                detail="Snapshot store does not support open_reader for Canary verification",
+            )
+
+        reader: SnapshotReader = await asyncio.to_thread(open_reader_fn, bundle)
+        verifier: CanaryVerifierProtocol = (
+            self._canary_verifier
+            if self._canary_verifier is not None
+            else CanaryVerifier(llm=self._llm)
+        )
         try:
-            async with lock:
-                return await self._execute_locked_run(source_id)
-        finally:
-            if self._locks.get(source_id) is lock and not lock.locked():
-                self._locks.pop(source_id, None)
+            canary = await verifier.verify(
+                source_id=precheck.current_source.source_id,
+                bundle=bundle,
+                reader=reader,
+                schema=spec.record_schema,
+                record_key=spec.record_key,
+                extractor_records=validated_records,
+                budget_key=f"source:{precheck.current_source.source_id}",
+                explorer_model=precheck.explorer_model,
+            )
+        except LLMRouterError as exc:
+            canary = CanaryVerificationResult(
+                outcome="inconclusive",
+                detail=_format_exception_message(exc),
+            )
+
+        normalized_model = (
+            canary.canary_model.strip()
+            if isinstance(canary.canary_model, str) and canary.canary_model.strip()
+            else None
+        )
+        serialized_diff = (
+            [row.model_dump() for row in canary.diff_table] if canary.diff_table else None
+        )
+        if canary.outcome == "failed":
+            resolved_detail: str | None = _format_canary_mismatch_detail(canary.detail)
+        else:
+            stripped_detail = canary.detail.strip()
+            resolved_detail = (
+                _truncate_error_summary(_redact_host_paths(stripped_detail))
+                if stripped_detail
+                else None
+            )
+
+        return _ProbationCheckResult(
+            fingerprint=fingerprint,
+            outcome=canary.outcome,
+            overlap_score=canary.overlap_score,
+            grounded_canary_count=canary.grounded_canary_count,
+            canary_model=normalized_model,
+            used_distinct_model=canary.used_distinct_model_from_explorer,
+            llm_calls=canary.llm_calls,
+            total_tokens=canary.total_tokens,
+            diff_table=serialized_diff,
+            detail=resolved_detail,
+        )
 
     async def _execute_locked_run(self, source_id: str) -> RunResult:
         started_at = self._now()
@@ -380,6 +610,13 @@ class SourceRunOrchestrator:
             source_row = SourceRepository.get(conn, source_id)
             if source_row is None:
                 raise SourceNotFoundError(source_id)
+            if source_row.graduation_state == "exploring":
+                raise SourceNotReadyError(source_row.source_id, graduation_state="exploring")
+            if source_row.active_spec_version is None:
+                raise SourceNotFoundError(
+                    source_id,
+                    f"Active SourceSpec (version None) not found for source {source_id!r}",
+                )
             active_spec = SourceSpecRepository.get_active(conn, source_id)
             if active_spec is None:
                 raise SourceNotFoundError(
@@ -663,7 +900,19 @@ class SourceRunOrchestrator:
                 )
                 return err_run_result
 
-            # Stage 5: Diff + anomaly/quarantine + health transition in ONE atomic transaction.
+            # Stage 4.5: Probation fingerprint lookup & independent Canary OUTSIDE db.run (C3, C4).
+            probation_result: _ProbationCheckResult | None = None
+            if source.graduation_state == "probation":
+                probation_result = await self._evaluate_probation_outside_tx(
+                    source=source,
+                    spec=spec,
+                    run_id=run_id,
+                    bundle=bundle,
+                    validated_records=validated_records,
+                    preview_now=fetched_at,
+                )
+
+            # Stage 5: Diff + anomaly/quarantine + probation/health commit in ONE transaction.
             finished_at = self._effective_finished_at(started_at)
             duration_ms = self._duration_ms(started_at, finished_at)
             required_fill_rate = _compute_required_fill_rate(
@@ -695,6 +944,102 @@ class SourceRunOrchestrator:
                     baseline_established=current_source.baseline_established,
                     alert_on_gone=self._alert_on_gone,
                 )
+
+                # C4: Canary confirmed failure quarantines the diff, pins evidence, and reverts
+                # source to exploring while keeping schema_locked, active_spec_version, health,
+                # and existing records intact.
+                if (
+                    probation_result is not None
+                    and probation_result.outcome == "failed"
+                    and current_source.graduation_state == "probation"
+                    and current_source.active_spec_version == spec.version
+                ):
+                    failure_detail = probation_result.detail or _format_canary_mismatch_detail("")
+                    ProbationVerificationRepository.insert(
+                        conn,
+                        ProbationVerificationRow(
+                            verification_id=self._new_id(finished_at),
+                            source_id=current_source.source_id,
+                            spec_version=spec.version,
+                            run_id=run_id,
+                            bundle_id=bundle.bundle_id,
+                            record_set_fingerprint=probation_result.fingerprint,
+                            outcome="failed",
+                            overlap_score=probation_result.overlap_score,
+                            grounded_canary_count=probation_result.grounded_canary_count,
+                            canary_model=probation_result.canary_model,
+                            used_distinct_model=probation_result.used_distinct_model,
+                            llm_calls=probation_result.llm_calls,
+                            total_tokens=probation_result.total_tokens,
+                            diff_table=probation_result.diff_table,
+                            detail=failure_detail,
+                            created_at=finished_at,
+                        ),
+                    )
+                    SnapshotRepository.pin(conn, bundle.bundle_id)
+
+                    updated_source = current_source.model_copy(
+                        update={
+                            "graduation_state": "exploring",
+                            "probation_verified_runs": 0,
+                            "last_run_at": finished_at,
+                            "updated_at": max(
+                                finished_at,
+                                current_source.created_at,
+                                current_source.updated_at,
+                            ),
+                        }
+                    )
+                    SourceRepository.update(conn, updated_source)
+
+                    preserved_transition = HealthTransition(
+                        previous_state=current_source.health_state,
+                        next_state=current_source.health_state,
+                        next_consecutive_suspect=current_source.consecutive_suspect_runs,
+                        is_stale=current_source.is_stale,
+                        state_changed=False,
+                        emit_escalation_event=False,
+                        reason="canary_quarantine_health_preserved",
+                    )
+                    health_metrics = HealthMetrics(
+                        record_count=len(validated_records),
+                        rolling_median=rolling_median,
+                        key_overlap=diff.key_overlap,
+                        required_fill_rate=required_fill_rate,
+                        dom_fingerprint=None,
+                        health_state=current_source.health_state,
+                        graduation_state="exploring",
+                    )
+                    final_run = RunRow(
+                        run_id=run_id,
+                        source_id=current_source.source_id,
+                        spec_version=spec.version,
+                        status="quarantined",
+                        started_at=started_at,
+                        finished_at=finished_at,
+                        duration_ms=duration_ms,
+                        records_extracted=len(validated_records),
+                        changes_detected=0,
+                        llm_calls=probation_result.llm_calls,
+                        total_tokens=probation_result.total_tokens,
+                        health_metrics=health_metrics,
+                        error_message=failure_detail,
+                    )
+                    RunRepository.update(conn, final_run)
+                    return _Stage5Commit(
+                        updated_source=updated_source,
+                        final_run=final_run,
+                        diff=diff,
+                        transition=preserved_transition,
+                        run_status="quarantined",
+                        changes_detected=0,
+                        diff_bulk_summary=False,
+                        diff_quarantined=True,
+                        graduation_changed=True,
+                        previous_graduation_state=current_source.graduation_state,
+                        graduation_reason=failure_detail,
+                    )
+
                 decision = evaluate_run_anomaly(
                     previous_records,
                     validated_records,
@@ -754,8 +1099,73 @@ class SourceRunOrchestrator:
                 if events_to_persist:
                     ChangeEventRepository.insert_many(conn, events_to_persist)
 
+                next_graduation_state: GraduationState = current_source.graduation_state
+                next_probation_verified_runs: int = current_source.probation_verified_runs
+                graduation_reason: str | None = None
+                run_llm_calls = 0
+                run_total_tokens = 0
+
+                if (
+                    probation_result is not None
+                    and current_source.graduation_state == "probation"
+                    and current_source.active_spec_version == spec.version
+                    and decision.apply_diff
+                ):
+                    ProbationVerificationRepository.insert(
+                        conn,
+                        ProbationVerificationRow(
+                            verification_id=self._new_id(finished_at),
+                            source_id=current_source.source_id,
+                            spec_version=spec.version,
+                            run_id=run_id,
+                            bundle_id=bundle.bundle_id,
+                            record_set_fingerprint=probation_result.fingerprint,
+                            outcome=probation_result.outcome,
+                            overlap_score=probation_result.overlap_score,
+                            grounded_canary_count=probation_result.grounded_canary_count,
+                            canary_model=probation_result.canary_model,
+                            used_distinct_model=probation_result.used_distinct_model,
+                            llm_calls=probation_result.llm_calls,
+                            total_tokens=probation_result.total_tokens,
+                            diff_table=probation_result.diff_table,
+                            detail=probation_result.detail,
+                            created_at=finished_at,
+                        ),
+                    )
+                    run_llm_calls = probation_result.llm_calls
+                    run_total_tokens = probation_result.total_tokens
+
+                    if probation_result.outcome == "verified":
+                        SnapshotRepository.pin(conn, bundle.bundle_id)
+                        verified_count = ProbationVerificationRepository.count_distinct_verified(
+                            conn,
+                            current_source.source_id,
+                            spec.version,
+                        )
+                        next_probation_verified_runs = verified_count
+                        if verified_count >= current_source.probation_required_runs:
+                            next_graduation_state = "scripted"
+                            graduation_reason = (
+                                f"probation_graduated ({verified_count}/"
+                                f"{current_source.probation_required_runs})"
+                            )
+                        else:
+                            graduation_reason = (
+                                f"probation_verified ({verified_count}/"
+                                f"{current_source.probation_required_runs})"
+                            )
+
+                graduation_changed = (
+                    next_graduation_state != current_source.graduation_state
+                    or next_probation_verified_runs != current_source.probation_verified_runs
+                )
+                if graduation_changed and graduation_reason is None:
+                    graduation_reason = "probation_updated"
+
                 updated_source = current_source.model_copy(
                     update={
+                        "graduation_state": next_graduation_state,
+                        "probation_verified_runs": next_probation_verified_runs,
                         "health_state": transition.next_state,
                         "baseline_established": (
                             True if decision.apply_diff else current_source.baseline_established
@@ -805,8 +1215,8 @@ class SourceRunOrchestrator:
                     duration_ms=duration_ms,
                     records_extracted=len(validated_records),
                     changes_detected=changes_detected,
-                    llm_calls=0,
-                    total_tokens=0,
+                    llm_calls=run_llm_calls,
+                    total_tokens=run_total_tokens,
                     health_metrics=health_metrics,
                     error_message=error_message,
                 )
@@ -815,17 +1225,21 @@ class SourceRunOrchestrator:
                     updated_source=updated_source,
                     final_run=final_run,
                     diff=diff,
-                    decision=decision,
                     transition=transition,
                     run_status=run_status,
                     changes_detected=changes_detected,
+                    diff_bulk_summary=(decision.kind == "bulk_rotation"),
+                    diff_quarantined=not decision.apply_diff,
+                    graduation_changed=graduation_changed,
+                    previous_graduation_state=current_source.graduation_state,
+                    graduation_reason=graduation_reason,
                 )
 
             stage5 = await self._db.run(_commit_stage5)
             run_finalized = True
 
             # Post-commit SSE: extract.completed, diff.computed,
-            # optional health.changed, and run.finished.
+            # optional health.changed, optional graduation.changed, and run.finished.
             self._safe_publish(
                 make_extract_completed_event(
                     source.source_id,
@@ -845,8 +1259,8 @@ class SourceRunOrchestrator:
                     new_count=len(stage5.diff.new_keys),
                     changed_count=len(stage5.diff.changed_keys),
                     gone_count=len(stage5.diff.gone_keys),
-                    bulk_summary=(stage5.decision.kind == "bulk_rotation"),
-                    quarantined=not stage5.decision.apply_diff,
+                    bulk_summary=stage5.diff_bulk_summary,
+                    quarantined=stage5.diff_quarantined,
                     radar_id=self._radar_id,
                     now=finished_at,
                 )
@@ -860,6 +1274,20 @@ class SourceRunOrchestrator:
                         new_state=stage5.transition.next_state,
                         reason=stage5.transition.reason,
                         consecutive_suspect_runs=stage5.transition.next_consecutive_suspect,
+                        radar_id=self._radar_id,
+                        now=finished_at,
+                    )
+                )
+            if stage5.graduation_changed:
+                self._safe_publish(
+                    make_graduation_changed_event(
+                        source.source_id,
+                        previous_state=stage5.previous_graduation_state,
+                        new_state=stage5.updated_source.graduation_state,
+                        probation_verified_runs=stage5.updated_source.probation_verified_runs,
+                        probation_required_runs=stage5.updated_source.probation_required_runs,
+                        reason=stage5.graduation_reason or "probation_updated",
+                        run_id=run_id,
                         radar_id=self._radar_id,
                         now=finished_at,
                     )
@@ -1062,11 +1490,14 @@ class SourceRunOrchestrator:
         try:
 
             def _prune_db_tx(conn: sqlite3.Connection) -> tuple[list[str], frozenset[str]]:
+                existing_snapshots = SnapshotRepository.list_for_source(conn, source_id)
+                pinned_ids = {row.bundle_id for row in existing_snapshots if row.pinned}
+                effective_protected = protected | pinned_ids
                 pruned_ids = self._snapshot_store.prune_source_db(
                     conn,
                     source_id,
                     now=now,
-                    protected_bundle_ids=protected,
+                    protected_bundle_ids=effective_protected,
                 )
                 remaining_ids = {
                     row.bundle_id for row in SnapshotRepository.list_for_source(conn, source_id)
@@ -1074,7 +1505,7 @@ class SourceRunOrchestrator:
                 current_source = SourceRepository.get(conn, source_id)
                 if current_source is not None and current_source.last_healthy_bundle_id is not None:
                     remaining_ids.add(current_source.last_healthy_bundle_id)
-                remaining_ids.update(protected)
+                remaining_ids.update(effective_protected)
                 return pruned_ids, frozenset(remaining_ids)
 
             pruned_bundle_ids, remaining_bundle_ids = await self._db.run(_prune_db_tx)
@@ -1093,9 +1524,11 @@ class SourceRunOrchestrator:
 
 
 __all__ = [
+    "CanaryVerifierProtocol",
     "FetcherProtocol",
     "RunAlreadyInProgressError",
     "SnapshotStoreProtocol",
     "SourceNotFoundError",
+    "SourceNotReadyError",
     "SourceRunOrchestrator",
 ]

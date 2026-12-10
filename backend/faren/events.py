@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from faren.ids import _DEFAULT_ULID, ULID_LENGTH, ULID_PATTERN, is_valid_ulid, new_ulid
-from faren.radar.models import HealthState, RunStatus
+from faren.radar.models import GraduationState, HealthState, RunStatus
 from faren.time import UtcDatetime, validate_utc_datetime
 
 _EPOCH: datetime = datetime(1970, 1, 1, tzinfo=UTC)
@@ -29,7 +29,17 @@ SSEEventType = Literal[
     "extract.completed",
     "diff.computed",
     "health.changed",
+    "explore.updated",
+    "graduation.changed",
     "run.finished",
+]
+
+ExploreSessionState = Literal[
+    "running",
+    "awaiting_approval",
+    "approved",
+    "rejected",
+    "failed",
 ]
 
 FetchEventStatus = Literal["ok", "fetch_error"]
@@ -178,6 +188,58 @@ class HealthChangedPayload(BaseModel):
         return _reject_bool_and_non_finite(value)
 
 
+class ExploreUpdatedPayload(BaseModel):
+    """Typed payload for ``explore.updated`` SSE events (spec §3.9, M2c)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    session_id: str = Field(..., min_length=1)
+    state: ExploreSessionState
+    turns_used: int = Field(..., ge=0)
+    total_tokens: int = Field(..., ge=0)
+    preview_record_count: int = Field(default=0, ge=0)
+    failure_reason: str | None = None
+
+    @field_validator("session_id")
+    @classmethod
+    def _validate_session_id(cls, value: str) -> str:
+        return _require_non_blank(value, "session_id")
+
+    @field_validator("failure_reason")
+    @classmethod
+    def _validate_failure_reason(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "failure_reason")
+        return value
+
+    @field_validator("turns_used", "total_tokens", "preview_record_count", mode="before")
+    @classmethod
+    def _validate_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class GraduationChangedPayload(BaseModel):
+    """Typed payload for ``graduation.changed`` SSE events (spec §3.9, M2c)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    previous_state: GraduationState
+    new_state: GraduationState
+    probation_verified_runs: int = Field(..., ge=0)
+    probation_required_runs: int = Field(..., ge=1)
+    reason: str = Field(..., min_length=1)
+
+    @field_validator("reason")
+    @classmethod
+    def _validate_reason(cls, value: str) -> str:
+        return _require_non_blank(value, "reason")
+
+    @field_validator("probation_verified_runs", "probation_required_runs", mode="before")
+    @classmethod
+    def _validate_probation_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
 class RunFinishedPayload(BaseModel):
     """Typed payload for ``run.finished`` SSE events."""
 
@@ -242,6 +304,25 @@ class _DomainSSEEvent(_BaseSSEEvent):
         return _require_non_blank(value, info.field_name or "identifier")
 
 
+class _SourceSSEEvent(_BaseSSEEvent):
+    """Shared immutable envelope for source-scoped SSE events with optional ``run_id``."""
+
+    source_id: str = Field(..., min_length=1)
+    run_id: str | None = None
+
+    @field_validator("source_id")
+    @classmethod
+    def _validate_source_id(cls, value: str) -> str:
+        return _require_non_blank(value, "source_id")
+
+    @field_validator("run_id")
+    @classmethod
+    def _validate_optional_run_id(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "run_id")
+        return value
+
+
 class SystemHeartbeatEvent(_BaseSSEEvent):
     """Typed ``system.heartbeat`` SSE event envelope."""
 
@@ -287,6 +368,20 @@ class HealthChangedEvent(_DomainSSEEvent):
     payload: HealthChangedPayload
 
 
+class ExploreUpdatedEvent(_SourceSSEEvent):
+    """Typed ``explore.updated`` SSE event envelope."""
+
+    type: Literal["explore.updated"] = "explore.updated"
+    payload: ExploreUpdatedPayload
+
+
+class GraduationChangedEvent(_SourceSSEEvent):
+    """Typed ``graduation.changed`` SSE event envelope."""
+
+    type: Literal["graduation.changed"] = "graduation.changed"
+    payload: GraduationChangedPayload
+
+
 class RunFinishedEvent(_DomainSSEEvent):
     """Typed ``run.finished`` SSE event envelope."""
 
@@ -301,6 +396,8 @@ SSEEvent = Annotated[
     | ExtractCompletedEvent
     | DiffComputedEvent
     | HealthChangedEvent
+    | ExploreUpdatedEvent
+    | GraduationChangedEvent
     | RunFinishedEvent,
     Field(discriminator="type"),
 ]
@@ -481,6 +578,70 @@ def make_health_changed_event(
     )
 
 
+def make_explore_updated_event(
+    source_id: str,
+    *,
+    session_id: str,
+    state: ExploreSessionState,
+    turns_used: int,
+    total_tokens: int,
+    preview_record_count: int = 0,
+    failure_reason: str | None = None,
+    run_id: str | None = None,
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> ExploreUpdatedEvent:
+    """Build a typed ``explore.updated`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return ExploreUpdatedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=ExploreUpdatedPayload(
+            session_id=session_id,
+            state=state,
+            turns_used=turns_used,
+            total_tokens=total_tokens,
+            preview_record_count=preview_record_count,
+            failure_reason=failure_reason,
+        ),
+    )
+
+
+def make_graduation_changed_event(
+    source_id: str,
+    *,
+    previous_state: GraduationState,
+    new_state: GraduationState,
+    probation_verified_runs: int,
+    probation_required_runs: int,
+    reason: str,
+    run_id: str | None = None,
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> GraduationChangedEvent:
+    """Build a typed ``graduation.changed`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return GraduationChangedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=GraduationChangedPayload(
+            previous_state=previous_state,
+            new_state=new_state,
+            probation_verified_runs=probation_verified_runs,
+            probation_required_runs=probation_required_runs,
+            reason=reason,
+        ),
+    )
+
+
 def make_run_finished_event(
     source_id: str,
     run_id: str,
@@ -518,12 +679,17 @@ __all__ = [
     "DiffComputedEvent",
     "DiffComputedPayload",
     "EventPublisher",
+    "ExploreSessionState",
+    "ExploreUpdatedEvent",
+    "ExploreUpdatedPayload",
     "ExtractCompletedEvent",
     "ExtractCompletedPayload",
     "ExtractEventStatus",
     "FetchCompletedEvent",
     "FetchCompletedPayload",
     "FetchEventStatus",
+    "GraduationChangedEvent",
+    "GraduationChangedPayload",
     "HealthChangedEvent",
     "HealthChangedPayload",
     "HeartbeatPayload",
@@ -536,8 +702,10 @@ __all__ = [
     "SSEEventType",
     "SystemHeartbeatEvent",
     "make_diff_computed_event",
+    "make_explore_updated_event",
     "make_extract_completed_event",
     "make_fetch_completed_event",
+    "make_graduation_changed_event",
     "make_health_changed_event",
     "make_heartbeat_event",
     "make_run_finished_event",
