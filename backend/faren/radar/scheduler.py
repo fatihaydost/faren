@@ -7,7 +7,6 @@ Ownership contract (C1.6): the scheduler only *claims* a due source by advancing
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import functools
 import logging
 import math
@@ -42,10 +41,10 @@ def _clean_skip_exception_types() -> tuple[type[BaseException], ...]:
 
     Imported lazily so ``faren.radar`` never pulls in the orchestrator at import time.
     """
-    from faren.sources.orchestrator import RunAlreadyInProgressError
+    from faren.sources.orchestrator import RunAlreadyInProgressError, SourceNotFoundError
     from faren.sources.probation import SourceNotReadyError
 
-    return (RunAlreadyInProgressError, SourceNotReadyError)
+    return (RunAlreadyInProgressError, SourceNotReadyError, SourceNotFoundError)
 
 
 def _validate_positive_finite(value: object, name: str) -> float:
@@ -137,28 +136,46 @@ class RadarScheduler:
             lambda conn: repo.list_due_for_schedule(conn, now=now, limit=limit)
         )
         launched: list[str] = []
+        semaphore = self._concurrency_semaphore
         for row in due:
-            if self._closed or self._max_concurrent_runs - len(self._in_flight) <= 0:
+            if (
+                self._closed
+                or self._max_concurrent_runs - len(self._in_flight) <= 0
+                or semaphore.locked()
+            ):
+                # No local slot or no shared permit: stop before claiming anything else, so
+                # unclaimed sources keep their next_run_at and are picked up on a later tick.
                 break
             source_id = row.source_id
             if source_id in self._in_flight or self._executor.get_source_lock(source_id).locked():
                 # C1.3: a run is already active; leave next_run_at untouched.
                 logger.debug("Skipping scheduled source %s: run already in progress", source_id)
                 continue
-            if not await self._claim(row, now):
-                logger.debug(
-                    "Skipping scheduled source %s: claim lost to concurrent change", source_id
-                )
-                continue
-            if self._closed:
-                break
-            self._spawn_run(source_id)
+            # A permit is available (checked above with no await in between), so this
+            # acquire completes immediately. The permit is held across the claim and then
+            # handed to the run task; any other exit releases it right away.
+            await semaphore.acquire()
+            permit_handed_off = False
+            try:
+                if not await self._claim(row, now):
+                    logger.debug(
+                        "Skipping scheduled source %s: claim lost to concurrent change", source_id
+                    )
+                    continue
+                if self._closed:
+                    break
+                self._spawn_run(source_id)
+                permit_handed_off = True
+            finally:
+                if not permit_handed_off:
+                    semaphore.release()
             launched.append(source_id)
         return launched
 
     async def _claim(self, row: SourceRow, now: datetime) -> bool:
         """Advance ``next_run_at`` BEFORE launching the run (C1.1, C1.5)."""
-        jitter_s = float(self._jitter_fn()) if self._jitter_fn is not None else 0.0
+        # Passed through unchanged so compute_next_run_at rejects bool/non-finite/negative.
+        jitter_s = self._jitter_fn() if self._jitter_fn is not None else 0.0
         claimed_next = compute_next_run_at(
             now,
             interval_s=row.schedule_interval_s,
@@ -175,6 +192,7 @@ class RadarScheduler:
         return await self._db.run(_do)
 
     def _spawn_run(self, source_id: str) -> None:
+        """Launch the run task; it takes ownership of the already-acquired semaphore permit."""
         self._in_flight.add(source_id)
         task = asyncio.create_task(
             self._run_scheduled(source_id), name=f"faren-radar-scheduled-run:{source_id}"
@@ -183,17 +201,18 @@ class RadarScheduler:
         task.add_done_callback(self._on_run_done)
 
     def _on_run_done(self, task: asyncio.Task[None]) -> None:
-        # Runs even when the task is cancelled before its coroutine ever started.
+        # Single cleanup owner: runs even when the task is cancelled before its coroutine
+        # ever started, so the permit and the in-flight marker are always released once.
         source_id = self._run_tasks.pop(task, None)
         if source_id is not None:
             self._in_flight.discard(source_id)
+            self._concurrency_semaphore.release()
 
     async def _run_scheduled(self, source_id: str) -> None:
         try:
-            async with self._concurrency_semaphore:
-                if self._closed:
-                    return
-                result = await self._executor.run_source(source_id, trigger="scheduled")
+            if self._closed:
+                return
+            result = await self._executor.run_source(source_id, trigger="scheduled")
             logger.debug(
                 "Scheduled run for source %s finished with status %s", source_id, result.status
             )
@@ -203,8 +222,6 @@ class RadarScheduler:
             logger.debug("Scheduled run for source %s skipped cleanly: %s", source_id, exc)
         except Exception:
             logger.exception("Scheduled run for source %s failed unexpectedly", source_id)
-        finally:
-            self._in_flight.discard(source_id)
 
     async def wait_active_runs(self) -> None:
         """Await every currently tracked scheduled run task (deterministic test helper)."""
@@ -216,20 +233,27 @@ class RadarScheduler:
         """Stop the tick loop and cancel/await active scheduled runs within ``timeout_s``."""
         timeout = _validate_positive_finite(timeout_s, "timeout_s")
         self._closed = True
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+
+        def _remaining() -> float:
+            return max(0.0, deadline - loop.time())
 
         loop_task = self._loop_task
         self._loop_task = None
         if loop_task is not None and not loop_task.done():
             loop_task.cancel()
-        if loop_task is not None:
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait({loop_task}, timeout=timeout)
+            # asyncio.wait never raises the task's own CancelledError; only an external
+            # cancellation of close() itself propagates from here.
+            _, loop_pending = await asyncio.wait({loop_task}, timeout=_remaining())
+            if loop_pending:
+                logger.warning("Radar scheduler close timed out waiting for the tick loop")
 
         tasks = [task for task in self._run_tasks if not task.done()]
         for task in tasks:
             task.cancel()
         if tasks:
-            _, pending = await asyncio.wait(tasks, timeout=timeout)
+            _, pending = await asyncio.wait(tasks, timeout=_remaining())
             if pending:
                 logger.warning(
                     "Radar scheduler close timed out with %d run task(s) still pending",

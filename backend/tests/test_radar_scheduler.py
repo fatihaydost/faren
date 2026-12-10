@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,7 @@ from faren.radar.models import (
     ScheduledRunExecutor,
 )
 from faren.radar.scheduler import RadarScheduler
-from faren.sources.orchestrator import RunAlreadyInProgressError
+from faren.sources.orchestrator import RunAlreadyInProgressError, SourceNotFoundError
 from faren.sources.probation import SourceNotReadyError
 from faren.storage.db import Database
 from faren.storage.repositories import RadarRepository, RadarRow, SourceRepository, SourceRow
@@ -389,8 +390,9 @@ async def test_in_flight_source_is_not_relaunched_even_when_due_again(db: Databa
     [
         lambda source_id: RunAlreadyInProgressError(source_id),
         lambda source_id: SourceNotReadyError(source_id, "exploring"),
+        lambda source_id: SourceNotFoundError(source_id),
     ],
-    ids=["run_already_in_progress", "source_not_ready"],
+    ids=["run_already_in_progress", "source_not_ready", "source_not_found"],
 )
 async def test_clean_skip_exceptions_do_not_log_errors(
     db: Database,
@@ -449,7 +451,18 @@ async def test_concurrency_cap_never_exceeds_two(db: Database) -> None:
     assert sorted(executor.called_ids) == ids
 
 
-async def test_shared_semaphore_bounds_actual_execution(db: Database) -> None:
+async def _free_permits(semaphore: asyncio.Semaphore) -> int:
+    """Count currently free permits without blocking (acquire until locked, then release)."""
+    taken = 0
+    while not semaphore.locked():
+        await semaphore.acquire()
+        taken += 1
+    for _ in range(taken):
+        semaphore.release()
+    return taken
+
+
+async def test_shared_semaphore_limits_claims_and_picks_up_rest_later(db: Database) -> None:
     ids = [f"src_{i}" for i in range(4)]
     await _insert(db, *(_source(source_id) for source_id in ids))
     release = asyncio.Event()
@@ -459,23 +472,246 @@ async def test_shared_semaphore_bounds_actual_execution(db: Database) -> None:
         return _result(source_id, "ok")
 
     executor = FakeExecutor(_blocking)
-    semaphore = asyncio.Semaphore(2)
+    semaphore = asyncio.BoundedSemaphore(2)
     scheduler = _make_scheduler(
         db, executor, _Clock(_T0), concurrency_semaphore=semaphore, max_concurrent_runs=4
     )
     try:
-        launched = await scheduler.run_once()
-        assert sorted(launched) == ids
+        first = await scheduler.run_once()
+        assert len(first) == 2
         for _ in range(5):
             await asyncio.sleep(0)
         assert executor.active == 2
+        assert await _free_permits(semaphore) == 0
+        # Zero over-claiming: sources without a permit keep their original next_run_at.
+        for source_id in set(ids) - set(first):
+            assert await _next_run_at(db, source_id) == _T0 - timedelta(minutes=1)
+        release.set()
+        await scheduler.wait_active_runs()
+        assert await _free_permits(semaphore) == 2
+        second = await scheduler.run_once()
+        await scheduler.wait_active_runs()
+    finally:
+        release.set()
+        await scheduler.close()
+    assert sorted(first + second) == ids
+    assert executor.peak_active == 2
+    assert sorted(executor.called_ids) == ids
+    assert await _free_permits(semaphore) == 2
+
+
+async def test_fully_held_shared_semaphore_claims_nothing(db: Database) -> None:
+    ids = [f"src_{i}" for i in range(3)]
+    await _insert(db, *(_source(source_id) for source_id in ids))
+    semaphore = asyncio.BoundedSemaphore(2)
+    # Simulates a C4 Radar batch currently holding every shared permit.
+    await semaphore.acquire()
+    await semaphore.acquire()
+    release = asyncio.Event()
+
+    async def _blocking(source_id: str) -> RunResult:
+        await release.wait()
+        return _result(source_id, "ok")
+
+    executor = FakeExecutor(_blocking)
+    scheduler = _make_scheduler(
+        db, executor, _Clock(_T0), concurrency_semaphore=semaphore, max_concurrent_runs=2
+    )
+    try:
+        assert await scheduler.run_once() == []
+        for source_id in ids:
+            assert await _next_run_at(db, source_id) == _T0 - timedelta(minutes=1)
+        assert executor.calls == []
+        semaphore.release()
+        semaphore.release()
+        launched = await scheduler.run_once()
         release.set()
         await scheduler.wait_active_runs()
     finally:
         release.set()
         await scheduler.close()
+    assert len(launched) == 2
+    assert sorted(executor.called_ids) == sorted(launched)
     assert executor.peak_active == 2
-    assert sorted(executor.called_ids) == ids
+    assert await _free_permits(semaphore) == 2
+
+
+async def test_half_held_shared_semaphore_claims_only_one(db: Database) -> None:
+    ids = [f"src_{i}" for i in range(3)]
+    await _insert(db, *(_source(source_id) for source_id in ids))
+    semaphore = asyncio.BoundedSemaphore(2)
+    await semaphore.acquire()
+    release = asyncio.Event()
+
+    async def _blocking(source_id: str) -> RunResult:
+        await release.wait()
+        return _result(source_id, "ok")
+
+    executor = FakeExecutor(_blocking)
+    scheduler = _make_scheduler(
+        db, executor, _Clock(_T0), concurrency_semaphore=semaphore, max_concurrent_runs=2
+    )
+    try:
+        launched = await scheduler.run_once()
+        assert len(launched) == 1
+        claimed = [source_id for source_id in ids if source_id in launched]
+        for source_id in set(ids) - set(claimed):
+            assert await _next_run_at(db, source_id) == _T0 - timedelta(minutes=1)
+        assert await _free_permits(semaphore) == 0
+        release.set()
+        await scheduler.wait_active_runs()
+        # Only the scheduler's permit came back; the batch still holds its own.
+        assert await _free_permits(semaphore) == 1
+    finally:
+        release.set()
+        await scheduler.close()
+    semaphore.release()
+    assert await _free_permits(semaphore) == 2
+
+
+async def test_lost_claim_releases_permit(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _insert(db, _source("src_a"), _source("src_b"))
+
+    def _lost_claim(
+        conn: sqlite3.Connection, source_id: str, *, next_run_at: datetime, updated_at: datetime
+    ) -> bool:
+        return False
+
+    monkeypatch.setattr(SourceRepository, "claim_scheduled_run", staticmethod(_lost_claim))
+    semaphore = asyncio.BoundedSemaphore(2)
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(db, executor, _Clock(_T0), concurrency_semaphore=semaphore)
+    try:
+        assert await scheduler.run_once() == []
+    finally:
+        await scheduler.close()
+    assert executor.calls == []
+    assert await _free_permits(semaphore) == 2
+
+
+async def test_claim_exception_releases_permit(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _insert(db, _source("src_a"))
+
+    def _broken_claim(
+        conn: sqlite3.Connection, source_id: str, *, next_run_at: datetime, updated_at: datetime
+    ) -> bool:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(SourceRepository, "claim_scheduled_run", staticmethod(_broken_claim))
+    semaphore = asyncio.BoundedSemaphore(2)
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(db, executor, _Clock(_T0), concurrency_semaphore=semaphore)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            await scheduler.run_once()
+        assert scheduler.in_flight == frozenset()
+    finally:
+        await scheduler.close()
+    assert executor.calls == []
+    assert await _free_permits(semaphore) == 2
+
+
+async def test_cancellation_during_claim_releases_permit(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _insert(db, _source("src_a"))
+    entered = threading.Event()
+    unblock = threading.Event()
+    original = SourceRepository.claim_scheduled_run
+
+    def _slow_claim(
+        conn: sqlite3.Connection, source_id: str, *, next_run_at: datetime, updated_at: datetime
+    ) -> bool:
+        entered.set()
+        unblock.wait(timeout=5.0)
+        return original(conn, source_id, next_run_at=next_run_at, updated_at=updated_at)
+
+    monkeypatch.setattr(SourceRepository, "claim_scheduled_run", staticmethod(_slow_claim))
+    semaphore = asyncio.BoundedSemaphore(2)
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(db, executor, _Clock(_T0), concurrency_semaphore=semaphore)
+    tick = asyncio.create_task(scheduler.run_once())
+    try:
+        assert await asyncio.to_thread(entered.wait, 5.0)
+        assert await _free_permits(semaphore) == 1
+        tick.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick
+        assert await _free_permits(semaphore) == 2
+    finally:
+        unblock.set()
+        await scheduler.close()
+    assert executor.calls == []
+
+
+async def test_run_cancelled_before_start_releases_permit(db: Database) -> None:
+    await _insert(db, _source("src_a"))
+    semaphore = asyncio.BoundedSemaphore(2)
+    executor = FakeExecutor()
+    before = _scheduler_tasks()
+    scheduler = _make_scheduler(db, executor, _Clock(_T0), concurrency_semaphore=semaphore)
+    assert await scheduler.run_once() == ["src_a"]
+    # Close without yielding: the run tasks are cancelled before their coroutines start.
+    await scheduler.close(timeout_s=1.0)
+    assert executor.calls == []
+    assert scheduler.in_flight == frozenset()
+    assert await _free_permits(semaphore) == 2
+    assert _scheduler_tasks() - before == set()
+
+
+# --------------------------------------------------------------------------- clock and jitter
+
+
+@pytest.mark.parametrize("bad_jitter", [-1.0, float("nan"), float("inf"), True])
+async def test_invalid_jitter_raises_and_claims_nothing(db: Database, bad_jitter: float) -> None:
+    await _insert(db, _source("src_a"))
+    semaphore = asyncio.BoundedSemaphore(2)
+    executor = FakeExecutor()
+    scheduler = _make_scheduler(
+        db,
+        executor,
+        _Clock(_T0),
+        concurrency_semaphore=semaphore,
+        jitter_fn=lambda: bad_jitter,
+    )
+    try:
+        with pytest.raises(ValueError):
+            await scheduler.run_once()
+    finally:
+        await scheduler.close()
+    assert executor.calls == []
+    assert await _next_run_at(db, "src_a") == _T0 - timedelta(minutes=1)
+    assert await _free_permits(semaphore) == 2
+
+
+async def test_naive_now_fn_raises_and_claims_nothing(db: Database) -> None:
+    await _insert(db, _source("src_a"))
+    executor = FakeExecutor()
+    naive = _Clock(_T0.replace(tzinfo=None))
+    scheduler = _make_scheduler(db, executor, naive)
+    try:
+        with pytest.raises(ValueError):
+            await scheduler.run_once()
+    finally:
+        await scheduler.close()
+    assert executor.calls == []
+    assert await _next_run_at(db, "src_a") == _T0 - timedelta(minutes=1)
+
+
+async def test_non_utc_now_fn_is_normalized_to_utc(db: Database) -> None:
+    await _insert(db, _source("src_a"))
+    istanbul_now = _T0.astimezone(timezone(timedelta(hours=3)))
+    scheduler = _make_scheduler(db, FakeExecutor(), _Clock(istanbul_now))
+    try:
+        assert await scheduler.run_once() == ["src_a"]
+        await scheduler.wait_active_runs()
+    finally:
+        await scheduler.close()
+    next_run_at = await _next_run_at(db, "src_a")
+    assert next_run_at == _T0 + timedelta(seconds=_INTERVAL_S)
+    assert next_run_at is not None and next_run_at.utcoffset() == timedelta(0)
 
 
 # --------------------------------------------------------------------------- no catch-up burst
@@ -596,3 +832,58 @@ async def test_close_timeout_validation(db: Database) -> None:
     with pytest.raises(ValueError):
         await scheduler.close(timeout_s=-1.0)
     await scheduler.close()
+
+
+async def test_close_uses_single_deadline_and_warns_on_stubborn_runs(
+    db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _insert(db, _source("src_a"))
+    finish = asyncio.Event()
+
+    async def _stubborn(source_id: str) -> RunResult:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await finish.wait()  # ignores cancellation until the test lets it go
+        return _result(source_id, "ok")
+
+    scheduler = _make_scheduler(db, FakeExecutor(_stubborn), _Clock(_T0), tick_interval_s=60.0)
+    scheduler.start()
+    assert await scheduler.run_once() == ["src_a"]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with caplog.at_level(logging.WARNING, logger="faren.radar.scheduler"):
+        await scheduler.close(timeout_s=0.2)
+    assert loop.time() - started < 1.0
+    assert any("timed out" in record.getMessage() for record in caplog.records)
+    finish.set()
+    await scheduler.wait_active_runs()
+
+
+async def test_external_cancellation_of_close_propagates(db: Database) -> None:
+    await _insert(db, _source("src_a"))
+    finish = asyncio.Event()
+
+    async def _stubborn(source_id: str) -> RunResult:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await finish.wait()
+        return _result(source_id, "ok")
+
+    scheduler = _make_scheduler(db, FakeExecutor(_stubborn), _Clock(_T0), tick_interval_s=60.0)
+    scheduler.start()
+    assert await scheduler.run_once() == ["src_a"]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    closer = asyncio.create_task(scheduler.close(timeout_s=30.0))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    closer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closer
+    assert closer.cancelled()
+    finish.set()
+    await scheduler.wait_active_runs()
