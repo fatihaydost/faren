@@ -31,7 +31,9 @@ _APPROVED_LOWER: frozenset[str] = frozenset(lic.lower() for lic in APPROVED_LICE
 _PEP503_RE = re.compile(r"[-_.]+")
 _TOKEN_RE = re.compile(r"\(|\)|/|[^\s()/]+")
 _COPYLEFT_OR_PROPRIETARY_RE = re.compile(
-    r"(?:\b(?:a?gpl|lgpl|mpl|eupl|sspl|cpal|osl|cc-by-sa|proprietary|commercial)\b"
+    r"(?:\b(?:a?gpl|lgpl|mpl|eupl|sspl|cpal|osl|epl|cddl|cc-by-sa)"
+    r"(?:[-_.\s]?v?\d[^\s,;/()]*)?\b"
+    r"|\b(?:proprietary|commercial|all\s+rights\s+reserved)\b"
     r"|gnu\s+(?:general|affero|lesser)\s+public)",
     flags=re.IGNORECASE,
 )
@@ -43,6 +45,26 @@ _CLASSIFIER_SPDX_MAP: dict[str, str] = {
     "License :: OSI Approved :: Apache Software License": "Apache-2.0",
     "License :: OSI Approved :: Python Software Foundation License": "PSF-2.0",
     "License :: OSI Approved :: Historical Permission Notice and Disclaimer (HPND)": "HPND",
+}
+
+_LEGACY_LICENSE_ALIASES: dict[str, str] = {
+    "mit license": "MIT",
+    "the mit license": "MIT",
+    "the mit license (mit)": "MIT",
+    "apache license 2.0": "Apache-2.0",
+    "apache license, version 2.0": "Apache-2.0",
+    "apache software license": "Apache-2.0",
+    "bsd 3-clause license": "BSD-3-Clause",
+    "bsd 2-clause license": "BSD-2-Clause",
+    "psf license": "PSF-2.0",
+    "python software foundation license": "PSF-2.0",
+}
+
+_AUDITED_PACKAGE_LEGACY_NOTICES: dict[tuple[str, str], str] = {
+    (
+        "pypdfium2",
+        "BSD-3-Clause, Apache-2.0, dependency licenses",
+    ): "Apache-2.0 OR BSD-3-Clause",
 }
 
 
@@ -145,14 +167,55 @@ def validate_license_allowlist(
     return violations
 
 
+def _format_unapproved_label(raw_text: str) -> str:
+    first_line = raw_text.splitlines()[0].strip() if raw_text.splitlines() else raw_text.strip()
+    label = first_line[:160] or raw_text.strip()[:160] or "UNAPPROVED"
+    return label if not is_approved_license(label) else f"UNAPPROVED: {label}"
+
+
+def _normalize_legacy_license(pkg_name: str, raw_license: str) -> str:
+    cleaned = raw_license.strip()
+    if not cleaned:
+        return ""
+    if _COPYLEFT_OR_PROPRIETARY_RE.search(cleaned):
+        return _format_unapproved_label(cleaned)
+    if is_approved_license(cleaned):
+        return cleaned
+    alias = _LEGACY_LICENSE_ALIASES.get(cleaned.lower())
+    if alias is not None:
+        return alias
+    audited = _AUDITED_PACKAGE_LEGACY_NOTICES.get((normalize_package_name(pkg_name), cleaned))
+    if audited is not None:
+        return audited
+    # Never silently return "" on unapproved/unrecognized free-form legacy License text.
+    return _format_unapproved_label(cleaned)
+
+
 def extract_reported_license(dist: importlib_metadata.Distribution) -> str:
-    """Extract normalized SPDX-like license metadata from an installed distribution."""
+    """Extract and cross-check all license metadata fields on an installed distribution.
+
+    Inspects ``License-Expression``, every ``License ::`` ``Classifier``, and every legacy
+    ``License`` header without short-circuiting so an approved classifier or expression can
+    never mask an unapproved ``License`` header.
+    """
     metadata = dist.metadata
+    raw_name = metadata.get("Name") or dist.name or ""
+    pkg_name = raw_name.strip() if isinstance(raw_name, str) else ""
 
-    license_expr = metadata.get("License-Expression")
-    if isinstance(license_expr, str) and license_expr.strip():
-        return license_expr.strip()
+    resolved_expr: str = ""
+    raw_exprs = metadata.get_all("License-Expression") or []
+    for raw_expr in raw_exprs:
+        if not isinstance(raw_expr, str):
+            continue
+        expr = raw_expr.strip()
+        if not expr:
+            continue
+        if _COPYLEFT_OR_PROPRIETARY_RE.search(expr) or not is_approved_license(expr):
+            return _format_unapproved_label(expr)
+        if not resolved_expr:
+            resolved_expr = expr
 
+    resolved_classifier: str = ""
     classifiers = metadata.get_all("Classifier") or []
     license_classifiers: list[str] = [
         c.strip() for c in classifiers if isinstance(c, str) and c.strip().startswith("License ::")
@@ -166,24 +229,27 @@ def extract_reported_license(dist: importlib_metadata.Distribution) -> str:
             if spdx not in mapped:
                 mapped.append(spdx)
         if mapped:
-            return " OR ".join(mapped)
+            resolved_classifier = " OR ".join(mapped)
 
-    raw_license = metadata.get("License")
-    if isinstance(raw_license, str):
+    resolved_legacy: str = ""
+    raw_licenses = metadata.get_all("License") or []
+    for raw_license in raw_licenses:
+        if not isinstance(raw_license, str):
+            continue
         cleaned = raw_license.strip()
-        if not cleaned or cleaned.upper() == "UNKNOWN":
-            return ""
-        if _COPYLEFT_OR_PROPRIETARY_RE.search(cleaned):
-            return "COPYLEFT-OR-PROPRIETARY"
-        if is_approved_license(cleaned):
-            return cleaned
-        # Free-form multi-word/multi-line legacy license text without copyleft indicators is
-        # governed by the explicit human-audited allowlist entry; single-token unknown SPDX IDs
-        # are returned verbatim so unapproved licenses still fail loudly.
-        if "\n" not in cleaned and " " not in cleaned and "," not in cleaned:
-            return cleaned
+        if not cleaned:
+            continue
+        if cleaned.upper() == "UNKNOWN":
+            if not resolved_expr and not resolved_classifier:
+                return "UNKNOWN"
+            continue
+        normalized_legacy = _normalize_legacy_license(pkg_name, cleaned)
+        if not is_approved_license(normalized_legacy):
+            return normalized_legacy
+        if not resolved_legacy:
+            resolved_legacy = normalized_legacy
 
-    return ""
+    return resolved_expr or resolved_legacy or resolved_classifier
 
 
 def load_allowlist(path: Path) -> dict[str, str]:

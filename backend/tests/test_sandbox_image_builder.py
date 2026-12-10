@@ -268,6 +268,228 @@ def test_license_audit_script_fails_loudly_on_incomplete_or_copyleft_allowlist(
     assert "non-approved license" in proc_copyleft.stderr
 
 
+def _run_license_audit_on_synthetic_metadata(
+    tmp_path: Path,
+    *,
+    case_name: str,
+    pkg_name: str,
+    allowlist_license: str,
+    metadata_lines: list[str],
+) -> tuple[str, list[str]]:
+    """Run license_audit.extract_reported_license + validate_license_allowlist in a subprocess."""
+    dist_info = tmp_path / case_name / f"{pkg_name.replace('-', '_')}-1.0.0.dist-info"
+    dist_info.mkdir(parents=True, exist_ok=True)
+    metadata_body = "\n".join(
+        [
+            "Metadata-Version: 2.4",
+            f"Name: {pkg_name}",
+            "Version: 1.0.0",
+            *metadata_lines,
+            "",
+        ]
+    )
+    (dist_info / "METADATA").write_text(metadata_body, encoding="utf-8")
+
+    probe = (
+        "import importlib.metadata as m, json, pathlib, sys; "
+        f"sys.path.insert(0, {str(SANDBOX_IMAGE_DIR)!r}); "
+        "import license_audit as la; "
+        f"dist = m.PathDistribution(pathlib.Path({str(dist_info)!r})); "
+        "reported = la.extract_reported_license(dist); "
+        f"violations = la.validate_license_allowlist("
+        f"{{{pkg_name!r}: reported}}, {{{pkg_name!r}: {allowlist_license!r}}}); "
+        "print(json.dumps({'reported': reported, 'violations': violations}))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    return str(payload["reported"]), list(payload["violations"])
+
+
+@pytest.mark.parametrize(
+    ("case_name", "pkg_name", "allowlist_license", "metadata_lines"),
+    [
+        (
+            "bsd_classifier_masked_bsd4_license",
+            "example-bsd",
+            "BSD-3-Clause",
+            [
+                "Classifier: License :: OSI Approved :: BSD License",
+                "License: BSD-4-Clause",
+            ],
+        ),
+        (
+            "mit_classifier_masked_gpl3_license",
+            "example-mit",
+            "MIT",
+            [
+                "Classifier: License :: OSI Approved :: MIT License",
+                "License: GPL-3.0",
+            ],
+        ),
+        (
+            "license_expression_masked_gpl3_license",
+            "example-conflict",
+            "MIT",
+            [
+                "License-Expression: MIT",
+                "License: GPL-3.0",
+            ],
+        ),
+        (
+            "version_attached_gplv3",
+            "example-gplv3",
+            "MIT",
+            ["License: GPLv3"],
+        ),
+        (
+            "version_attached_agplv3",
+            "example-agplv3",
+            "MIT",
+            ["License: AGPLv3"],
+        ),
+        (
+            "version_attached_lgplv2",
+            "example-lgplv2",
+            "MIT",
+            ["License: LGPLv2"],
+        ),
+        (
+            "version_attached_mplv2",
+            "example-mplv2",
+            "MIT",
+            ["License: MPLv2"],
+        ),
+        (
+            "freeform_gplv3_or_later",
+            "example-gplv3-phrase",
+            "MIT",
+            ["License: GPLv3 or later"],
+        ),
+        (
+            "freeform_epl_2_0",
+            "example-epl",
+            "MIT",
+            ["License: EPL 2.0"],
+        ),
+        (
+            "freeform_all_rights_reserved",
+            "example-proprietary",
+            "MIT",
+            ["License: All rights reserved"],
+        ),
+        (
+            "freeform_multiline_unapproved",
+            "example-multiline",
+            "MIT",
+            [
+                "License: Custom Unaudited License",
+                "        Redistribution requires prior written notice.",
+            ],
+        ),
+        (
+            "mit_first_line_multiline_copyleft_second_line",
+            "example-multiline-gpl",
+            "MIT",
+            [
+                "License: MIT",
+                "        Subject to GPLv3 terms for binary redistribution.",
+            ],
+        ),
+        (
+            "pypdfium2_notice_not_transferable_to_other_pkg",
+            "other-pkg",
+            "Apache-2.0 OR BSD-3-Clause",
+            ["License: BSD-3-Clause, Apache-2.0, dependency licenses"],
+        ),
+    ],
+)
+def test_license_audit_rejects_masked_versioned_copyleft_and_unapproved_freeform_metadata(
+    tmp_path: Path,
+    case_name: str,
+    pkg_name: str,
+    allowlist_license: str,
+    metadata_lines: list[str],
+) -> None:
+    """extract_reported_license never masks unapproved License: fields or versioned copyleft."""
+    reported, violations = _run_license_audit_on_synthetic_metadata(
+        tmp_path,
+        case_name=case_name,
+        pkg_name=pkg_name,
+        allowlist_license=allowlist_license,
+        metadata_lines=metadata_lines,
+    )
+    assert reported != "", f"{case_name}: expected non-empty unapproved metadata, got ''"
+    assert violations, f"{case_name}: expected validation violation for reported={reported!r}"
+
+
+@pytest.mark.parametrize(
+    ("case_name", "pkg_name", "allowlist_license", "metadata_lines", "expected_reported"),
+    [
+        (
+            "beautifulsoup4_mit_license_and_classifier",
+            "beautifulsoup4",
+            "MIT",
+            [
+                "License: MIT License",
+                "Classifier: License :: OSI Approved :: MIT License",
+            ],
+            "MIT",
+        ),
+        (
+            "pdfplumber_classifier_only",
+            "pdfplumber",
+            "MIT",
+            ["Classifier: License :: OSI Approved :: MIT License"],
+            "MIT",
+        ),
+        (
+            "lxml_bsd3_license",
+            "lxml",
+            "BSD-3-Clause",
+            ["License: BSD-3-Clause"],
+            "BSD-3-Clause",
+        ),
+        (
+            "cryptography_dual_spdx",
+            "cryptography",
+            "Apache-2.0 OR BSD-3-Clause",
+            ["License-Expression: Apache-2.0 OR BSD-3-Clause"],
+            "Apache-2.0 OR BSD-3-Clause",
+        ),
+        (
+            "pypdfium2_audited_notice",
+            "pypdfium2",
+            "Apache-2.0 OR BSD-3-Clause",
+            ["License: BSD-3-Clause, Apache-2.0, dependency licenses"],
+            "Apache-2.0 OR BSD-3-Clause",
+        ),
+    ],
+)
+def test_license_audit_accepts_audited_permissive_metadata_forms(
+    tmp_path: Path,
+    case_name: str,
+    pkg_name: str,
+    allowlist_license: str,
+    metadata_lines: list[str],
+    expected_reported: str,
+) -> None:
+    """Audited permissive metadata forms resolve cleanly and pass allowlist validation."""
+    reported, violations = _run_license_audit_on_synthetic_metadata(
+        tmp_path,
+        case_name=case_name,
+        pkg_name=pkg_name,
+        allowlist_license=allowlist_license,
+        metadata_lines=metadata_lines,
+    )
+    assert reported == expected_reported
+    assert violations == []
+
+
 def test_checked_in_lockfile_allowlist_and_container_script_invariants() -> None:
     """Verify exported env constants, lockfile hashes, allowlist coverage, and stdlib-only audit."""
     assert FAREN_SANDBOX_IMAGE_ENV == "FAREN_SANDBOX_IMAGE"
