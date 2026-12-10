@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -332,3 +332,180 @@ async def test_m2a_m3_m2b_m5_memory_isolation_and_single_instance_flock(
     os.symlink(lock_target, symlink_lock)
     with pytest.raises(InstanceLockError):
         DataDirInstanceLock(symlink_lock).acquire()
+
+
+async def test_m2b_m3_router_wraps_validator_timeout_and_budget_db_errors() -> None:
+    """M2b m3: validator timeout and budget finalize/reserve DB errors wrap into LLMRouterError."""
+    import sqlite3
+
+    from pydantic import BaseModel, SecretStr
+
+    from faren.llm import (
+        FakeLLM,
+        LLMBudgetPersistenceError,
+        LLMRouter,
+        LLMRouterError,
+        LLMValidatorTimeoutError,
+        ModelTarget,
+        RawLLMOutcome,
+        RouterConfig,
+    )
+
+    class _Out(BaseModel):
+        ok: bool
+
+    target = ModelTarget(
+        name="fake-primary",
+        provider="fake",
+        model="fake-model",
+        api_key=SecretStr("sk-or-v1-secret-val-timeout-999"),
+    )
+    config = RouterConfig(chains={"canary": [target]}, call_deadline_s=0.1, pass_backoff_s=0.0)
+
+    # 1. Validator timeout is BOTH LLMRouterError and TimeoutError.
+    fake = FakeLLM(
+        responses={
+            "fake-primary": [RawLLMOutcome(text='{"ok": true}', prompt_tokens=10, total_tokens=15)]
+        }
+    )
+    router = LLMRouter(config, fake)
+
+    async def slow_validator(_parsed: _Out) -> None:
+        await asyncio.sleep(5.0)
+
+    with pytest.raises(LLMValidatorTimeoutError) as val_exc:
+        await router.complete_structured(
+            role="canary",
+            messages=[{"role": "user", "content": "check"}],
+            response_model=_Out,
+            budget_key="source:val_to",
+            call_deadline_s=0.05,
+            validator=slow_validator,
+        )
+    assert isinstance(val_exc.value, LLMRouterError)
+    assert isinstance(val_exc.value, TimeoutError)
+
+    # 2. _finalize_reservation DB error wraps into LLMBudgetPersistenceError (LLMRouterError).
+    class _FailingSettleStore:
+        async def reserve(
+            self,
+            budget_key: str,
+            estimated_tokens: int,
+            *,
+            source_daily_limit: int | None,
+            global_daily_limit: int | None,
+        ) -> str:
+            _ = (budget_key, estimated_tokens, source_daily_limit, global_daily_limit)
+            return "res_1"
+
+        async def settle(self, reservation_id: str, actual_tokens: int) -> int:
+            _ = (reservation_id, actual_tokens)
+            raise sqlite3.OperationalError("database is locked sk-or-v1-secret-val-timeout-999")
+
+        async def release(self, reservation_id: str) -> int:
+            _ = reservation_id
+            raise sqlite3.OperationalError("database is locked")
+
+        async def daily_total(
+            self,
+            scope: Literal["source", "global"],
+            budget_key: str,
+            *,
+            day_utc: str | None = None,
+        ) -> int:
+            _ = (scope, budget_key, day_utc)
+            return 0
+
+    fake_ok = FakeLLM(
+        responses={
+            "fake-primary": [RawLLMOutcome(text='{"ok": true}', prompt_tokens=10, total_tokens=15)]
+        }
+    )
+    router_db = LLMRouter(config, fake_ok, budget_store=_FailingSettleStore())
+    with pytest.raises(LLMBudgetPersistenceError) as db_exc:
+        await router_db.complete_structured(
+            role="canary",
+            messages=[{"role": "user", "content": "check"}],
+            response_model=_Out,
+            budget_key="source:db_err",
+            daily_token_budget=1000,
+        )
+    assert isinstance(db_exc.value, LLMRouterError)
+    assert "sk-or-v1-secret-val-timeout-999" not in str(db_exc.value)
+
+
+def test_m2b_m4_redacts_basic_and_non_authorization_secret_headers() -> None:
+    """M2b m4: Basic auth and x-api-key/api-key/proxy-authorization headers are scrubbed."""
+    from faren.llm import (
+        ModelTarget,
+        OpenAICompatTransport,
+        assert_cassette_json_safe,
+        redact_secrets,
+    )
+
+    sample = (
+        "Authorization: Basic dXNlcjpzdXBlcnNlY3JldA== "
+        "X-API-Key: topsecret-xkey-12345 "
+        "Proxy-Authorization: Bearer proxytoken999 "
+        "x-auth-token=authtok888"
+    )
+    scrubbed = redact_secrets(sample)
+    assert "dXNlcjpzdXBlcnNlY3JldA==" not in scrubbed
+    assert "topsecret-xkey-12345" not in scrubbed
+    assert "proxytoken999" not in scrubbed
+    assert "authtok888" not in scrubbed
+
+    transport = OpenAICompatTransport(
+        default_headers={
+            "Authorization": "Basic ZGVmYXVsdGJhc2lj",
+            "X-API-Key": "hdr-secret-key-xyz",
+            "X-Auth-Token": "hdr-auth-tok-abc",
+        }
+    )
+    target = ModelTarget(
+        name="t", provider="openai_compat", model="m", base_url="http://127.0.0.1:9"
+    )
+    collected = transport._collect_secrets(target)
+    assert "ZGVmYXVsdGJhc2lj" in collected
+    assert "hdr-secret-key-xyz" in collected
+    assert "hdr-auth-tok-abc" in collected
+
+    with pytest.raises(ValueError, match="x-api-key|secret header"):
+        assert_cassette_json_safe('{"headers": {"X-API-Key": "abc"}}')
+    with pytest.raises(ValueError, match="Basic"):
+        assert_cassette_json_safe('{"note": "Basic dXNlcjpwYXNz"}')
+
+
+async def test_m2b_m6_openai_transport_uses_trust_env_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M2b m6: AsyncOpenAI uses trust_env=False http_client so proxies cannot hijack requests."""
+    from faren.llm import ModelTarget, OpenAICompatTransport
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+
+    transport = OpenAICompatTransport()
+    try:
+        target = ModelTarget(
+            name="loopback",
+            provider="openai_compat",
+            model="local-test",
+            base_url="http://127.0.0.1:19999/v1",
+        )
+        client = transport.get_client(target)
+        http_client: Any = getattr(client, "_client", None)
+        assert http_client is not None
+        assert getattr(http_client, "_trust_env", None) is False
+    finally:
+        await transport.aclose()
+
+
+def test_m2b_m7_pyproject_pins_openai_upper_bound() -> None:
+    """M2b m7: pyproject.toml pins openai>=3.0.0,<4."""
+    import tomllib
+
+    pyproject = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text())
+    deps: list[str] = pyproject["project"]["dependencies"]
+    openai_deps = [d for d in deps if d.startswith("openai")]
+    assert openai_deps == ["openai>=3.0.0,<4"]

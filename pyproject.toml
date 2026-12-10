@@ -14,7 +14,7 @@ dependencies = [
     "httpx>=0.28",
     "beautifulsoup4>=4.12",
     "lxml>=5.3",
-    "openai>=3.0.0",
+    "openai>=3.0.0,<4",
 ]
 
 [project.scripts]

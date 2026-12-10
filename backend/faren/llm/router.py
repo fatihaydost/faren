@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import time
 from collections import deque
@@ -27,10 +28,12 @@ from faren.llm.models import (
     AttemptRecord,
     AttemptStatus,
     BudgetExceededError,
+    LLMBudgetPersistenceError,
     LLMChainExhaustedError,
     LLMRouterError,
     LLMTruncationError,
     LLMValidationError,
+    LLMValidatorTimeoutError,
     ModelTarget,
     RoleName,
     RouterConfig,
@@ -396,6 +399,9 @@ def _redact_attempt_records(
     return sanitized if changed else None
 
 
+_logger = logging.getLogger(__name__)
+
+
 def _redact_router_error(exc: LLMRouterError, secrets: Sequence[str]) -> LLMRouterError:
     raw_msg = str(exc)
     redacted_msg = redact_secrets(raw_msg, secrets)
@@ -476,6 +482,10 @@ def _redact_router_error(exc: LLMRouterError, secrets: Sequence[str]) -> LLMRout
             sanitized_attempts if sanitized_attempts is not None else exc.attempts,
             sanitized_inner,
         )
+    if isinstance(exc, LLMValidatorTimeoutError):
+        return exc if redacted_msg == raw_msg else LLMValidatorTimeoutError(redacted_msg)
+    if isinstance(exc, LLMBudgetPersistenceError):
+        return exc if redacted_msg == raw_msg else LLMBudgetPersistenceError(redacted_msg)
     if redacted_msg == raw_msg:
         return exc
     return LLMRouterError(redacted_msg)
@@ -853,6 +863,12 @@ class LLMRouter:
                             if redacted_router_exc is not router_exc:
                                 raise redacted_router_exc from None
                             raise
+                        except Exception as reserve_exc:
+                            scrubbed_reserve = redact_secrets(
+                                f"Failed to reserve LLM token budget: {reserve_exc}",
+                                _active_secrets(),
+                            )
+                            raise LLMBudgetPersistenceError(scrubbed_reserve) from None
 
                     entered_network = False
                     actual_tokens = 0
@@ -861,6 +877,7 @@ class LLMRouter:
                     transport_exc: TransportError | None = None
                     attempt_start = 0.0
                     attempt_timeout_s = target.timeout_s
+                    try_unwinding = False
 
                     try:
                         attempt_start = self._clock()
@@ -893,21 +910,49 @@ class LLMRouter:
                     except TransportError as exc:
                         transport_exc = exc
                     except LLMRouterError as router_exc:
+                        try_unwinding = True
                         redacted_router_exc = _redact_router_error(router_exc, _active_secrets())
                         if redacted_router_exc is not router_exc:
                             raise redacted_router_exc from None
                         raise
+                    except BaseException:
+                        try_unwinding = True
+                        raise
                     finally:
                         if reservation_id is not None:
-                            await asyncio.shield(
-                                _finalize_reservation(
-                                    self._budget_store,
-                                    reservation_id,
-                                    entered_network=entered_network,
-                                    provider_usage_tokens=provider_usage_tokens,
-                                    estimated_prompt_tokens=estimated_prompt_tokens,
+                            try:
+                                await asyncio.shield(
+                                    _finalize_reservation(
+                                        self._budget_store,
+                                        reservation_id,
+                                        entered_network=entered_network,
+                                        provider_usage_tokens=provider_usage_tokens,
+                                        estimated_prompt_tokens=estimated_prompt_tokens,
+                                    )
                                 )
-                            )
+                            except LLMRouterError as fin_router_exc:
+                                scrubbed_fin = _redact_router_error(
+                                    fin_router_exc, _active_secrets()
+                                )
+                                if try_unwinding:
+                                    _logger.warning(
+                                        "Failed to finalize LLM budget reservation %s while "
+                                        "unwinding: %s",
+                                        reservation_id,
+                                        scrubbed_fin,
+                                    )
+                                else:
+                                    raise scrubbed_fin from None
+                            except Exception as fin_exc:
+                                scrubbed_fin_msg = redact_secrets(
+                                    f"Failed to finalize LLM budget reservation "
+                                    f"{reservation_id}: {fin_exc}",
+                                    _active_secrets(),
+                                )
+                                if try_unwinding:
+                                    _logger.warning("%s", scrubbed_fin_msg)
+                                else:
+                                    raise LLMBudgetPersistenceError(scrubbed_fin_msg) from None
 
                     attempt_end = self._clock()
                     latency_ms = max(0.0, (attempt_end - attempt_start) * 1000.0)
@@ -1032,12 +1077,23 @@ class LLMRouter:
                         if validator is not None:
                             remaining_after_invoke = deadline - self._clock()
                             if remaining_after_invoke <= 0.0:
-                                raise TimeoutError(
+                                raise LLMValidatorTimeoutError(
                                     f"Call deadline of {effective_deadline_s:.3f}s exceeded "
                                     "before async validator execution"
                                 )
-                            async with asyncio.timeout(remaining_after_invoke):
-                                validator_result = await validator(parsed)
+                            try:
+                                async with asyncio.timeout(remaining_after_invoke):
+                                    validator_result = await validator(parsed)
+                            except TimeoutError as timeout_exc:
+                                detail = redact_secrets(
+                                    str(timeout_exc)
+                                    or (
+                                        f"Async validator exceeded remaining deadline of "
+                                        f"{remaining_after_invoke:.3f}s"
+                                    ),
+                                    _active_secrets(),
+                                )
+                                raise LLMValidatorTimeoutError(detail) from None
                     except (ModelCorrectableError, ValidationError) as exc:
                         secrets = _active_secrets()
                         val_msg = redact_secrets(str(exc), secrets)

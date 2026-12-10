@@ -36,12 +36,27 @@ from faren.time import UtcDatetime, validate_utc_datetime
 CASSETTE_SCHEMA_VERSION: Literal[1] = 1
 CassetteMode = Literal["replay", "record"]
 
-_AUTH_JSON_KEY_RE: re.Pattern[str] = re.compile(r'(?i)"\s*authorization\s*"\s*:')
+_FORBIDDEN_HEADER_KEYS: frozenset[str] = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "api-key",
+        "x-auth-token",
+    }
+)
+_AUTH_JSON_KEY_RE: re.Pattern[str] = re.compile(
+    r'(?i)"\s*(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)\s*"\s*:'
+)
 _AUTH_HEADER_RE: re.Pattern[str] = re.compile(
-    r"(?i)\bauthorization\s*:\s*(?:bearer\s+)?(?:\[REDACTED\]|[^\s'\"`,;}\])<>\\]+)"
+    r"(?i)\b(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
+    r"\s*:\s*(?:(?:bearer|basic)\s+)?(?:\[REDACTED\]|[^\s'\"`,;}\])<>\\]+)"
 )
 _UNREDACTED_BEARER_RE: re.Pattern[str] = re.compile(
     r"(?i)\bBearer\s+(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>\\]))[^\s'\"`,;}\])<>\\]+"
+)
+_UNREDACTED_BASIC_RE: re.Pattern[str] = re.compile(
+    r"(?i)\bBasic\s+(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>\\]))[^\s'\"`,;}\])<>\\]+"
 )
 _PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
     r"(?<![A-Za-z0-9._-])"
@@ -85,7 +100,7 @@ def _collect_secrets(
         expanded.add(secret)
         expanded.add(stripped)
         parts = stripped.split(None, 1)
-        if len(parts) == 2 and parts[0].lower() == "bearer":
+        if len(parts) == 2 and parts[0].lower() in {"bearer", "basic"}:
             token = parts[1].strip()
             if token and token != REDACTED_TOKEN:
                 expanded.add(token)
@@ -116,7 +131,7 @@ def _scrub_json_value(value: Any, secrets: Sequence[str]) -> Any:
         scrubbed_dict: dict[str, Any] = {}
         for raw_key, raw_val in value.items():
             key_str = str(raw_key)
-            if key_str.strip().lower() == "authorization":
+            if key_str.strip().lower() in _FORBIDDEN_HEADER_KEYS:
                 continue
             scrubbed_key = _scrub_text(key_str, secrets)
             scrubbed_dict[scrubbed_key] = _scrub_json_value(raw_val, secrets)
@@ -129,9 +144,9 @@ def _scrub_json_value(value: Any, secrets: Sequence[str]) -> Any:
 def _assert_no_authorization_keys(value: Any) -> None:
     if isinstance(value, dict):
         for key, child in value.items():
-            if isinstance(key, str) and key.strip().lower() == "authorization":
+            if isinstance(key, str) and key.strip().lower() in _FORBIDDEN_HEADER_KEYS:
                 raise ValueError(
-                    "Refusing to persist cassette: 'Authorization' header key detected in JSON"
+                    f"Refusing to persist cassette: secret header key {key!r} detected in JSON"
                 )
             _assert_no_authorization_keys(child)
     elif isinstance(value, list):
@@ -140,7 +155,7 @@ def _assert_no_authorization_keys(value: Any) -> None:
 
 
 def assert_cassette_json_safe(serialized_json: str, *, secrets: Iterable[str] = ()) -> None:
-    """Assert that serialized cassette JSON contains zero Authorization headers or raw secrets."""
+    """Assert that serialized cassette JSON contains zero secret headers or raw secrets."""
     explicit_secrets = _collect_secrets(extra_secrets=secrets)
     for secret in explicit_secrets:
         if secret in serialized_json:
@@ -150,15 +165,18 @@ def assert_cassette_json_safe(serialized_json: str, *, secrets: Iterable[str] = 
 
     if _AUTH_JSON_KEY_RE.search(serialized_json) is not None:
         raise ValueError(
-            "Refusing to persist cassette: 'Authorization' header key detected in serialized JSON"
+            "Refusing to persist cassette: secret header key ('Authorization'/API key) "
+            "detected in serialized JSON"
         )
     if _AUTH_HEADER_RE.search(serialized_json) is not None:
-        raise ValueError(
-            "Refusing to persist cassette: 'Authorization:' header value detected in JSON"
-        )
+        raise ValueError("Refusing to persist cassette: secret header value detected in JSON")
     if _UNREDACTED_BEARER_RE.search(serialized_json) is not None:
         raise ValueError(
             "Refusing to persist cassette: unredacted Bearer token detected in serialized JSON"
+        )
+    if _UNREDACTED_BASIC_RE.search(serialized_json) is not None:
+        raise ValueError(
+            "Refusing to persist cassette: unredacted Basic token detected in serialized JSON"
         )
     if _PROVIDER_KEY_RE.search(serialized_json) is not None:
         raise ValueError(
