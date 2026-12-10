@@ -28,7 +28,7 @@ from faren.radar.models import (
     HealthState,
     RunResult,
 )
-from faren.records.models import Record, RecordStatus
+from faren.records.models import Record, RecordSchema, RecordStatus, is_valid_http_url
 from faren.sources.models import SnapshotBundle, SourceSpec
 from faren.time import UtcDatetime, format_sqlite_utc, parse_sqlite_utc, validate_utc_datetime
 
@@ -40,14 +40,32 @@ RunRowStatus = Literal[
     "quarantined",
     "needs_attention",
     "interrupted",
+    "sandbox_unavailable",
+]
+ExploreSessionState = Literal[
+    "running",
+    "awaiting_approval",
+    "approved",
+    "rejected",
+    "failed",
+]
+ProbationOutcome = Literal[
+    "verified",
+    "unchanged_skipped",
+    "inconclusive",
+    "failed",
 ]
 RecordStatusFilter = Literal["all", "active", "gone"]
 
 DEFAULT_STALE_RUN_ERROR_MESSAGE: str = (
     "Run interrupted by unexpected process termination before completion"
 )
+DEFAULT_STALE_EXPLORE_FAILURE_REASON: str = (
+    "Explore session interrupted by unexpected process termination before completion"
+)
 
-_CURSOR_VERSION: int = 1
+_CHANGE_EVENT_CURSOR_VERSION: int = 1
+_RECORD_CURSOR_VERSION: int = 2
 _MAX_CURSOR_LENGTH: int = 8192
 _BASE64URL_UNPADDED_RE: re.Pattern[str] = re.compile(r"[A-Za-z0-9_-]+")
 _DELETE_CHUNK_SIZE: int = 500
@@ -82,7 +100,7 @@ def _encode_cursor_payload(payload: dict[str, Any]) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _decode_cursor_payload(cursor: str) -> dict[str, Any]:
+def _decode_cursor_payload(cursor: str, *, expected_version: int) -> dict[str, Any]:
     if not isinstance(cursor, str) or not cursor or len(cursor) > _MAX_CURSOR_LENGTH:
         raise InvalidCursorError("Cursor must be a non-empty bounded string")
     if _BASE64URL_UNPADDED_RE.fullmatch(cursor) is None:
@@ -101,26 +119,33 @@ def _decode_cursor_payload(cursor: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise InvalidCursorError("Cursor payload must decode to a JSON object")
     version = parsed.get("v")
-    if type(version) is not int or version != _CURSOR_VERSION:
+    if type(version) is not int or version != expected_version:
         raise InvalidCursorError("Unsupported cursor version")
     return cast(dict[str, Any], parsed)
 
 
-def encode_record_cursor(record_key: str) -> str:
-    """Encode an opaque base64url cursor for ``RecordRepository.list_paginated``."""
+def encode_record_cursor(record_key: str, *, status: RecordStatus = "active") -> str:
+    """Encode an opaque v2 base64url cursor for ``RecordRepository.list_paginated``."""
     _require_non_blank(record_key, "record_key")
-    return _encode_cursor_payload({"v": _CURSOR_VERSION, "t": "records", "k": record_key})
+    if status not in ("active", "gone"):
+        raise ValueError(f"Invalid record status for cursor: {status!r}")
+    return _encode_cursor_payload(
+        {"v": _RECORD_CURSOR_VERSION, "t": "records", "s": status, "k": record_key}
+    )
 
 
-def decode_record_cursor(cursor: str) -> str:
-    """Decode and validate an opaque ``records`` cursor, returning its ``record_key``."""
-    payload = _decode_cursor_payload(cursor)
-    if set(payload.keys()) != {"v", "t", "k"} or payload.get("t") != "records":
+def decode_record_cursor(cursor: str) -> tuple[RecordStatus, str]:
+    """Decode and validate an opaque v2 ``records`` cursor into ``(status, record_key)``."""
+    payload = _decode_cursor_payload(cursor, expected_version=_RECORD_CURSOR_VERSION)
+    if set(payload.keys()) != {"v", "t", "s", "k"} or payload.get("t") != "records":
         raise InvalidCursorError("Cursor is not a valid records pagination cursor")
+    status = payload.get("s")
+    if status not in ("active", "gone"):
+        raise InvalidCursorError("Records cursor status must be 'active' or 'gone'")
     record_key = payload.get("k")
     if not isinstance(record_key, str) or not record_key.strip():
         raise InvalidCursorError("Records cursor key must be a non-blank string")
-    return record_key
+    return cast(RecordStatus, status), record_key
 
 
 def encode_change_event_cursor(*, created_at: datetime, event_id: str) -> str:
@@ -128,13 +153,18 @@ def encode_change_event_cursor(*, created_at: datetime, event_id: str) -> str:
     _require_non_blank(event_id, "event_id")
     created_at_utc = format_sqlite_utc(created_at)
     return _encode_cursor_payload(
-        {"v": _CURSOR_VERSION, "t": "change_events", "c": created_at_utc, "e": event_id}
+        {
+            "v": _CHANGE_EVENT_CURSOR_VERSION,
+            "t": "change_events",
+            "c": created_at_utc,
+            "e": event_id,
+        }
     )
 
 
 def decode_change_event_cursor(cursor: str) -> tuple[datetime, str]:
     """Decode and validate an opaque ``change_events`` cursor into ``(created_at, event_id)``."""
-    payload = _decode_cursor_payload(cursor)
+    payload = _decode_cursor_payload(cursor, expected_version=_CHANGE_EVENT_CURSOR_VERSION)
     if set(payload.keys()) != {"v", "t", "c", "e"} or payload.get("t") != "change_events":
         raise InvalidCursorError("Cursor is not a valid change_events pagination cursor")
     created_raw = payload.get("c")
@@ -161,11 +191,15 @@ class SourceRow(BaseModel):
 
     source_id: str = Field(..., min_length=1)
     name: str = Field(..., min_length=1)
-    active_spec_version: int = Field(default=1, ge=1)
+    seed_url: str = Field(..., min_length=1)
+    active_spec_version: int | None = Field(default=None, ge=1)
     graduation_state: GraduationState = "exploring"
     health_state: HealthState = "healthy"
     baseline_established: bool = False
     consecutive_suspect_runs: int = Field(default=0, ge=0)
+    schema_locked: bool = False
+    probation_verified_runs: int = Field(default=0, ge=0)
+    probation_required_runs: int = Field(default=2, ge=1)
     last_healthy_bundle_id: str | None = None
     last_run_at: UtcDatetime | None = None
     last_healthy_at: UtcDatetime | None = None
@@ -177,6 +211,13 @@ class SourceRow(BaseModel):
     def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
         return _require_non_blank(value, info.field_name or "value")
 
+    @field_validator("seed_url")
+    @classmethod
+    def _validate_seed_url(cls, value: str) -> str:
+        if not is_valid_http_url(value):
+            raise ValueError(f"seed_url {value!r} must be an absolute http:// or https:// URL")
+        return value
+
     @field_validator("last_healthy_bundle_id")
     @classmethod
     def _validate_optional_bundle_id(cls, value: str | None) -> str | None:
@@ -184,7 +225,13 @@ class SourceRow(BaseModel):
             return _require_non_blank(value, "last_healthy_bundle_id")
         return value
 
-    @field_validator("active_spec_version", "consecutive_suspect_runs", mode="before")
+    @field_validator(
+        "active_spec_version",
+        "consecutive_suspect_runs",
+        "probation_verified_runs",
+        "probation_required_runs",
+        mode="before",
+    )
     @classmethod
     def _validate_int_fields(cls, value: Any) -> Any:
         return _reject_bool_and_non_finite(value)
@@ -354,6 +401,153 @@ class RunRow(BaseModel):
         )
 
 
+class LatestRunEventSummary(BaseModel):
+    """Server-computed counts of non-quarantined record changes from the latest run (m2 / C1)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    new_count: int = Field(default=0, ge=0)
+    changed_count: int = Field(default=0, ge=0)
+    gone_count: int = Field(default=0, ge=0)
+    created_at: UtcDatetime
+
+    @field_validator("new_count", "changed_count", "gone_count", mode="before")
+    @classmethod
+    def _validate_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class ExploreSessionRow(BaseModel):
+    """Persisted representation of a row in the ``explore_sessions`` table."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    session_id: str = Field(..., min_length=1)
+    source_id: str = Field(..., min_length=1)
+    state: ExploreSessionState = "running"
+    goal: str | None = None
+    feedback_note: str | None = None
+    seed_url: str = Field(..., min_length=1)
+    confirm_schema_reset: bool = False
+    snapshot_bundle_id: str | None = None
+    target_schema: RecordSchema | None = None
+    target_record_key: list[str] | None = None
+    candidate_spec: SourceSpec | None = None
+    preview_records: list[dict[str, Any]] | None = None
+    preview_record_count: int = Field(default=0, ge=0)
+    turns_used: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    duration_ms: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    explorer_model: str | None = None
+    failure_reason: str | None = None
+    trace: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    finished_at: UtcDatetime | None = None
+
+    @field_validator("session_id", "source_id")
+    @classmethod
+    def _validate_required_ids(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "identifier")
+
+    @field_validator("seed_url")
+    @classmethod
+    def _validate_seed_url(cls, value: str) -> str:
+        if not is_valid_http_url(value):
+            raise ValueError(f"seed_url {value!r} must be an absolute http:// or https:// URL")
+        return value
+
+    @field_validator("snapshot_bundle_id", "explorer_model", "failure_reason")
+    @classmethod
+    def _validate_optional_non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+    @field_validator("target_record_key")
+    @classmethod
+    def _validate_target_record_key(cls, fields: list[str] | None) -> list[str] | None:
+        if fields is None:
+            return None
+        if not fields:
+            raise ValueError("target_record_key must not be empty when provided")
+        seen: set[str] = set()
+        for field_name in fields:
+            _require_non_blank(field_name, "target_record_key item")
+            if field_name in seen:
+                raise ValueError(f"Duplicate field name {field_name!r} in target_record_key")
+            seen.add(field_name)
+        return fields
+
+    @field_validator(
+        "preview_record_count",
+        "turns_used",
+        "total_tokens",
+        "duration_ms",
+        mode="before",
+    )
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+    @model_validator(mode="after")
+    def _validate_lifecycle_consistency(self) -> ExploreSessionRow:
+        if self.updated_at < self.created_at:
+            raise ValueError("updated_at must be greater than or equal to created_at")
+        if self.finished_at is not None and self.finished_at < self.created_at:
+            raise ValueError("finished_at must be greater than or equal to created_at")
+        if self.state == "running" and self.finished_at is not None:
+            raise ValueError("ExploreSessionRow with state='running' cannot set finished_at")
+        return self
+
+
+class ProbationVerificationRow(BaseModel):
+    """Persisted representation of a row in the ``probation_verifications`` table."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    verification_id: str = Field(..., min_length=1)
+    source_id: str = Field(..., min_length=1)
+    spec_version: int = Field(..., ge=1)
+    run_id: str | None = None
+    bundle_id: str | None = None
+    record_set_fingerprint: str = Field(..., min_length=1)
+    outcome: ProbationOutcome
+    overlap_score: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    grounded_canary_count: int = Field(default=0, ge=0)
+    canary_model: str | None = None
+    used_distinct_model: bool | None = None
+    llm_calls: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    diff_table: list[dict[str, Any]] | None = None
+    detail: str | None = None
+    created_at: UtcDatetime
+
+    @field_validator("verification_id", "source_id", "record_set_fingerprint")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("run_id", "bundle_id", "canary_model", "detail")
+    @classmethod
+    def _validate_optional_non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+    @field_validator(
+        "spec_version",
+        "overlap_score",
+        "grounded_canary_count",
+        "llm_calls",
+        "total_tokens",
+        mode="before",
+    )
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
 @dataclass(frozen=True, slots=True)
 class RecordPage:
     """Cursor-paginated slice of ``Record`` rows for a source."""
@@ -373,17 +567,22 @@ class ChangeEventPage:
 
 
 def _row_to_source(row: sqlite3.Row) -> SourceRow:
+    active_ver_raw = row["active_spec_version"]
     last_run_raw = row["last_run_at"]
     last_healthy_raw = row["last_healthy_at"]
     last_bundle_raw = row["last_healthy_bundle_id"]
     return SourceRow(
         source_id=str(row["source_id"]),
         name=str(row["name"]),
-        active_spec_version=int(row["active_spec_version"]),
+        seed_url=str(row["seed_url"]),
+        active_spec_version=int(active_ver_raw) if active_ver_raw is not None else None,
         graduation_state=cast(GraduationState, str(row["graduation_state"])),
         health_state=cast(HealthState, str(row["health_state"])),
         baseline_established=bool(row["baseline_established"]),
         consecutive_suspect_runs=int(row["consecutive_suspect_runs"]),
+        schema_locked=bool(row["schema_locked"]),
+        probation_verified_runs=int(row["probation_verified_runs"]),
+        probation_required_runs=int(row["probation_required_runs"]),
         last_healthy_bundle_id=str(last_bundle_raw) if last_bundle_raw is not None else None,
         last_run_at=parse_sqlite_utc(str(last_run_raw)) if last_run_raw is not None else None,
         last_healthy_at=(
@@ -471,6 +670,91 @@ def _row_to_run(row: sqlite3.Row) -> RunRow:
     )
 
 
+def _row_to_explore_session(row: sqlite3.Row) -> ExploreSessionRow:
+    goal_raw = row["goal"]
+    feedback_raw = row["feedback_note"]
+    bundle_raw = row["snapshot_bundle_id"]
+    target_schema_raw = row["target_schema_json"]
+    target_key_raw = row["target_record_key_json"]
+    candidate_spec_raw = row["candidate_spec_json"]
+    preview_raw = row["preview_records_json"]
+    duration_raw = row["duration_ms"]
+    model_raw = row["explorer_model"]
+    failure_raw = row["failure_reason"]
+    finished_raw = row["finished_at"]
+    trace_parsed = json.loads(str(row["trace_json"]))
+    return ExploreSessionRow(
+        session_id=str(row["session_id"]),
+        source_id=str(row["source_id"]),
+        state=cast(ExploreSessionState, str(row["state"])),
+        goal=str(goal_raw) if goal_raw is not None else None,
+        feedback_note=str(feedback_raw) if feedback_raw is not None else None,
+        seed_url=str(row["seed_url"]),
+        confirm_schema_reset=bool(row["confirm_schema_reset"]),
+        snapshot_bundle_id=str(bundle_raw) if bundle_raw is not None else None,
+        target_schema=(
+            RecordSchema.model_validate_json(str(target_schema_raw))
+            if target_schema_raw is not None
+            else None
+        ),
+        target_record_key=(
+            cast(list[str], json.loads(str(target_key_raw))) if target_key_raw is not None else None
+        ),
+        candidate_spec=(
+            SourceSpec.model_validate_json(str(candidate_spec_raw))
+            if candidate_spec_raw is not None
+            else None
+        ),
+        preview_records=(
+            cast(list[dict[str, Any]], json.loads(str(preview_raw)))
+            if preview_raw is not None
+            else None
+        ),
+        preview_record_count=int(row["preview_record_count"]),
+        turns_used=int(row["turns_used"]),
+        total_tokens=int(row["total_tokens"]),
+        duration_ms=float(duration_raw) if duration_raw is not None else None,
+        explorer_model=str(model_raw) if model_raw is not None else None,
+        failure_reason=str(failure_raw) if failure_raw is not None else None,
+        trace=cast(list[dict[str, Any]], trace_parsed),
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+        updated_at=parse_sqlite_utc(str(row["updated_at"])),
+        finished_at=parse_sqlite_utc(str(finished_raw)) if finished_raw is not None else None,
+    )
+
+
+def _row_to_probation_verification(row: sqlite3.Row) -> ProbationVerificationRow:
+    run_id_raw = row["run_id"]
+    bundle_id_raw = row["bundle_id"]
+    overlap_raw = row["overlap_score"]
+    canary_model_raw = row["canary_model"]
+    used_distinct_raw = row["used_distinct_model"]
+    diff_table_raw = row["diff_table_json"]
+    detail_raw = row["detail"]
+    return ProbationVerificationRow(
+        verification_id=str(row["verification_id"]),
+        source_id=str(row["source_id"]),
+        spec_version=int(row["spec_version"]),
+        run_id=str(run_id_raw) if run_id_raw is not None else None,
+        bundle_id=str(bundle_id_raw) if bundle_id_raw is not None else None,
+        record_set_fingerprint=str(row["record_set_fingerprint"]),
+        outcome=cast(ProbationOutcome, str(row["outcome"])),
+        overlap_score=float(overlap_raw) if overlap_raw is not None else None,
+        grounded_canary_count=int(row["grounded_canary_count"]),
+        canary_model=str(canary_model_raw) if canary_model_raw is not None else None,
+        used_distinct_model=bool(used_distinct_raw) if used_distinct_raw is not None else None,
+        llm_calls=int(row["llm_calls"]),
+        total_tokens=int(row["total_tokens"]),
+        diff_table=(
+            cast(list[dict[str, Any]], json.loads(str(diff_table_raw)))
+            if diff_table_raw is not None
+            else None
+        ),
+        detail=str(detail_raw) if detail_raw is not None else None,
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+    )
+
+
 class SourceRepository:
     """Transactional CRUD repository for the ``sources`` table."""
 
@@ -482,26 +766,34 @@ class SourceRepository:
             INSERT INTO sources (
                 source_id,
                 name,
+                seed_url,
                 active_spec_version,
                 graduation_state,
                 health_state,
                 baseline_established,
                 consecutive_suspect_runs,
+                schema_locked,
+                probation_verified_runs,
+                probation_required_runs,
                 last_healthy_bundle_id,
                 last_run_at,
                 last_healthy_at,
                 created_at,
                 updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 source.source_id,
                 source.name,
+                source.seed_url,
                 source.active_spec_version,
                 source.graduation_state,
                 source.health_state,
                 int(source.baseline_established),
                 source.consecutive_suspect_runs,
+                int(source.schema_locked),
+                source.probation_verified_runs,
+                source.probation_required_runs,
                 source.last_healthy_bundle_id,
                 format_sqlite_utc(source.last_run_at) if source.last_run_at is not None else None,
                 (
@@ -520,8 +812,9 @@ class SourceRepository:
         """Return a source row by ``source_id``, or ``None`` if not found."""
         row = conn.execute(
             """
-            SELECT source_id, name, active_spec_version, graduation_state, health_state,
-                   baseline_established, consecutive_suspect_runs, last_healthy_bundle_id,
+            SELECT source_id, name, seed_url, active_spec_version, graduation_state, health_state,
+                   baseline_established, consecutive_suspect_runs, schema_locked,
+                   probation_verified_runs, probation_required_runs, last_healthy_bundle_id,
                    last_run_at, last_healthy_at, created_at, updated_at
             FROM sources
             WHERE source_id = ?
@@ -535,8 +828,9 @@ class SourceRepository:
         """Return all persisted sources ordered by ``created_at ASC, source_id ASC``."""
         rows = conn.execute(
             """
-            SELECT source_id, name, active_spec_version, graduation_state, health_state,
-                   baseline_established, consecutive_suspect_runs, last_healthy_bundle_id,
+            SELECT source_id, name, seed_url, active_spec_version, graduation_state, health_state,
+                   baseline_established, consecutive_suspect_runs, schema_locked,
+                   probation_verified_runs, probation_required_runs, last_healthy_bundle_id,
                    last_run_at, last_healthy_at, created_at, updated_at
             FROM sources
             ORDER BY created_at ASC, source_id ASC
@@ -552,11 +846,15 @@ class SourceRepository:
             """
             UPDATE sources
             SET name = ?,
+                seed_url = ?,
                 active_spec_version = ?,
                 graduation_state = ?,
                 health_state = ?,
                 baseline_established = ?,
                 consecutive_suspect_runs = ?,
+                schema_locked = ?,
+                probation_verified_runs = ?,
+                probation_required_runs = ?,
                 last_healthy_bundle_id = ?,
                 last_run_at = ?,
                 last_healthy_at = ?,
@@ -565,11 +863,15 @@ class SourceRepository:
             """,
             (
                 validated.name,
+                validated.seed_url,
                 validated.active_spec_version,
                 validated.graduation_state,
                 validated.health_state,
                 int(validated.baseline_established),
                 validated.consecutive_suspect_runs,
+                int(validated.schema_locked),
+                validated.probation_verified_runs,
+                validated.probation_required_runs,
                 validated.last_healthy_bundle_id,
                 (
                     format_sqlite_utc(validated.last_run_at)
@@ -676,13 +978,14 @@ class SourceSpecRepository:
 
     @staticmethod
     def get_active(conn: sqlite3.Connection, source_id: str) -> SourceSpec | None:
-        """Return the active ``SourceSpec`` matching ``sources.active_spec_version``."""
+        """Return the active ``SourceSpec`` for ``sources.active_spec_version``, or ``None``."""
         row = conn.execute(
             """
             SELECT ss.spec_json
             FROM source_specs ss
             JOIN sources s
               ON s.source_id = ss.source_id
+             AND s.active_spec_version IS NOT NULL
              AND s.active_spec_version = ss.version
             WHERE s.source_id = ?
             """,
@@ -775,6 +1078,25 @@ class SnapshotRepository:
             (int(pinned), bundle_id),
         )
         return cursor.rowcount > 0
+
+    @staticmethod
+    def pin(conn: sqlite3.Connection, bundle_id: str) -> bool:
+        """Mark a snapshot as ``pinned=1``; return True if a row was updated."""
+        return SnapshotRepository.set_pinned(conn, bundle_id, pinned=True)
+
+    @staticmethod
+    def list_bundle_ids_for_source(conn: sqlite3.Connection, source_id: str) -> list[str]:
+        """Return all ``bundle_id`` values belonging to ``source_id`` ordered newest-first."""
+        rows = conn.execute(
+            """
+            SELECT bundle_id
+            FROM snapshots
+            WHERE source_id = ?
+            ORDER BY fetched_at DESC, bundle_id DESC
+            """,
+            (source_id,),
+        ).fetchall()
+        return [str(row["bundle_id"]) for row in rows]
 
     @staticmethod
     def delete(conn: sqlite3.Connection, bundle_id: str) -> bool:
@@ -935,57 +1257,64 @@ class RecordRepository:
         limit: int = 50,
         cursor: str | None = None,
     ) -> RecordPage:
-        """Return a cursor-paginated slice of records ordered by ``record_key ASC``."""
+        """Return a cursor-paginated slice ordered active-first (``status ASC, record_key ASC``)."""
         if status not in ("all", "active", "gone"):
             raise ValueError(f"Invalid record status filter: {status!r}")
         validated_limit = _validate_positive_limit(limit)
-        after_key = decode_record_cursor(cursor) if cursor is not None else None
+        cursor_pair = decode_record_cursor(cursor) if cursor is not None else None
 
         total_count = RecordRepository.count_by_source(conn, source_id, status=status)
         fetch_limit = validated_limit + 1
 
         if status == "all":
-            if after_key is None:
+            if cursor_pair is None:
                 rows = conn.execute(
                     """
                     SELECT record_key, data_json, status, first_seen, last_seen
                     FROM records
                     WHERE source_id = ?
-                    ORDER BY record_key ASC
+                    ORDER BY status ASC, record_key ASC
                     LIMIT ?
                     """,
                     (source_id, fetch_limit),
                 ).fetchall()
             else:
+                after_status, after_key = cursor_pair
                 rows = conn.execute(
                     """
                     SELECT record_key, data_json, status, first_seen, last_seen
                     FROM records
-                    WHERE source_id = ? AND record_key > ?
-                    ORDER BY record_key ASC
+                    WHERE source_id = ?
+                      AND (status, record_key) > (?, ?)
+                    ORDER BY status ASC, record_key ASC
                     LIMIT ?
                     """,
-                    (source_id, after_key, fetch_limit),
+                    (source_id, after_status, after_key, fetch_limit),
                 ).fetchall()
         else:
-            if after_key is None:
+            if cursor_pair is None:
                 rows = conn.execute(
                     """
                     SELECT record_key, data_json, status, first_seen, last_seen
                     FROM records
                     WHERE source_id = ? AND status = ?
-                    ORDER BY record_key ASC
+                    ORDER BY status ASC, record_key ASC
                     LIMIT ?
                     """,
                     (source_id, status, fetch_limit),
                 ).fetchall()
             else:
+                after_status, after_key = cursor_pair
+                if after_status != status:
+                    raise InvalidCursorError(
+                        f"Records cursor status {after_status!r} does not match filter {status!r}"
+                    )
                 rows = conn.execute(
                     """
                     SELECT record_key, data_json, status, first_seen, last_seen
                     FROM records
                     WHERE source_id = ? AND status = ? AND record_key > ?
-                    ORDER BY record_key ASC
+                    ORDER BY status ASC, record_key ASC
                     LIMIT ?
                     """,
                     (source_id, status, after_key, fetch_limit),
@@ -994,8 +1323,18 @@ class RecordRepository:
         has_more = len(rows) > validated_limit
         page_rows = rows[:validated_limit]
         items = [_row_to_record(row) for row in page_rows]
-        next_cursor = encode_record_cursor(items[-1].record_key) if has_more and items else None
+        next_cursor = (
+            encode_record_cursor(items[-1].record_key, status=items[-1].status)
+            if has_more and items
+            else None
+        )
         return RecordPage(items=items, total_count=total_count, next_cursor=next_cursor)
+
+    @staticmethod
+    def delete_all_for_source(conn: sqlite3.Connection, source_id: str) -> int:
+        """Delete all persisted records for ``source_id`` and return the deleted row count."""
+        cursor = conn.execute("DELETE FROM records WHERE source_id = ?", (source_id,))
+        return cursor.rowcount
 
 
 class ChangeEventRepository:
@@ -1167,6 +1506,49 @@ class ChangeEventRepository:
         )
         return ChangeEventPage(items=items, total_count=total_count, next_cursor=next_cursor)
 
+    @staticmethod
+    def latest_run_summary(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        last_run_at: datetime | None,
+    ) -> LatestRunEventSummary | None:
+        """Count non-quarantined ``new``/``changed``/``gone`` events strictly at ``last_run_at``.
+
+        Returns ``None`` when ``last_run_at is None`` or when zero qualifying events exist (C1).
+        """
+        if last_run_at is None:
+            return None
+        last_run_utc = validate_utc_datetime(last_run_at)
+        last_run_str = format_sqlite_utc(last_run_utc)
+        row = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN kind = 'new' THEN 1 ELSE 0 END), 0) AS new_count,
+                COALESCE(SUM(CASE WHEN kind = 'changed' THEN 1 ELSE 0 END), 0) AS changed_count,
+                COALESCE(SUM(CASE WHEN kind = 'gone' THEN 1 ELSE 0 END), 0) AS gone_count
+            FROM change_events
+            WHERE source_id = ?
+              AND created_at = ?
+              AND quarantined = 0
+              AND kind IN ('new', 'changed', 'gone')
+            """,
+            (source_id, last_run_str),
+        ).fetchone()
+        if row is None:
+            return None
+        new_count = int(row["new_count"])
+        changed_count = int(row["changed_count"])
+        gone_count = int(row["gone_count"])
+        if new_count + changed_count + gone_count == 0:
+            return None
+        return LatestRunEventSummary(
+            new_count=new_count,
+            changed_count=changed_count,
+            gone_count=gone_count,
+            created_at=last_run_utc,
+        )
+
 
 class RunRepository:
     """Transactional CRUD and lifecycle repository for the ``runs`` table."""
@@ -1336,19 +1718,21 @@ class RunRepository:
         *,
         error_message: str = DEFAULT_STALE_RUN_ERROR_MESSAGE,
     ) -> int:
-        """Transition leftover ``status='running'`` rows to ``'interrupted'``; return count."""
+        """Transition leftover ``status='running'`` rows to ``'interrupted'`` and align sources."""
         finished_utc = validate_utc_datetime(finished_at)
         resolved_error = _require_non_blank(error_message, "error_message")
 
         stale_rows = conn.execute(
-            "SELECT run_id, started_at FROM runs WHERE status = 'running'"
+            "SELECT run_id, source_id, started_at FROM runs WHERE status = 'running'"
         ).fetchall()
         if not stale_rows:
             return 0
 
         updated = 0
+        affected_sources: dict[str, datetime] = {}
         for row in stale_rows:
             run_id = str(row["run_id"])
+            source_id = str(row["source_id"])
             started_utc = parse_sqlite_utc(str(row["started_at"]))
             effective_finished = finished_utc if finished_utc >= started_utc else started_utc
             duration_ms = (effective_finished - started_utc).total_seconds() * 1000.0
@@ -1368,15 +1752,456 @@ class RunRepository:
                     run_id,
                 ),
             )
+            if cursor.rowcount > 0:
+                updated += cursor.rowcount
+                prev_ts = affected_sources.get(source_id)
+                if prev_ts is None or effective_finished > prev_ts:
+                    affected_sources[source_id] = effective_finished
+
+        # m11: align affected sources.last_run_at so C1 clears stale summary bars after a crash.
+        for source_id, source_finished in affected_sources.items():
+            ts_str = format_sqlite_utc(source_finished)
+            conn.execute(
+                """
+                UPDATE sources
+                SET last_run_at = ?,
+                    updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END
+                WHERE source_id = ?
+                """,
+                (ts_str, ts_str, ts_str, source_id),
+            )
+        return updated
+
+
+class ExploreSessionRepository:
+    """Transactional CRUD and lifecycle repository for the ``explore_sessions`` table."""
+
+    @staticmethod
+    def insert(conn: sqlite3.Connection, session: ExploreSessionRow) -> ExploreSessionRow:
+        """Insert a new ``ExploreSessionRow``; raises ``IntegrityError`` on duplicate ID."""
+        conn.execute(
+            """
+            INSERT INTO explore_sessions (
+                session_id,
+                source_id,
+                state,
+                goal,
+                feedback_note,
+                seed_url,
+                confirm_schema_reset,
+                snapshot_bundle_id,
+                target_schema_json,
+                target_record_key_json,
+                candidate_spec_json,
+                preview_records_json,
+                preview_record_count,
+                turns_used,
+                total_tokens,
+                duration_ms,
+                explorer_model,
+                failure_reason,
+                trace_json,
+                created_at,
+                updated_at,
+                finished_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session.session_id,
+                session.source_id,
+                session.state,
+                session.goal,
+                session.feedback_note,
+                session.seed_url,
+                int(session.confirm_schema_reset),
+                session.snapshot_bundle_id,
+                (
+                    session.target_schema.model_dump_json()
+                    if session.target_schema is not None
+                    else None
+                ),
+                (
+                    json.dumps(session.target_record_key, ensure_ascii=False)
+                    if session.target_record_key is not None
+                    else None
+                ),
+                (
+                    session.candidate_spec.model_dump_json()
+                    if session.candidate_spec is not None
+                    else None
+                ),
+                (
+                    _dumps_json(session.preview_records)
+                    if session.preview_records is not None
+                    else None
+                ),
+                session.preview_record_count,
+                session.turns_used,
+                session.total_tokens,
+                session.duration_ms,
+                session.explorer_model,
+                session.failure_reason,
+                _dumps_json(session.trace),
+                format_sqlite_utc(session.created_at),
+                format_sqlite_utc(session.updated_at),
+                (
+                    format_sqlite_utc(session.finished_at)
+                    if session.finished_at is not None
+                    else None
+                ),
+            ),
+        )
+        return session
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, session_id: str) -> ExploreSessionRow | None:
+        """Return an ``ExploreSessionRow`` by ``session_id``, or ``None`` if absent."""
+        row = conn.execute(
+            """
+            SELECT session_id, source_id, state, goal, feedback_note, seed_url,
+                   confirm_schema_reset, snapshot_bundle_id, target_schema_json,
+                   target_record_key_json, candidate_spec_json, preview_records_json,
+                   preview_record_count, turns_used, total_tokens, duration_ms,
+                   explorer_model, failure_reason, trace_json, created_at, updated_at,
+                   finished_at
+            FROM explore_sessions
+            WHERE session_id = ?
+            """,
+            (session_id,),
+        ).fetchone()
+        return _row_to_explore_session(row) if row is not None else None
+
+    @staticmethod
+    def latest_for_source(conn: sqlite3.Connection, source_id: str) -> ExploreSessionRow | None:
+        """Return the most recent ``ExploreSessionRow`` for ``source_id``, or ``None``."""
+        row = conn.execute(
+            """
+            SELECT session_id, source_id, state, goal, feedback_note, seed_url,
+                   confirm_schema_reset, snapshot_bundle_id, target_schema_json,
+                   target_record_key_json, candidate_spec_json, preview_records_json,
+                   preview_record_count, turns_used, total_tokens, duration_ms,
+                   explorer_model, failure_reason, trace_json, created_at, updated_at,
+                   finished_at
+            FROM explore_sessions
+            WHERE source_id = ?
+            ORDER BY created_at DESC, session_id DESC
+            LIMIT 1
+            """,
+            (source_id,),
+        ).fetchone()
+        return _row_to_explore_session(row) if row is not None else None
+
+    @staticmethod
+    def has_any_running(conn: sqlite3.Connection) -> bool:
+        """Return True iff at least one explore session is globally in ``state='running'``."""
+        row = conn.execute(
+            "SELECT 1 FROM explore_sessions WHERE state = 'running' LIMIT 1"
+        ).fetchone()
+        return row is not None
+
+    @staticmethod
+    def update(conn: sqlite3.Connection, session: ExploreSessionRow) -> ExploreSessionRow:
+        """Update an existing ``explore_sessions`` row; raises ``LookupError`` if missing."""
+        validated = ExploreSessionRow.model_validate(session.model_dump())
+        cursor = conn.execute(
+            """
+            UPDATE explore_sessions
+            SET state = ?,
+                goal = ?,
+                feedback_note = ?,
+                seed_url = ?,
+                confirm_schema_reset = ?,
+                snapshot_bundle_id = ?,
+                target_schema_json = ?,
+                target_record_key_json = ?,
+                candidate_spec_json = ?,
+                preview_records_json = ?,
+                preview_record_count = ?,
+                turns_used = ?,
+                total_tokens = ?,
+                duration_ms = ?,
+                explorer_model = ?,
+                failure_reason = ?,
+                trace_json = ?,
+                updated_at = ?,
+                finished_at = ?
+            WHERE session_id = ? AND source_id = ?
+            """,
+            (
+                validated.state,
+                validated.goal,
+                validated.feedback_note,
+                validated.seed_url,
+                int(validated.confirm_schema_reset),
+                validated.snapshot_bundle_id,
+                (
+                    validated.target_schema.model_dump_json()
+                    if validated.target_schema is not None
+                    else None
+                ),
+                (
+                    json.dumps(validated.target_record_key, ensure_ascii=False)
+                    if validated.target_record_key is not None
+                    else None
+                ),
+                (
+                    validated.candidate_spec.model_dump_json()
+                    if validated.candidate_spec is not None
+                    else None
+                ),
+                (
+                    _dumps_json(validated.preview_records)
+                    if validated.preview_records is not None
+                    else None
+                ),
+                validated.preview_record_count,
+                validated.turns_used,
+                validated.total_tokens,
+                validated.duration_ms,
+                validated.explorer_model,
+                validated.failure_reason,
+                _dumps_json(validated.trace),
+                format_sqlite_utc(validated.updated_at),
+                (
+                    format_sqlite_utc(validated.finished_at)
+                    if validated.finished_at is not None
+                    else None
+                ),
+                validated.session_id,
+                validated.source_id,
+            ),
+        )
+        if cursor.rowcount == 0:
+            raise LookupError(f"Explore session not found: {validated.session_id}")
+        return validated
+
+    @staticmethod
+    def sweep_stale_running(
+        conn: sqlite3.Connection,
+        finished_at: datetime,
+        *,
+        failure_reason: str = DEFAULT_STALE_EXPLORE_FAILURE_REASON,
+    ) -> int:
+        """Transition leftover ``state='running'`` sessions to ``'failed'``; return count."""
+        finished_utc = validate_utc_datetime(finished_at)
+        resolved_reason = _require_non_blank(failure_reason, "failure_reason")
+
+        stale_rows = conn.execute(
+            """
+            SELECT session_id, created_at, updated_at
+            FROM explore_sessions
+            WHERE state = 'running'
+            """
+        ).fetchall()
+        if not stale_rows:
+            return 0
+
+        updated = 0
+        for row in stale_rows:
+            session_id = str(row["session_id"])
+            created_utc = parse_sqlite_utc(str(row["created_at"]))
+            updated_utc = parse_sqlite_utc(str(row["updated_at"]))
+            effective_finished = finished_utc if finished_utc >= created_utc else created_utc
+            effective_updated = max(updated_utc, effective_finished)
+            duration_ms = (effective_finished - created_utc).total_seconds() * 1000.0
+            cursor = conn.execute(
+                """
+                UPDATE explore_sessions
+                SET state = 'failed',
+                    failure_reason = COALESCE(failure_reason, ?),
+                    duration_ms = COALESCE(duration_ms, ?),
+                    updated_at = ?,
+                    finished_at = ?
+                WHERE session_id = ? AND state = 'running'
+                """,
+                (
+                    resolved_reason,
+                    duration_ms,
+                    format_sqlite_utc(effective_updated),
+                    format_sqlite_utc(effective_finished),
+                    session_id,
+                ),
+            )
             updated += cursor.rowcount
         return updated
 
 
+class ProbationVerificationRepository:
+    """Transactional repository for spec-version-scoped ``probation_verifications`` rows (C3)."""
+
+    @staticmethod
+    def insert(
+        conn: sqlite3.Connection,
+        verification: ProbationVerificationRow,
+    ) -> ProbationVerificationRow:
+        """Insert a ``ProbationVerificationRow``."""
+        conn.execute(
+            """
+            INSERT INTO probation_verifications (
+                verification_id,
+                source_id,
+                spec_version,
+                run_id,
+                bundle_id,
+                record_set_fingerprint,
+                outcome,
+                overlap_score,
+                grounded_canary_count,
+                canary_model,
+                used_distinct_model,
+                llm_calls,
+                total_tokens,
+                diff_table_json,
+                detail,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                verification.verification_id,
+                verification.source_id,
+                verification.spec_version,
+                verification.run_id,
+                verification.bundle_id,
+                verification.record_set_fingerprint,
+                verification.outcome,
+                verification.overlap_score,
+                verification.grounded_canary_count,
+                verification.canary_model,
+                (
+                    int(verification.used_distinct_model)
+                    if verification.used_distinct_model is not None
+                    else None
+                ),
+                verification.llm_calls,
+                verification.total_tokens,
+                (
+                    _dumps_json(verification.diff_table)
+                    if verification.diff_table is not None
+                    else None
+                ),
+                verification.detail,
+                format_sqlite_utc(verification.created_at),
+            ),
+        )
+        return verification
+
+    @staticmethod
+    def list_for_source(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[ProbationVerificationRow]:
+        """Return probation verifications for ``source_id`` ordered newest-first."""
+        validated_limit = _validate_positive_limit(limit)
+        rows = conn.execute(
+            """
+            SELECT verification_id, source_id, spec_version, run_id, bundle_id,
+                   record_set_fingerprint, outcome, overlap_score, grounded_canary_count,
+                   canary_model, used_distinct_model, llm_calls, total_tokens,
+                   diff_table_json, detail, created_at
+            FROM probation_verifications
+            WHERE source_id = ?
+            ORDER BY created_at DESC, verification_id DESC
+            LIMIT ?
+            """,
+            (source_id, validated_limit),
+        ).fetchall()
+        return [_row_to_probation_verification(row) for row in rows]
+
+    @staticmethod
+    def latest_failure_for_source(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        spec_version: int | None = None,
+    ) -> ProbationVerificationRow | None:
+        """Return the latest ``outcome='failed'`` probation row for ``source_id``, or ``None``."""
+        if spec_version is None:
+            row = conn.execute(
+                """
+                SELECT verification_id, source_id, spec_version, run_id, bundle_id,
+                       record_set_fingerprint, outcome, overlap_score, grounded_canary_count,
+                       canary_model, used_distinct_model, llm_calls, total_tokens,
+                       diff_table_json, detail, created_at
+                FROM probation_verifications
+                WHERE source_id = ? AND outcome = 'failed'
+                ORDER BY created_at DESC, verification_id DESC
+                LIMIT 1
+                """,
+                (source_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT verification_id, source_id, spec_version, run_id, bundle_id,
+                       record_set_fingerprint, outcome, overlap_score, grounded_canary_count,
+                       canary_model, used_distinct_model, llm_calls, total_tokens,
+                       diff_table_json, detail, created_at
+                FROM probation_verifications
+                WHERE source_id = ? AND spec_version = ? AND outcome = 'failed'
+                ORDER BY created_at DESC, verification_id DESC
+                LIMIT 1
+                """,
+                (source_id, spec_version),
+            ).fetchone()
+        return _row_to_probation_verification(row) if row is not None else None
+
+    @staticmethod
+    def has_verified_fingerprint(
+        conn: sqlite3.Connection,
+        source_id: str,
+        spec_version: int,
+        fingerprint: str,
+    ) -> bool:
+        """Return True iff ``fingerprint`` is already ``verified`` for ``(source_id, spec_version)``."""  # noqa: E501
+        row = conn.execute(
+            """
+            SELECT 1
+            FROM probation_verifications
+            WHERE source_id = ?
+              AND spec_version = ?
+              AND record_set_fingerprint = ?
+              AND outcome = 'verified'
+            LIMIT 1
+            """,
+            (source_id, spec_version, fingerprint),
+        ).fetchone()
+        return row is not None
+
+    @staticmethod
+    def count_distinct_verified(
+        conn: sqlite3.Connection,
+        source_id: str,
+        spec_version: int,
+    ) -> int:
+        """Count distinct ``record_set_fingerprint`` values verified for ``(source_id, spec_version)``."""  # noqa: E501
+        row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT record_set_fingerprint) AS cnt
+            FROM probation_verifications
+            WHERE source_id = ?
+              AND spec_version = ?
+              AND outcome = 'verified'
+            """,
+            (source_id, spec_version),
+        ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+
 __all__ = [
+    "DEFAULT_STALE_EXPLORE_FAILURE_REASON",
     "DEFAULT_STALE_RUN_ERROR_MESSAGE",
     "ChangeEventPage",
     "ChangeEventRepository",
+    "ExploreSessionRepository",
+    "ExploreSessionRow",
+    "ExploreSessionState",
     "InvalidCursorError",
+    "LatestRunEventSummary",
+    "ProbationOutcome",
+    "ProbationVerificationRepository",
+    "ProbationVerificationRow",
     "RecordPage",
     "RecordRepository",
     "RecordStatusFilter",

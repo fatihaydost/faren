@@ -349,6 +349,7 @@ async def _seed_source(
             SourceRow(
                 source_id=source_id,
                 name=f"Source {source_id}",
+                seed_url=resolved_spec.fetch_plan.seed_urls[0],
                 active_spec_version=resolved_spec.version,
                 graduation_state="scripted",
                 health_state="healthy",
@@ -1041,6 +1042,7 @@ async def test_orchestrator_unknown_source_and_missing_spec_raise_source_not_fou
                 SourceRow(
                     source_id="src_orphan_spec",
                     name="Orphan Source",
+                    seed_url=_BASE_URL,
                     active_spec_version=1,
                     graduation_state="scripted",
                     health_state="healthy",

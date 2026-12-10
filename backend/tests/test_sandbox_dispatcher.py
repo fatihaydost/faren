@@ -370,6 +370,8 @@ async def test_orchestrator_treats_sandbox_unavailable_as_interrupted_without_he
                 SourceRow(
                     source_id="src_code_healthy",
                     name="Code Source Healthy",
+                    seed_url="http://127.0.0.1:8765/announcements",
+                    active_spec_version=1,
                     health_state="healthy",
                     consecutive_suspect_runs=0,
                     created_at=_T0,
@@ -383,6 +385,8 @@ async def test_orchestrator_treats_sandbox_unavailable_as_interrupted_without_he
                 SourceRow(
                     source_id="src_code_suspect",
                     name="Code Source Already Suspect",
+                    seed_url="http://127.0.0.1:8765/announcements",
+                    active_spec_version=1,
                     health_state="suspect",
                     consecutive_suspect_runs=2,
                     created_at=_T0,
@@ -575,6 +579,8 @@ async def test_app_starts_and_runs_builtin_source_when_docker_unavailable(
                     SourceRow(
                         source_id="src_builtin",
                         name="Builtin Source",
+                        seed_url="http://127.0.0.1:8765/builtin",
+                        active_spec_version=1,
                         created_at=_T0,
                         updated_at=_T0,
                     ),
@@ -586,6 +592,8 @@ async def test_app_starts_and_runs_builtin_source_when_docker_unavailable(
                     SourceRow(
                         source_id="src_code",
                         name="Code Source",
+                        seed_url="http://127.0.0.1:8765/code",
+                        active_spec_version=1,
                         created_at=_T0,
                         updated_at=_T0,
                     ),

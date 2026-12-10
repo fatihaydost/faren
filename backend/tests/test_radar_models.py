@@ -292,6 +292,7 @@ def test_run_result_rejects_finished_before_started_and_negative_tokens() -> Non
         "quarantined",
         "needs_attention",
         "interrupted",
+        "sandbox_unavailable",
     )
 
     t0 = datetime(2026, 12, 9, 18, 0, 0, tzinfo=UTC)

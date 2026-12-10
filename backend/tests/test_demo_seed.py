@@ -83,11 +83,13 @@ async def test_seed_demo_source_is_idempotent(tmp_path: Path) -> None:
         source = sources[0]
         assert source.source_id == DEMO_SOURCE_ID
         assert source.name == DEMO_SOURCE_NAME
+        assert source.seed_url == "http://127.0.0.1:8765/announcements"
         assert source.active_spec_version == 1
         assert source.graduation_state == "scripted"
         assert source.health_state == "healthy"
         assert source.baseline_established is False
         assert source.consecutive_suspect_runs == 0
+        assert source.schema_locked is True
 
         assert len(specs) == 1
         spec_row = specs[0]
@@ -485,7 +487,9 @@ async def test_seed_demo_source_appends_immutable_spec_version_when_fixture_port
 
         source_after = await db.run(lambda conn: SourceRepository.get(conn, source_id))
         assert source_after is not None
+        assert source_after.seed_url == "http://127.0.0.1:9000/announcements"
         assert source_after.active_spec_version == 2
+        assert source_after.schema_locked is True
         assert source_after.baseline_established is True
         assert source_after.health_state == "suspect"
         assert source_after.consecutive_suspect_runs == 2

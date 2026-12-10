@@ -64,6 +64,12 @@ def create_sources_router() -> APIRouter:
             active_counts = SourceRepository.get_active_record_counts(conn)
             summaries: list[SourceSummaryDTO] = []
             for source in sources:
+                if source.active_spec_version is None:
+                    raise SourceNotFoundError(
+                        source.source_id,
+                        f"Active SourceSpec (version None) not found "
+                        f"for source {source.source_id!r}",
+                    )
                 active_spec = SourceSpecRepository.get(
                     conn,
                     source.source_id,
@@ -110,7 +116,7 @@ def create_sources_router() -> APIRouter:
 
         def _load_detail(conn: sqlite3.Connection) -> SourceDetailDTO | None:
             source = SourceRepository.get(conn, source_id)
-            if source is None:
+            if source is None or source.active_spec_version is None:
                 return None
             active_spec = SourceSpecRepository.get(
                 conn,

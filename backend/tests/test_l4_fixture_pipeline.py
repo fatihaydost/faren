@@ -354,6 +354,8 @@ async def _seed_fixture_source(
                 SourceRow(
                     source_id=source_id,
                     name=name,
+                    seed_url=seed_url,
+                    active_spec_version=1,
                     created_at=now,
                     updated_at=now,
                 ),

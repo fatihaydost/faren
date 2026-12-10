@@ -37,7 +37,7 @@ from faren.sources.models import (
     SourceSpec,
 )
 from faren.storage.db import DEFAULT_MIGRATIONS_DIR, Database
-from faren.storage.repositories import SourceRepository, SourceRow, SourceSpecRepository
+from faren.storage.repositories import SourceSpecRepository
 from faren.time import format_sqlite_utc
 
 
@@ -70,6 +70,10 @@ async def test_migration_0003_is_idempotent_and_preserves_existing_0002_rows(
         DEFAULT_MIGRATIONS_DIR / "0002_core_tables.sql",
         pre_0003_dir / "0002_core_tables.sql",
     )
+    up_to_0003_dir = tmp_path / "migrations_0001_0003"
+    up_to_0003_dir.mkdir()
+    for mig_name in ("0001_initial.sql", "0002_core_tables.sql", "0003_llm_budget.sql"):
+        shutil.copy2(DEFAULT_MIGRATIONS_DIR / mig_name, up_to_0003_dir / mig_name)
 
     db = Database(db_path)
     try:
@@ -78,12 +82,7 @@ async def test_migration_0003_is_idempotent_and_preserves_existing_0002_rows(
         assert await db.schema_version() == "0002_core_tables.sql"
 
         seeded_at = datetime(2026, 12, 9, 10, 0, 0, tzinfo=UTC)
-        seeded_source = SourceRow(
-            source_id="src_existing",
-            name="Pre-0003 Source",
-            created_at=seeded_at,
-            updated_at=seeded_at,
-        )
+        seeded_at_str = format_sqlite_utc(seeded_at)
         seeded_spec = SourceSpec(
             version=1,
             fetch_plan=FetchPlan(seed_urls=["https://example.org/grants"]),
@@ -93,25 +92,34 @@ async def test_migration_0003_is_idempotent_and_preserves_existing_0002_rows(
         )
 
         def _seed_0002_rows(conn: sqlite3.Connection) -> None:
-            SourceRepository.insert(conn, seeded_source)
-            SourceSpecRepository.insert(
-                conn, seeded_source.source_id, seeded_spec, created_at=seeded_at
+            conn.execute(
+                """
+                INSERT INTO sources (
+                    source_id, name, active_spec_version, graduation_state, health_state,
+                    baseline_established, consecutive_suspect_runs, created_at, updated_at
+                ) VALUES (?, ?, 1, 'exploring', 'healthy', 0, 0, ?, ?)
+                """,
+                ("src_existing", "Pre-0003 Source", seeded_at_str, seeded_at_str),
             )
+            SourceSpecRepository.insert(conn, "src_existing", seeded_spec, created_at=seeded_at)
 
         await db.run(_seed_0002_rows)
 
-        # Upgrade using the real migrations directory containing 0003_llm_budget.sql.
-        applied_upgrade = await db.initialize()
+        # Upgrade using pinned 0001..0003 migrations dir containing 0003_llm_budget.sql.
+        applied_upgrade = await db.initialize(migrations_dir=up_to_0003_dir)
         assert applied_upgrade == ["0003_llm_budget.sql"]
         assert await db.schema_version() == "0003_llm_budget.sql"
         # Re-running migrations is strictly idempotent.
-        assert await db.initialize() == []
+        assert await db.initialize(migrations_dir=up_to_0003_dir) == []
 
         def _verify_schema_and_preserved_rows(conn: sqlite3.Connection) -> None:
             # Existing 0002 rows are completely intact.
-            loaded_source = SourceRepository.get(conn, "src_existing")
+            loaded_source = conn.execute(
+                "SELECT source_id, name FROM sources WHERE source_id = ?",
+                ("src_existing",),
+            ).fetchone()
             assert loaded_source is not None
-            assert loaded_source.name == "Pre-0003 Source"
+            assert str(loaded_source["name"]) == "Pre-0003 Source"
             loaded_spec = SourceSpecRepository.get(conn, "src_existing", 1)
             assert loaded_spec is not None
             assert loaded_spec.record_key == ["id"]

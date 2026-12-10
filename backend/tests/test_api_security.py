@@ -106,7 +106,7 @@ async def test_health_endpoint_accepts_localhost_and_127_and_reports_wal(tmp_pat
             assert parsed.status == "ok"
             assert parsed.version == __version__
             assert parsed.db_journal_mode == "wal"
-            assert parsed.schema_version == "0003_llm_budget.sql"
+            assert parsed.schema_version == "0004_graduation_explorer.sql"
 
 
 @pytest.mark.parametrize(
@@ -489,6 +489,8 @@ async def test_mutating_post_requires_origin_and_json_content_type(tmp_path: Pat
         source = SourceRow(
             source_id="src_1",
             name="Scholarships",
+            seed_url="http://127.0.0.1:8765/announcements",
+            active_spec_version=1,
             created_at=now,
             updated_at=now,
         )
