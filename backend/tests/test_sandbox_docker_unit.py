@@ -2393,13 +2393,22 @@ async def test_docker_runner_reap_orphans_is_scoped_by_instance_label_sweeps_sta
     stale_b = base_b / "faren-sb-instance-b-keep"
     stale_b.mkdir()
 
-    # Fake container store scoped by instance label (instance A has 3 orphans > 32B stdio cap,
-    # instance B has 1 container that MUST survive instance A's reap).
+    # Fake container store scoped by instance label (instance A has 3 orphans > 32B stdio cap
+    # plus 1 active hex ID; instance B has 1 container that MUST survive).
+    active_hex_id = "deadbeefcafe0004"
+    container_names_by_id: dict[str, str] = {
+        "a1b2c3d4e5f60001": "/faren-sb-orphan_1",
+        "a1b2c3d4e5f60002": "/faren-sb-orphan_2",
+        "a1b2c3d4e5f60003": "/faren-sb-orphan_3",
+        active_hex_id: "/faren-sb-run_active_during_reap",
+        "b9b8b7b6b5b49999": "/faren-sb-instance_b_other",
+    }
     containers_by_instance: dict[str, list[str]] = {
         config_a.instance_id: [
             "a1b2c3d4e5f60001",
             "a1b2c3d4e5f60002",
             "a1b2c3d4e5f60003",
+            active_hex_id,
         ],
         config_b.instance_id: ["b9b8b7b6b5b49999"],
     }
@@ -2421,6 +2430,13 @@ async def test_docker_runner_reap_orphans_is_scoped_by_instance_label_sweeps_sta
             active_proc_holder.append(proc)
             return proc
         if argv[1] == "inspect":
+            fmt = argv[argv.index("--format") + 1]
+            target = argv[-1]
+            if fmt == "{{.Name}}":
+                resolved = container_names_by_id.get(target)
+                if resolved is None:
+                    return _FakeSubprocess(returncode=1, stderr=b"Error: No such object\n")
+                return _FakeSubprocess(returncode=0, stdout=f"{resolved}\n".encode())
             state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
             return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
         if argv[1] == "ps":
@@ -2434,8 +2450,6 @@ async def test_docker_runner_reap_orphans_is_scoped_by_instance_label_sweeps_sta
                 f"label={SANDBOX_INSTANCE_LABEL_KEY}={config_a.instance_id}",
             )
             listed = list(containers_by_instance[config_a.instance_id])
-            # Also echo the active container name to prove active entries are never reaped.
-            listed.append("faren-sb-run_active_during_reap")
             return _FakeSubprocess(returncode=0, stdout=("\n".join(listed) + "\n").encode("utf-8"))
         if argv[1:3] == ("rm", "-f"):
             target = argv[3]
@@ -2460,15 +2474,20 @@ async def test_docker_runner_reap_orphans_is_scoped_by_instance_label_sweeps_sta
         with pytest.raises(FrozenInstanceError):
             report.containers_removed = 99  # type: ignore[misc]
 
-        # All 3 orphan IDs (> 32-byte max_stdio_bytes!) were removed; active & instance B untouched.
+        # All 3 orphan hex IDs (> 32B max_stdio_bytes!) removed; active hex ID & instance B kept.
         assert report == ReapReport(
             containers_removed=3,
             run_dirs_removed=2,
             docker_available=True,
         )
-        assert containers_by_instance[config_a.instance_id] == []
+        assert containers_by_instance[config_a.instance_id] == [active_hex_id]
         assert containers_by_instance[config_b.instance_id] == ["b9b8b7b6b5b49999"]
+        assert ("docker", "inspect", "--format", "{{.Name}}", active_hex_id) in recorded_cmds
+        assert ("docker", "rm", "-f", active_hex_id) not in recorded_cmds
         assert ("docker", "rm", "-f", "faren-sb-run_active_during_reap") not in recorded_cmds
+        assert ("docker", "rm", "-f", "a1b2c3d4e5f60001") in recorded_cmds
+        assert ("docker", "rm", "-f", "a1b2c3d4e5f60002") in recorded_cmds
+        assert ("docker", "rm", "-f", "a1b2c3d4e5f60003") in recorded_cmds
         assert not stale_a1.exists()
         assert not stale_a2.exists()
         assert active_dir.is_dir()
@@ -2642,6 +2661,79 @@ async def test_docker_runner_reap_orphans_is_scoped_by_instance_label_sweeps_sta
     assert stalled_reap_rm.killed is True
     assert stalled_reap_rm.waited is True
     assert not rm_hang_stale.exists()
+
+    # Normal startup reap (no active containers) skips `docker inspect {{.Name}}` completely.
+    startup_cmds: list[tuple[str, ...]] = []
+
+    async def _startup_reap_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        startup_cmds.append(argv)
+        if argv[1] == "ps":
+            return _FakeSubprocess(returncode=0, stdout=b"startup_orphan_01\n")
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Startup reap with no active runs must not run inspect: {argv!r}")
+
+    startup_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=tmp_path / "startup-only-base"),
+        lambda _b: reader,
+        exec_fn=_startup_reap_exec,
+    )
+    startup_report = await startup_runner.reap_orphans()
+    assert startup_report == ReapReport(
+        containers_removed=1,
+        run_dirs_removed=0,
+        docker_available=True,
+    )
+    assert [cmd[1] for cmd in startup_cmds] == ["ps", "rm"]
+
+    # Stalled `docker inspect --format {{.Name}}` during active run fails safe within cli_timeout_s.
+    name_hang_base = tmp_path / "name-inspect-hang-base"
+    name_hang_started = asyncio.Event()
+    stalled_name_inspect = _FakeSubprocess(hang=True)
+
+    async def _stalled_name_inspect_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(hang=True, on_start=name_hang_started.set)
+        if argv[1] == "ps":
+            return _FakeSubprocess(returncode=0, stdout=b"cafebabe12345678\n")
+        if argv[1] == "inspect":
+            return stalled_name_inspect
+        if argv[1:3] == ("rm", "-f"):
+            if argv[3] == "cafebabe12345678":
+                raise AssertionError("Must not rm -f candidate when {{.Name}} inspect timed out")
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected command: {argv!r}")
+
+    name_hang_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=name_hang_base),
+        lambda _b: reader,
+        cli_timeout_s=0.05,
+        exec_fn=_stalled_name_inspect_exec,
+    )
+    name_hang_task = asyncio.create_task(
+        name_hang_runner.run(
+            _make_code_request(bundle, run_id="run_active_name_hang", timeout_s=5.0)
+        )
+    )
+    try:
+        await asyncio.wait_for(name_hang_started.wait(), timeout=1.0)
+        t_name_hang = time.monotonic()
+        name_hang_report = await name_hang_runner.reap_orphans()
+        assert time.monotonic() - t_name_hang < 1.0
+        assert name_hang_report == ReapReport(
+            containers_removed=0,
+            run_dirs_removed=0,
+            docker_available=False,
+        )
+        assert stalled_name_inspect.killed is True
+        assert stalled_name_inspect.waited is True
+    finally:
+        name_hang_task.cancel()
+        await asyncio.gather(name_hang_task, return_exceptions=True)
 
 
 async def test_docker_runner_close_force_removes_active_containers(tmp_path: Path) -> None:

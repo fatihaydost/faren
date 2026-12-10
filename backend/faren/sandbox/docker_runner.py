@@ -885,6 +885,25 @@ class DockerSandboxRunner:
                     or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cid)
                 ):
                     continue
+                if self._active_containers:
+                    name_res = await self._run_helper_cli(
+                        [
+                            self._config.docker_bin,
+                            "inspect",
+                            "--format",
+                            "{{.Name}}",
+                            cid,
+                        ],
+                        label=f"inspecting container name for {cid!r}",
+                    )
+                    if not name_res.ok:
+                        docker_available = False
+                        break
+                    if name_res.returncode != 0:
+                        continue
+                    resolved_name = name_res.stdout.strip().lstrip("/")
+                    if not resolved_name or resolved_name in self._active_containers:
+                        continue
                 rm_res = await self._run_helper_cli(
                     [self._config.docker_bin, "rm", "-f", cid],
                     label=f"reaping orphan container {cid!r}",
