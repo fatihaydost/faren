@@ -21,6 +21,11 @@ import {
 } from "./sseClient";
 
 type HealthResponse = components["schemas"]["HealthResponse"];
+type RecordsListResponse = components["schemas"]["RecordsListResponse"];
+type ChangeEventsListResponse = components["schemas"]["ChangeEventsListResponse"];
+type SourceSummaryDTO = components["schemas"]["SourceSummaryDTO"];
+type SourceDetailDTO = components["schemas"]["SourceDetailDTO"];
+type RunTriggerResponse = components["schemas"]["RunTriggerResponse"];
 
 class MockEventSource implements EventSourceLike {
   readonly url: string;
@@ -122,6 +127,7 @@ function makeHealthResponse(overrides: Partial<HealthResponse> = {}): HealthResp
     version: "0.1.0",
     db_journal_mode: "wal",
     schema_version: "0001_initial",
+    dev_loopback_allow: [],
     ...overrides,
   };
 }
@@ -164,23 +170,280 @@ describe("parseSSEEvent", () => {
     });
   });
 
-  it("parses a valid v: 1 domain event with radar_id and run_id", () => {
+  it("parses a valid v: 1 domain event with radar_id, source_id, and run_id", () => {
     const raw = JSON.stringify({
       v: 1,
       event_id: "01JFA000000000000000000008",
       ts: "2026-12-09T20:06:00Z",
       radar_id: "radar-eu-energy",
-      source_id: null,
+      source_id: "src-01",
       run_id: "run-01",
       type: "run.started",
-      payload: { source_count: 3 },
+      payload: { spec_version: 2, trigger: "manual" },
     });
 
     const parsed = parseSSEEvent(raw);
     expect(parsed).not.toBeNull();
     expect(parsed?.type).toBe("run.started");
     expect(parsed?.radar_id).toBe("radar-eu-energy");
+    expect(parsed?.source_id).toBe("src-01");
     expect(parsed?.run_id).toBe("run-01");
+    if (parsed !== null && parsed.type === "run.started") {
+      const specVersion: number = parsed.payload.spec_version;
+      const trigger: "manual" = parsed.payload.trigger;
+      expect(specVersion).toBe(2);
+      expect(trigger).toBe("manual");
+    }
+  });
+
+  it("narrows SSEEvent.payload by event.type in generated TypeScript types", () => {
+    const diffRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000021",
+      ts: "2026-12-09T20:07:00Z",
+      radar_id: null,
+      source_id: "src-01",
+      run_id: "run-01",
+      type: "diff.computed",
+      payload: {
+        baseline: false,
+        new_count: 3,
+        changed_count: 1,
+        gone_count: 0,
+        bulk_summary: false,
+        quarantined: false,
+      },
+    });
+    const healthChangedRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000022",
+      ts: "2026-12-09T20:07:01Z",
+      radar_id: null,
+      source_id: "src-01",
+      run_id: "run-01",
+      type: "health.changed",
+      payload: {
+        previous_state: "healthy",
+        new_state: "suspect",
+        reason: "record count drop",
+        consecutive_suspect_runs: 1,
+      },
+    });
+    const fetchRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000023",
+      ts: "2026-12-09T20:07:02Z",
+      radar_id: null,
+      source_id: "src-01",
+      run_id: "run-01",
+      type: "fetch.completed",
+      payload: {
+        bundle_id: "bnd-01",
+        document_count: 2,
+        status: "ok",
+        error_code: null,
+      },
+    });
+    const extractRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000024",
+      ts: "2026-12-09T20:07:03Z",
+      radar_id: null,
+      source_id: "src-01",
+      run_id: "run-01",
+      type: "extract.completed",
+      payload: {
+        status: "ok",
+        record_count: 10,
+        fill_rate: 0.9,
+      },
+    });
+    const finishedRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000025",
+      ts: "2026-12-09T20:07:04Z",
+      radar_id: null,
+      source_id: "src-01",
+      run_id: "run-01",
+      type: "run.finished",
+      payload: {
+        status: "ok",
+        records_extracted: 10,
+        changes_detected: 4,
+        health_state: "healthy",
+        is_stale: false,
+        duration_ms: 88.5,
+      },
+    });
+
+    const parsedEvents = [diffRaw, healthChangedRaw, fetchRaw, extractRaw, finishedRaw].map(
+      (raw) => {
+        const parsed = parseSSEEvent(raw);
+        expect(parsed).not.toBeNull();
+        return parsed as SSEEvent;
+      },
+    );
+
+    let sawDiff = false;
+    let sawHealth = false;
+    let sawFetch = false;
+    let sawExtract = false;
+    let sawFinished = false;
+
+    for (const event of parsedEvents) {
+      // Compile-time narrowing checks (tsc --noEmit fails if payload were Record<string, unknown>)
+      if (event.type === "diff.computed") {
+        const n: number = event.payload.new_count;
+        const q: boolean = event.payload.quarantined;
+        expect(n).toBe(3);
+        expect(q).toBe(false);
+        sawDiff = true;
+      } else if (event.type === "health.changed") {
+        const s: string = event.payload.new_state;
+        const c: number = event.payload.consecutive_suspect_runs;
+        expect(s).toBe("suspect");
+        expect(c).toBe(1);
+        sawHealth = true;
+      } else if (event.type === "fetch.completed") {
+        const status: "ok" | "fetch_error" = event.payload.status;
+        const docs: number = event.payload.document_count;
+        expect(status).toBe("ok");
+        expect(docs).toBe(2);
+        sawFetch = true;
+      } else if (event.type === "extract.completed") {
+        const rate: number = event.payload.fill_rate;
+        expect(rate).toBe(0.9);
+        sawExtract = true;
+      } else if (event.type === "run.finished") {
+        const dur: number = event.payload.duration_ms;
+        const stale: boolean = event.payload.is_stale;
+        expect(dur).toBe(88.5);
+        expect(stale).toBe(false);
+        sawFinished = true;
+      }
+    }
+
+    expect([sawDiff, sawHealth, sawFetch, sawExtract, sawFinished]).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+
+    // Compile-time checks on frozen cursor-paginated M1 DTOs in generated.ts
+    const sampleRecordsPage: RecordsListResponse = {
+      source_id: "src-01",
+      is_stale: false,
+      records: [],
+      total_count: 0,
+      next_cursor: null,
+    };
+    const sampleChangesPage: ChangeEventsListResponse = {
+      source_id: "src-01",
+      events: [],
+      total_count: 0,
+      next_cursor: "cur-1",
+    };
+    const sampleSummaryStatus: SourceSummaryDTO["last_run_status"] = "fetch_error";
+    const sampleDetailStatus: SourceDetailDTO["last_run_status"] = "running";
+    const sampleTriggerStatus: RunTriggerResponse["status"] = "interrupted";
+    const sampleDevAllow: HealthResponse["dev_loopback_allow"] = [];
+    expect(sampleRecordsPage.next_cursor).toBeNull();
+    expect(sampleChangesPage.next_cursor).toBe("cur-1");
+    expect(sampleSummaryStatus).toBe("fetch_error");
+    expect(sampleDetailStatus).toBe("running");
+    expect(sampleTriggerStatus).toBe("interrupted");
+    expect(sampleDevAllow).toEqual([]);
+
+    // Runtime parseSSEEvent rejects diff.computed missing new_count
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000026",
+          ts: "2026-12-09T20:07:05Z",
+          radar_id: null,
+          source_id: "src-01",
+          run_id: "run-01",
+          type: "diff.computed",
+          payload: {
+            baseline: false,
+            changed_count: 0,
+            gone_count: 0,
+            bulk_summary: false,
+            quarantined: false,
+          },
+        }),
+      ),
+    ).toBeNull();
+
+    // Runtime parseSSEEvent rejects non-heartbeat missing source_id or run_id
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000027",
+          ts: "2026-12-09T20:07:06Z",
+          radar_id: "rad-01",
+          source_id: null,
+          run_id: "run-01",
+          type: "run.started",
+          payload: { spec_version: 1, trigger: "manual" },
+        }),
+      ),
+    ).toBeNull();
+
+    // Runtime parseSSEEvent rejects system.heartbeat with non-null context IDs
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000028",
+          ts: "2026-12-09T20:07:07Z",
+          radar_id: "rad-01",
+          source_id: null,
+          run_id: null,
+          type: "system.heartbeat",
+          payload: { seq: 1, server_time: "2026-12-09T20:07:07Z" },
+        }),
+      ),
+    ).toBeNull();
+
+    // Runtime parseSSEEvent rejects invalid extract.completed fill_rate or invalid health state
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000029",
+          ts: "2026-12-09T20:07:08Z",
+          radar_id: null,
+          source_id: "src-01",
+          run_id: "run-01",
+          type: "extract.completed",
+          payload: { status: "ok", record_count: 1, fill_rate: 1.5 },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000030",
+          ts: "2026-12-09T20:07:09Z",
+          radar_id: null,
+          source_id: "src-01",
+          run_id: "run-01",
+          type: "health.changed",
+          payload: {
+            previous_state: "healthy",
+            new_state: "invalid_state",
+            reason: "bad",
+            consecutive_suspect_runs: 1,
+          },
+        }),
+      ),
+    ).toBeNull();
   });
 
   it("rejects malformed JSON and non-object JSON payloads", () => {
@@ -242,17 +505,33 @@ describe("parseHeartbeatPayload", () => {
 });
 
 describe("parseHealthResponse", () => {
-  it("parses valid HealthResponse payloads including null schema_version", () => {
+  it("parses valid HealthResponse payloads including null schema_version and optional/present dev_loopback_allow", () => {
     expect(parseHealthResponse(makeHealthResponse())).toEqual(makeHealthResponse());
     expect(parseHealthResponse(makeHealthResponse({ schema_version: null }))).toEqual(
       makeHealthResponse({ schema_version: null }),
     );
+    expect(
+      parseHealthResponse({
+        status: "ok",
+        version: "0.1.0",
+        db_journal_mode: "wal",
+        schema_version: "0001_initial",
+      }),
+    ).toEqual(makeHealthResponse({ dev_loopback_allow: [] }));
+    expect(
+      parseHealthResponse(makeHealthResponse({ dev_loopback_allow: ["127.0.0.1:8765"] })),
+    ).toEqual(makeHealthResponse({ dev_loopback_allow: ["127.0.0.1:8765"] }));
   });
 
   it("rejects malformed health payloads", () => {
     expect(parseHealthResponse(null)).toBeNull();
     expect(parseHealthResponse({ ...makeHealthResponse(), status: "degraded" })).toBeNull();
     expect(parseHealthResponse({ ...makeHealthResponse(), db_journal_mode: 123 })).toBeNull();
+    expect(
+      parseHealthResponse({ ...makeHealthResponse(), dev_loopback_allow: "127.0.0.1:8765" }),
+    ).toBeNull();
+    expect(parseHealthResponse({ ...makeHealthResponse(), dev_loopback_allow: [123] })).toBeNull();
+    expect(parseHealthResponse({ ...makeHealthResponse(), dev_loopback_allow: null })).toBeNull();
   });
 });
 
@@ -395,10 +674,10 @@ describe("createSSEConnection", () => {
         event_id: "01JFA000000000000000000012",
         ts: "2026-12-09T20:12:00Z",
         radar_id: "radar-01",
-        source_id: null,
+        source_id: "src-01",
         run_id: "run-01",
         type: "run.started",
-        payload: { trigger: "manual" },
+        payload: { spec_version: 1, trigger: "manual" },
       }),
     );
 
@@ -617,10 +896,10 @@ describe("createSSEConnection", () => {
         event_id: "01JFA000000000000000000499",
         ts: "2026-12-09T20:30:00Z",
         radar_id: "radar-01",
-        source_id: null,
+        source_id: "src-01",
         run_id: "run-01",
         type: "run.started",
-        payload: {},
+        payload: { spec_version: 1, trigger: "manual" },
       }),
     );
     vi.advanceTimersByTime(10_000);

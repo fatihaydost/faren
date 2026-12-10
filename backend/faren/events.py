@@ -1,0 +1,546 @@
+"""Domain-level discriminated SSEEvent contracts, factories, and EventPublisher protocol."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal, Protocol, runtime_checkable
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationInfo,
+    field_validator,
+)
+
+from faren.ids import _DEFAULT_ULID, ULID_LENGTH, ULID_PATTERN, is_valid_ulid, new_ulid
+from faren.radar.models import HealthState, RunStatus
+from faren.time import UtcDatetime, validate_utc_datetime
+
+_EPOCH: datetime = datetime(1970, 1, 1, tzinfo=UTC)
+
+SSEEventType = Literal[
+    "system.heartbeat",
+    "run.started",
+    "fetch.completed",
+    "extract.completed",
+    "diff.computed",
+    "health.changed",
+    "run.finished",
+]
+
+FetchEventStatus = Literal["ok", "fetch_error"]
+ExtractEventStatus = Literal["ok", "extractor_error", "validation_error", "timeout"]
+RunTriggerKind = Literal["manual"]
+
+
+def _datetime_to_epoch_ms(dt: datetime) -> int:
+    delta = dt - _EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000 + delta.microseconds // 1_000
+
+
+def _require_non_blank(value: str, field_name: str) -> str:
+    if not value.strip():
+        raise ValueError(f"{field_name} must not be empty or whitespace-only")
+    return value
+
+
+def _reject_bool_and_non_finite(value: Any) -> Any:
+    if isinstance(value, bool):
+        raise ValueError("Boolean value is not allowed for numeric field")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Numeric field must be finite")
+    return value
+
+
+def _resolve_ts_and_event_id(
+    *,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> tuple[datetime, str]:
+    if now is None:
+        ts = datetime.now(UTC)
+        resolved_id = (
+            event_id if event_id is not None else _DEFAULT_ULID.generate(_datetime_to_epoch_ms(ts))
+        )
+        return ts, resolved_id
+
+    ts = validate_utc_datetime(now)
+    resolved_id = event_id if event_id is not None else new_ulid(_datetime_to_epoch_ms(ts))
+    return ts, resolved_id
+
+
+class HeartbeatPayload(BaseModel):
+    """Typed payload for ``system.heartbeat`` SSE events (spec §3.9)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    seq: int = Field(..., ge=1)
+    server_time: UtcDatetime
+
+    @field_validator("seq", mode="before")
+    @classmethod
+    def _reject_bool_seq(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class RunStartedPayload(BaseModel):
+    """Typed payload for ``run.started`` SSE events."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    spec_version: int = Field(..., ge=1)
+    trigger: RunTriggerKind = "manual"
+
+    @field_validator("spec_version", mode="before")
+    @classmethod
+    def _reject_bool_spec_version(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class FetchCompletedPayload(BaseModel):
+    """Typed payload for ``fetch.completed`` SSE events."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    bundle_id: str | None = None
+    document_count: int = Field(..., ge=0)
+    status: FetchEventStatus
+    error_code: str | None = None
+
+    @field_validator("document_count", mode="before")
+    @classmethod
+    def _reject_bool_document_count(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+    @field_validator("bundle_id", "error_code")
+    @classmethod
+    def _validate_optional_strings(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+
+class ExtractCompletedPayload(BaseModel):
+    """Typed payload for ``extract.completed`` SSE events."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: ExtractEventStatus
+    record_count: int = Field(..., ge=0)
+    fill_rate: float = Field(..., ge=0.0, le=1.0, allow_inf_nan=False)
+
+    @field_validator("record_count", "fill_rate", mode="before")
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class DiffComputedPayload(BaseModel):
+    """Typed payload for ``diff.computed`` SSE events."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    baseline: bool
+    new_count: int = Field(..., ge=0)
+    changed_count: int = Field(..., ge=0)
+    gone_count: int = Field(..., ge=0)
+    bulk_summary: bool
+    quarantined: bool
+
+    @field_validator("new_count", "changed_count", "gone_count", mode="before")
+    @classmethod
+    def _validate_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class HealthChangedPayload(BaseModel):
+    """Typed payload for ``health.changed`` SSE events."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    previous_state: HealthState
+    new_state: HealthState
+    reason: str = Field(..., min_length=1)
+    consecutive_suspect_runs: int = Field(..., ge=0)
+
+    @field_validator("reason")
+    @classmethod
+    def _validate_reason(cls, value: str) -> str:
+        return _require_non_blank(value, "reason")
+
+    @field_validator("consecutive_suspect_runs", mode="before")
+    @classmethod
+    def _validate_consecutive_suspect_runs(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class RunFinishedPayload(BaseModel):
+    """Typed payload for ``run.finished`` SSE events."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: RunStatus
+    records_extracted: int = Field(..., ge=0)
+    changes_detected: int = Field(..., ge=0)
+    health_state: HealthState
+    is_stale: bool
+    duration_ms: float = Field(..., ge=0.0, allow_inf_nan=False)
+
+    @field_validator("records_extracted", "changes_detected", "duration_ms", mode="before")
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class _BaseSSEEvent(BaseModel):
+    """Shared immutable envelope for all version-1 SSE events."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    v: Literal[1] = 1
+    event_id: str = Field(..., min_length=ULID_LENGTH, max_length=ULID_LENGTH, pattern=ULID_PATTERN)
+    ts: UtcDatetime
+    radar_id: str | None = None
+
+    @field_validator("v", mode="before")
+    @classmethod
+    def _reject_bool_version(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean value is not allowed for v")
+        return value
+
+    @field_validator("event_id")
+    @classmethod
+    def _validate_event_id(cls, value: str) -> str:
+        if not is_valid_ulid(value):
+            raise ValueError(
+                f"event_id {value!r} must be a canonical 26-char uppercase Crockford Base32 ULID"
+            )
+        return value
+
+    @field_validator("radar_id")
+    @classmethod
+    def _validate_radar_id(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "radar_id")
+        return value
+
+
+class _DomainSSEEvent(_BaseSSEEvent):
+    """Shared immutable envelope for source/run-scoped M1 domain SSE events."""
+
+    source_id: str = Field(..., min_length=1)
+    run_id: str = Field(..., min_length=1)
+
+    @field_validator("source_id", "run_id")
+    @classmethod
+    def _validate_required_ids(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "identifier")
+
+
+class SystemHeartbeatEvent(_BaseSSEEvent):
+    """Typed ``system.heartbeat`` SSE event envelope."""
+
+    radar_id: None = None
+    source_id: None = None
+    run_id: None = None
+    type: Literal["system.heartbeat"] = "system.heartbeat"
+    payload: HeartbeatPayload
+
+
+class RunStartedEvent(_DomainSSEEvent):
+    """Typed ``run.started`` SSE event envelope."""
+
+    type: Literal["run.started"] = "run.started"
+    payload: RunStartedPayload
+
+
+class FetchCompletedEvent(_DomainSSEEvent):
+    """Typed ``fetch.completed`` SSE event envelope."""
+
+    type: Literal["fetch.completed"] = "fetch.completed"
+    payload: FetchCompletedPayload
+
+
+class ExtractCompletedEvent(_DomainSSEEvent):
+    """Typed ``extract.completed`` SSE event envelope."""
+
+    type: Literal["extract.completed"] = "extract.completed"
+    payload: ExtractCompletedPayload
+
+
+class DiffComputedEvent(_DomainSSEEvent):
+    """Typed ``diff.computed`` SSE event envelope."""
+
+    type: Literal["diff.computed"] = "diff.computed"
+    payload: DiffComputedPayload
+
+
+class HealthChangedEvent(_DomainSSEEvent):
+    """Typed ``health.changed`` SSE event envelope."""
+
+    type: Literal["health.changed"] = "health.changed"
+    payload: HealthChangedPayload
+
+
+class RunFinishedEvent(_DomainSSEEvent):
+    """Typed ``run.finished`` SSE event envelope."""
+
+    type: Literal["run.finished"] = "run.finished"
+    payload: RunFinishedPayload
+
+
+SSEEvent = Annotated[
+    SystemHeartbeatEvent
+    | RunStartedEvent
+    | FetchCompletedEvent
+    | ExtractCompletedEvent
+    | DiffComputedEvent
+    | HealthChangedEvent
+    | RunFinishedEvent,
+    Field(discriminator="type"),
+]
+
+_SSE_EVENT_ADAPTER: TypeAdapter[SSEEvent] = TypeAdapter(SSEEvent)
+
+
+@runtime_checkable
+class EventPublisher(Protocol):
+    """Domain-layer publisher interface for typed SSE events."""
+
+    def publish(self, event: SSEEvent) -> int:
+        """Publish an ``SSEEvent`` to subscribers and return the number of deliveries."""
+        ...
+
+
+def parse_sse_event(
+    data: str | bytes | bytearray | Mapping[str, Any] | SSEEvent,
+) -> SSEEvent:
+    """Validate JSON text/bytes or a Python mapping into its concrete ``SSEEvent`` model."""
+    if isinstance(data, (str, bytes, bytearray)):
+        return _SSE_EVENT_ADAPTER.validate_json(data)
+    return _SSE_EVENT_ADAPTER.validate_python(data)
+
+
+def make_heartbeat_event(
+    seq: int,
+    *,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> SystemHeartbeatEvent:
+    """Build a spec §3.9 ``system.heartbeat`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return SystemHeartbeatEvent(
+        event_id=resolved_id,
+        ts=ts,
+        payload=HeartbeatPayload(seq=seq, server_time=ts),
+    )
+
+
+def make_run_started_event(
+    source_id: str,
+    run_id: str,
+    *,
+    spec_version: int,
+    trigger: RunTriggerKind = "manual",
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> RunStartedEvent:
+    """Build a typed ``run.started`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return RunStartedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=RunStartedPayload(spec_version=spec_version, trigger=trigger),
+    )
+
+
+def make_fetch_completed_event(
+    source_id: str,
+    run_id: str,
+    *,
+    status: FetchEventStatus,
+    document_count: int,
+    bundle_id: str | None = None,
+    error_code: str | None = None,
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> FetchCompletedEvent:
+    """Build a typed ``fetch.completed`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return FetchCompletedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=FetchCompletedPayload(
+            bundle_id=bundle_id,
+            document_count=document_count,
+            status=status,
+            error_code=error_code,
+        ),
+    )
+
+
+def make_extract_completed_event(
+    source_id: str,
+    run_id: str,
+    *,
+    status: ExtractEventStatus,
+    record_count: int,
+    fill_rate: float,
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> ExtractCompletedEvent:
+    """Build a typed ``extract.completed`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return ExtractCompletedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=ExtractCompletedPayload(
+            status=status,
+            record_count=record_count,
+            fill_rate=fill_rate,
+        ),
+    )
+
+
+def make_diff_computed_event(
+    source_id: str,
+    run_id: str,
+    *,
+    baseline: bool,
+    new_count: int,
+    changed_count: int,
+    gone_count: int,
+    bulk_summary: bool,
+    quarantined: bool,
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> DiffComputedEvent:
+    """Build a typed ``diff.computed`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return DiffComputedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=DiffComputedPayload(
+            baseline=baseline,
+            new_count=new_count,
+            changed_count=changed_count,
+            gone_count=gone_count,
+            bulk_summary=bulk_summary,
+            quarantined=quarantined,
+        ),
+    )
+
+
+def make_health_changed_event(
+    source_id: str,
+    run_id: str,
+    *,
+    previous_state: HealthState,
+    new_state: HealthState,
+    reason: str,
+    consecutive_suspect_runs: int,
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> HealthChangedEvent:
+    """Build a typed ``health.changed`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return HealthChangedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=HealthChangedPayload(
+            previous_state=previous_state,
+            new_state=new_state,
+            reason=reason,
+            consecutive_suspect_runs=consecutive_suspect_runs,
+        ),
+    )
+
+
+def make_run_finished_event(
+    source_id: str,
+    run_id: str,
+    *,
+    status: RunStatus,
+    records_extracted: int,
+    changes_detected: int,
+    health_state: HealthState,
+    is_stale: bool,
+    duration_ms: float,
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> RunFinishedEvent:
+    """Build a typed ``run.finished`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return RunFinishedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=RunFinishedPayload(
+            status=status,
+            records_extracted=records_extracted,
+            changes_detected=changes_detected,
+            health_state=health_state,
+            is_stale=is_stale,
+            duration_ms=duration_ms,
+        ),
+    )
+
+
+__all__ = [
+    "DiffComputedEvent",
+    "DiffComputedPayload",
+    "EventPublisher",
+    "ExtractCompletedEvent",
+    "ExtractCompletedPayload",
+    "ExtractEventStatus",
+    "FetchCompletedEvent",
+    "FetchCompletedPayload",
+    "FetchEventStatus",
+    "HealthChangedEvent",
+    "HealthChangedPayload",
+    "HeartbeatPayload",
+    "RunFinishedEvent",
+    "RunFinishedPayload",
+    "RunStartedEvent",
+    "RunStartedPayload",
+    "RunTriggerKind",
+    "SSEEvent",
+    "SSEEventType",
+    "SystemHeartbeatEvent",
+    "make_diff_computed_event",
+    "make_extract_completed_event",
+    "make_fetch_completed_event",
+    "make_health_changed_event",
+    "make_heartbeat_event",
+    "make_run_finished_event",
+    "make_run_started_event",
+    "parse_sse_event",
+]

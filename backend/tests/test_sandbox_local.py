@@ -24,9 +24,16 @@ from faren.sandbox import (
     SandboxRunner,
     SandboxRunResult,
     SandboxStatus,
+    SnapshotReader,
 )
 from faren.sandbox import base as sandbox_base
-from faren.sources.models import CapturedXHR, SnapshotBundle, SnapshotDoc
+from faren.sources.models import (
+    BuiltinExtractorRef,
+    CapturedXHR,
+    ExtractorCode,
+    SnapshotBundle,
+    SnapshotDoc,
+)
 from faren.testing import LocalTestRunner, LogCallback
 from faren.testing import local_runner as local_runner_module
 
@@ -45,7 +52,7 @@ def _sample_snapshot() -> SnapshotBundle:
                 content_type="text/html; charset=utf-8",
                 status_code=200,
                 sha256=_SAMPLE_SHA256,
-                raw_bytes_path="/in/doc_0.html",
+                raw_bytes_path="docs/0.html",
                 captured_xhr=[
                     CapturedXHR(
                         url="https://example.org/api/grants.json",
@@ -53,7 +60,7 @@ def _sample_snapshot() -> SnapshotBundle:
                         status_code=200,
                         content_type="application/json",
                         body_sha256="b" * 64,
-                        raw_bytes_path="/in/xhr_0.json",
+                        raw_bytes_path="xhr/0.json",
                     )
                 ],
             )
@@ -64,7 +71,7 @@ def _sample_snapshot() -> SnapshotBundle:
 def _sample_request(**overrides: Any) -> SandboxRequest:
     defaults: dict[str, Any] = {
         "run_id": "run_01JEXAMPLE00000000000001",
-        "extractor_code": _SAMPLE_CODE,
+        "extractor": ExtractorCode(source=_SAMPLE_CODE),
         "snapshot": _sample_snapshot(),
     }
     defaults.update(overrides)
@@ -108,6 +115,7 @@ def test_sandbox_request_and_result_match_adr_001_and_reject_invalid_bounds() ->
     assert SandboxRunResult is sandbox_base.SandboxRunResult
     assert SandboxRunner is sandbox_base.SandboxRunner
     assert SandboxConfigurationError is sandbox_base.SandboxConfigurationError
+    assert SnapshotReader is sandbox_base.SnapshotReader
     assert LocalTestRunner is local_runner_module.LocalTestRunner
 
     # Exact 1:1 ADR-001 §7 literal unions (C3).
@@ -122,12 +130,26 @@ def test_sandbox_request_and_result_match_adr_001_and_reject_invalid_bounds() ->
     )
     assert get_args(SandboxLogLevel) == ("debug", "info", "warn", "error")
 
-    # SandboxRequest defaults & JSON round-trip.
+    # SandboxRequest defaults, frozen immutability, and JSON round-trip (code + builtin).
     req = _sample_request()
     assert req.timeout_s == DEFAULT_TIMEOUT_S == 30.0
     assert req.max_output_bytes == DEFAULT_MAX_OUTPUT_BYTES == 10_485_760
     assert req.max_records == DEFAULT_MAX_RECORDS == 10_000
+    assert isinstance(req.extractor, ExtractorCode)
     assert SandboxRequest.model_validate_json(req.model_dump_json()) == req
+
+    builtin_req = _sample_request(
+        extractor=BuiltinExtractorRef(builtin_id="fixture_announcements_v1")
+    )
+    assert isinstance(builtin_req.extractor, BuiltinExtractorRef)
+    reloaded_builtin_req = SandboxRequest.model_validate_json(builtin_req.model_dump_json())
+    assert reloaded_builtin_req == builtin_req
+    assert isinstance(reloaded_builtin_req.extractor, BuiltinExtractorRef)
+
+    with pytest.raises(ValidationError):
+        req.run_id = "run_mutated"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        req.extractor = BuiltinExtractorRef(builtin_id="other")  # type: ignore[misc]
 
     # All 7 ADR-001 §7 statuses and oom_killed / stderr_tail fields round-trip cleanly.
     for status in get_args(SandboxStatus):
@@ -177,11 +199,16 @@ def test_sandbox_request_and_result_match_adr_001_and_reject_invalid_bounds() ->
             with pytest.raises(ValidationError):
                 _sample_request(**{field_name: bad_val})
 
-    # Reject empty / whitespace-only run_id and extractor_code.
-    for field_name in ("run_id", "extractor_code"):
-        for blank in ("", "   ", "\t\n"):
-            with pytest.raises(ValidationError):
-                _sample_request(**{field_name: blank})
+    # Reject empty / whitespace-only run_id and ExtractorCode.source, and legacy extractor_code.
+    for blank in ("", "   ", "\t\n"):
+        with pytest.raises(ValidationError):
+            _sample_request(run_id=blank)
+        with pytest.raises(ValidationError):
+            _sample_request(extractor=ExtractorCode(source=blank))
+    with pytest.raises(ValidationError):
+        SandboxRequest.model_validate(
+            {**_sample_request().model_dump(), "extractor_code": _SAMPLE_CODE}
+        )
 
     # Reject invalid bounds, bools, and NaN/Inf on SandboxRunResult.
     with pytest.raises(ValidationError):
@@ -248,14 +275,14 @@ async def test_local_test_runner_executes_registered_callable_and_returns_record
     assert result.records[0]["title"] == "Merit Grant"
 
     # Empty record list is valid.
-    empty_res = await runner.run(_sample_request(extractor_code="empty"))
+    empty_res = await runner.run(_sample_request(extractor=ExtractorCode(source="empty")))
     assert empty_res.status == "ok"
     assert empty_res.records == []
 
     # Async callable with log callback via register().
     async_code = "def extract(bundle):\n    return [{'async': True}]\n"
     runner.register(async_code, async_logging_extractor)
-    async_result = await runner.run(_sample_request(extractor_code=async_code))
+    async_result = await runner.run(_sample_request(extractor=ExtractorCode(source=async_code)))
     assert async_result.status == "ok"
     assert async_result.exit_code == 0
     assert async_result.records == [{"id": "grant-2", "count": 1}]
@@ -285,11 +312,11 @@ async def test_local_test_runner_refuses_unregistered_code_without_exec() -> Non
         "def extract(bundle):\n    raise AssertionError('arbitrary code must never execute')\n"
     )
     with pytest.raises(SandboxConfigurationError):
-        await runner.run(_sample_request(extractor_code=unregistered_code))
+        await runner.run(_sample_request(extractor=ExtractorCode(source=unregistered_code)))
 
     # Exact string match only: trailing whitespace variant must also be refused.
     with pytest.raises(SandboxConfigurationError):
-        await runner.run(_sample_request(extractor_code=_SAMPLE_CODE + "\n"))
+        await runner.run(_sample_request(extractor=ExtractorCode(source=_SAMPLE_CODE + "\n")))
 
     _assert_sandbox_and_testing_have_no_dynamic_exec_or_forbidden_imports()
 
@@ -347,7 +374,9 @@ async def test_local_test_runner_enforces_timeout_max_records_and_oversized_outp
     )
 
     # 1. Timeout enforcement on slow async callable.
-    timeout_res = await runner.run(_sample_request(extractor_code="slow", timeout_s=0.05))
+    timeout_res = await runner.run(
+        _sample_request(extractor=ExtractorCode(source="slow"), timeout_s=0.05)
+    )
     assert timeout_res.status == "timeout"
     assert timeout_res.records == []
     assert timeout_res.oom_killed is False
@@ -356,11 +385,15 @@ async def test_local_test_runner_enforces_timeout_max_records_and_oversized_outp
     assert "timed out" in timeout_res.stderr_tail.lower()
 
     # 2. max_records exact boundary passes; exceeding returns validation_error.
-    exact_rec_res = await runner.run(_sample_request(extractor_code="many", max_records=5))
+    exact_rec_res = await runner.run(
+        _sample_request(extractor=ExtractorCode(source="many"), max_records=5)
+    )
     assert exact_rec_res.status == "ok"
     assert len(exact_rec_res.records) == 5
 
-    max_rec_res = await runner.run(_sample_request(extractor_code="many", max_records=3))
+    max_rec_res = await runner.run(
+        _sample_request(extractor=ExtractorCode(source="many"), max_records=3)
+    )
     assert max_rec_res.status == "validation_error"
     assert max_rec_res.records == []
     assert max_rec_res.oom_killed is False
@@ -368,13 +401,15 @@ async def test_local_test_runner_enforces_timeout_max_records_and_oversized_outp
 
     # 3. max_output_bytes exact boundary passes; 1 byte smaller returns oversized_output.
     exact_bytes_res = await runner.run(
-        _sample_request(extractor_code="large", max_output_bytes=large_exact_bytes)
+        _sample_request(extractor=ExtractorCode(source="large"), max_output_bytes=large_exact_bytes)
     )
     assert exact_bytes_res.status == "ok"
     assert exact_bytes_res.records == large_records
 
     oversized_res = await runner.run(
-        _sample_request(extractor_code="large", max_output_bytes=large_exact_bytes - 1)
+        _sample_request(
+            extractor=ExtractorCode(source="large"), max_output_bytes=large_exact_bytes - 1
+        )
     )
     assert oversized_res.status == "oversized_output"
     assert oversized_res.records == []
@@ -391,7 +426,7 @@ async def test_local_test_runner_enforces_timeout_max_records_and_oversized_outp
         "cyclic",
         "huge_int",
     ):
-        res = await runner.run(_sample_request(extractor_code=code))
+        res = await runner.run(_sample_request(extractor=ExtractorCode(source=code)))
         assert res.status == "validation_error", f"expected validation_error for {code}"
         assert res.records == []
         assert res.stderr_tail != ""
@@ -402,8 +437,11 @@ async def test_local_test_runner_isolates_snapshot_mutation_and_captures_extract
         snapshot: SnapshotBundle, log: LogCallback
     ) -> list[dict[str, Any]]:
         log("warn", "about to mutate snapshot and crash")
-        snapshot.bundle_id = "mutated_bundle"
-        snapshot.documents[0].url = "https://mutated.example/evil"
+        # Frozen model attributes cannot be reassigned, while container lists are deep-copied.
+        with pytest.raises(ValidationError):
+            snapshot.bundle_id = "mutated_bundle"  # type: ignore[misc]
+        with pytest.raises(ValidationError):
+            snapshot.documents[0].url = "https://mutated.example/evil"  # type: ignore[misc]
         snapshot.documents[0].captured_xhr.clear()
         snapshot.documents.clear()
         raise RuntimeError("boom: selector .grant-row missing")
@@ -435,7 +473,10 @@ async def test_local_test_runner_isolates_snapshot_mutation_and_captures_extract
     before_json = original_snapshot.model_dump_json()
 
     result = await runner.run(
-        _sample_request(extractor_code="mutate_and_fail", snapshot=original_snapshot)
+        _sample_request(
+            extractor=ExtractorCode(source="mutate_and_fail"),
+            snapshot=original_snapshot,
+        )
     )
     assert result.status == "extractor_error"
     assert result.records == []
@@ -456,19 +497,153 @@ async def test_local_test_runner_isolates_snapshot_mutation_and_captures_extract
     assert len(original_snapshot.documents[0].captured_xhr) == 1
 
     # Long stderr_tail is truncated to max_stderr_tail_chars while preserving the tail.
-    huge_res = await runner.run(_sample_request(extractor_code="huge_err"))
+    huge_res = await runner.run(_sample_request(extractor=ExtractorCode(source="huge_err")))
     assert huge_res.status == "extractor_error"
     assert len(huge_res.stderr_tail) <= 128
     assert "TAIL_MARKER_END" in huge_res.stderr_tail
 
     # Extractor-raised TimeoutError is classified as extractor_error, not sandbox timeout.
-    internal_timeout_res = await runner.run(_sample_request(extractor_code="internal_timeout"))
+    internal_timeout_res = await runner.run(
+        _sample_request(extractor=ExtractorCode(source="internal_timeout"))
+    )
     assert internal_timeout_res.status == "extractor_error"
     assert "internal parser timeout" in internal_timeout_res.stderr_tail
 
     # Caller cancellation propagates cleanly (never swallowed as extractor_error).
-    task = asyncio.create_task(runner.run(_sample_request(extractor_code="cancellable")))
+    task = asyncio.create_task(
+        runner.run(_sample_request(extractor=ExtractorCode(source="cancellable")))
+    )
     await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+async def test_local_test_runner_rejects_builtin_extractor_ref() -> None:
+    def registered(snapshot: SnapshotBundle) -> list[dict[str, Any]]:
+        return [{"ok": True}]
+
+    runner = LocalTestRunner({"fixture_announcements_v1": registered})
+    builtin_request = _sample_request(
+        extractor=BuiltinExtractorRef(builtin_id="fixture_announcements_v1")
+    )
+    with pytest.raises(SandboxConfigurationError, match="ExtractorCode|builtin"):
+        await runner.run(builtin_request)
+
+
+def test_snapshot_reader_reads_bytes_text_rejects_unsafe_paths_and_is_immutable() -> None:
+    bundle = _sample_snapshot()
+    doc = bundle.documents[0]
+    xhr = doc.captured_xhr[0]
+    calls: list[str] = []
+
+    raw_files = {
+        "docs/0.html": "<h1>Merhaba Dünya</h1>".encode(),
+        "xhr/0.json": b'{"items":[1,2]}',
+    }
+
+    def _loader(rel_path: str) -> bytes:
+        calls.append(rel_path)
+        return raw_files[rel_path]
+
+    reader = SnapshotReader(bundle=bundle, bytes_loader=_loader)
+    assert reader.bundle == bundle
+    assert reader.read_bytes(doc) == raw_files["docs/0.html"]
+    assert reader.read_bytes("docs/0.html") == raw_files["docs/0.html"]
+    assert reader.read_bytes(xhr) == raw_files["xhr/0.json"]
+    assert reader.read_text(doc) == "<h1>Merhaba Dünya</h1>"
+    assert reader.read_text("xhr/0.json", encoding="utf-8") == '{"items":[1,2]}'
+    assert calls == ["docs/0.html", "docs/0.html", "xhr/0.json", "docs/0.html", "xhr/0.json"]
+
+    # Unsafe paths must be rejected BEFORE calling bytes_loader.
+    calls_before = len(calls)
+    for bad_path in ("../escape.bin", "/etc/passwd", "docs\\0.html", "C:foo.bin", "./docs/0.html"):
+        with pytest.raises(ValueError):
+            reader.read_bytes(bad_path)
+        with pytest.raises(ValueError):
+            reader.read_text(bad_path)
+    assert len(calls) == calls_before
+
+    # Reader is immutable and isolates its bundle copy from external list mutations.
+    with pytest.raises(AttributeError):
+        reader.bundle = bundle  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        del reader.bundle
+    reader.bundle.documents.clear()
+    assert len(bundle.documents) == 1
+
+    # SnapshotReader.from_mapping copies input dict and raises FileNotFoundError on missing path.
+    mutable_files = {"docs/0.html": b"<p>ok</p>"}
+    mapped_reader = SnapshotReader.from_mapping(bundle, mutable_files)
+    mutable_files["docs/0.html"] = b"<p>mutated</p>"
+    assert mapped_reader.read_text(doc) == "<p>ok</p>"
+    with pytest.raises(FileNotFoundError):
+        mapped_reader.read_bytes("docs/missing.html")
+
+
+async def test_local_test_runner_supports_snapshot_bytes_via_snapshot_reader() -> None:
+    def reader_extractor(reader: SnapshotReader, log: LogCallback) -> list[dict[str, Any]]:
+        doc = reader.bundle.documents[0]
+        html = reader.read_text(doc)
+        xhr_raw = reader.read_bytes(doc.captured_xhr[0])
+        log("info", f"read {len(html)} chars")
+        # Mutating reader.bundle.documents must not leak back to caller's SnapshotBundle.
+        reader.bundle.documents.clear()
+        return [{"html": html, "xhr_len": len(xhr_raw)}]
+
+    runner = LocalTestRunner(
+        {"reader_code": reader_extractor},
+        snapshot_bytes={
+            "docs/0.html": b"<h1>Grants</h1>",
+            "xhr/0.json": b'{"count":3}',
+        },
+    )
+    original_snapshot = _sample_snapshot()
+    before_json = original_snapshot.model_dump_json()
+
+    result = await runner.run(
+        _sample_request(
+            extractor=ExtractorCode(source="reader_code"),
+            snapshot=original_snapshot,
+        )
+    )
+    assert result.status == "ok"
+    assert result.records == [{"html": "<h1>Grants</h1>", "xhr_len": 11}]
+    assert result.logs == [SandboxLogEntry(level="info", message="read 15 chars")]
+    assert original_snapshot.model_dump_json() == before_json
+
+    # Custom reader_factory also works with 1-arg SnapshotReader callables, and reader errors
+    # raised inside the extractor surface as extractor_error.
+    def single_arg_reader_extractor(reader: SnapshotReader) -> list[dict[str, Any]]:
+        return [{"text": reader.read_text("docs/0.html")}]
+
+    def escaping_reader_extractor(reader: SnapshotReader) -> list[dict[str, Any]]:
+        return [{"leak": reader.read_text("../escape.txt")}]
+
+    factory_runner = LocalTestRunner(
+        {
+            "single_reader": single_arg_reader_extractor,
+            "escape_reader": escaping_reader_extractor,
+        },
+        reader_factory=lambda b: SnapshotReader.from_mapping(b, {"docs/0.html": b"hello"}),
+    )
+    single_res = await factory_runner.run(
+        _sample_request(extractor=ExtractorCode(source="single_reader"))
+    )
+    assert single_res.status == "ok"
+    assert single_res.records == [{"text": "hello"}]
+
+    escape_res = await factory_runner.run(
+        _sample_request(extractor=ExtractorCode(source="escape_reader"))
+    )
+    assert escape_res.status == "extractor_error"
+    assert "ValueError" in escape_res.stderr_tail
+
+    # Reject unsafe keys in snapshot_bytes and conflicting snapshot_bytes + reader_factory.
+    with pytest.raises(SandboxConfigurationError):
+        LocalTestRunner(snapshot_bytes={"/abs.html": b"nope"})
+    with pytest.raises(SandboxConfigurationError):
+        LocalTestRunner(
+            snapshot_bytes={"docs/0.html": b"ok"},
+            reader_factory=lambda b: SnapshotReader.from_mapping(b, {}),
+        )

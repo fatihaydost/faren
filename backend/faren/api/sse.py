@@ -11,7 +11,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from starlette.types import Send
 
-from faren.api.events_models import SSEEvent, make_heartbeat_event
+from faren.events import SSEEvent, make_heartbeat_event
 
 DEFAULT_MAX_QUEUE_SIZE: int = 64
 

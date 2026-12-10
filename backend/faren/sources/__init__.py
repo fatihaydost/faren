@@ -1,5 +1,18 @@
-"""Source fetch plan, snapshot bundle, SourceSpec, and atomic patch contracts."""
+"""Source fetch plan, snapshot bundle, SourceSpec, patch, extractor, and health contracts."""
 
+from faren.sources.builtin_extractors import (
+    FIXTURE_ANNOUNCEMENTS_EXTRACTOR_ID,
+    build_fixture_announcements_schema,
+    build_fixture_announcements_spec,
+    create_default_builtin_registry,
+    extract_fixture_announcements,
+)
+from faren.sources.health import (
+    DEFAULT_SUSPECT_ESCALATION_THRESHOLD,
+    HealthTransition,
+    M1RunOutcome,
+    compute_next_health,
+)
 from faren.sources.models import (
     MAX_ACTIVE_LEARNINGS,
     MAX_LEARNING_NOTE_LENGTH,
@@ -8,7 +21,10 @@ from faren.sources.models import (
     MAX_SUMMARY_LENGTH,
     BrowserAction,
     BrowserActionKind,
+    BuiltinExtractorRef,
     CapturedXHR,
+    ExtractorCode,
+    ExtractorSpec,
     FetchPlan,
     FetchTier,
     Learning,
@@ -20,6 +36,7 @@ from faren.sources.models import (
     SourceSpec,
     SpecAuthor,
     UrlTemplatePagination,
+    validate_relative_snapshot_path,
 )
 from faren.sources.patch import (
     AddLearningOp,
@@ -38,6 +55,8 @@ from faren.sources.patch import (
 )
 
 __all__ = [
+    "DEFAULT_SUSPECT_ESCALATION_THRESHOLD",
+    "FIXTURE_ANNOUNCEMENTS_EXTRACTOR_ID",
     "MAX_ACTIVE_LEARNINGS",
     "MAX_LEARNING_NOTE_LENGTH",
     "MAX_PAGES_LIMIT",
@@ -46,11 +65,16 @@ __all__ = [
     "AddLearningOp",
     "BrowserAction",
     "BrowserActionKind",
+    "BuiltinExtractorRef",
     "CapturedXHR",
+    "ExtractorCode",
+    "ExtractorSpec",
     "FetchPlan",
     "FetchTier",
+    "HealthTransition",
     "Learning",
     "LearningCategory",
+    "M1RunOutcome",
     "NextLinkPagination",
     "PaginationRule",
     "PatchDryRunError",
@@ -69,5 +93,11 @@ __all__ = [
     "SpecAuthor",
     "UrlTemplatePagination",
     "apply_patch_operations",
+    "build_fixture_announcements_schema",
+    "build_fixture_announcements_spec",
+    "compute_next_health",
+    "create_default_builtin_registry",
+    "extract_fixture_announcements",
     "validate_extractor_ast",
+    "validate_relative_snapshot_path",
 ]

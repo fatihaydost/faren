@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -18,6 +18,7 @@ from faren.records import (
     normalize_key_value,
     validate_record_batch,
 )
+from faren.records.models import DISALLOWED_KEY_FIELD_TYPES
 
 
 def test_record_schema_rejects_duplicate_field_names_and_extra_fields() -> None:
@@ -163,19 +164,22 @@ def test_record_round_trip_json() -> None:
     )
     assert Record.model_validate_json(baseline_gone.model_dump_json()) == baseline_gone
 
-    # Naive timestamps work when both are naive consistently.
-    naive_t0 = datetime(2026, 12, 9, 12, 0, 0)
-    naive_t1 = datetime(2026, 12, 9, 13, 0, 0)
-    naive_record = Record(
+    # Offset-aware timestamps normalize to UTC.
+    plus_three_t0 = datetime(2026, 12, 9, 15, 0, 0, tzinfo=timezone(timedelta(hours=3)))
+    plus_three_t1 = datetime(2026, 12, 9, 16, 0, 0, tzinfo=timezone(timedelta(hours=3)))
+    offset_record = Record(
         record_key="B-2",
         data={"id": "B-2"},
         status="active",
-        first_seen=naive_t0,
-        last_seen=naive_t1,
+        first_seen=plus_three_t0,
+        last_seen=plus_three_t1,
     )
-    assert naive_record.last_seen > naive_record.first_seen
+    assert offset_record.first_seen == t0
+    assert offset_record.first_seen.tzinfo is UTC
+    assert offset_record.last_seen == t0 + timedelta(hours=1)
+    assert offset_record.last_seen.tzinfo is UTC
 
-    # last_seen < first_seen is rejected (aware and naive).
+    # last_seen < first_seen is rejected.
     with pytest.raises(ValidationError, match="last_seen"):
         Record(
             record_key="B-3",
@@ -184,16 +188,18 @@ def test_record_round_trip_json() -> None:
             first_seen=t1,
             last_seen=t0,
         )
-    with pytest.raises(ValidationError, match="last_seen"):
+
+    # Naive timestamps are rejected on first_seen and last_seen (both datetime and ISO string).
+    naive_t0 = datetime(2026, 12, 9, 12, 0, 0)
+    naive_t1 = datetime(2026, 12, 9, 13, 0, 0)
+    with pytest.raises(ValidationError, match="timezone-aware"):
         Record(
             record_key="B-4",
             data={"id": "B-4"},
             status="active",
-            first_seen=naive_t1,
-            last_seen=naive_t0,
+            first_seen=naive_t0,
+            last_seen=naive_t1,
         )
-
-    # Mixing timezone-aware and naive datetimes raises ValidationError (not TypeError).
     with pytest.raises(ValidationError, match="timezone-aware"):
         Record(
             record_key="B-5",
@@ -201,6 +207,16 @@ def test_record_round_trip_json() -> None:
             status="active",
             first_seen=t0,
             last_seen=naive_t1,
+        )
+    with pytest.raises(ValidationError, match="timezone-aware"):
+        Record.model_validate(
+            {
+                "record_key": "B-5b",
+                "data": {"id": "B-5b"},
+                "status": "active",
+                "first_seen": "2026-12-09T12:00:00",
+                "last_seen": "2026-12-09T13:00:00Z",
+            }
         )
 
     # Invalid status, empty/whitespace record_key, and extra fields are rejected.
@@ -453,7 +469,7 @@ def test_validate_record_batch_enforces_strict_field_types_and_key_rules() -> No
     # Direct normalize_key_value / build_canonical_record_key negative cases.
     with pytest.raises(ValueError, match="None"):
         normalize_key_value(None)
-    with pytest.raises(ValueError, match="finite"):
+    with pytest.raises(ValueError, match="float"):
         normalize_key_value(math.nan)
     with pytest.raises(ValueError, match="empty"):
         build_canonical_record_key({"id": "1"}, [])
@@ -461,3 +477,67 @@ def test_validate_record_batch_enforces_strict_field_types_and_key_rules() -> No
         build_canonical_record_key({}, ["id"])
     with pytest.raises(ValueError, match="empty"):
         build_canonical_record_key({"id": "   "}, ["id"])
+
+
+def test_validate_record_batch_rejects_float_and_bool_key_fields() -> None:
+    assert DISALLOWED_KEY_FIELD_TYPES == frozenset({"float", "bool"})
+
+    schema = RecordSchema(
+        fields=[
+            FieldDef(name="id", type="str", required=True),
+            FieldDef(name="rank", type="int", required=True),
+            FieldDef(name="published", type="date", required=True),
+            FieldDef(name="link", type="url", required=True),
+            FieldDef(name="price", type="float", required=True),
+            FieldDef(name="flag", type="bool", required=True),
+        ]
+    )
+    sample_row: dict[str, Any] = {
+        "id": "A-1",
+        "rank": 7,
+        "published": "2026-12-09",
+        "link": "https://example.org/item/1",
+        "price": 19.95,
+        "flag": True,
+    }
+
+    # float and bool fields are rejected in single and composite record_key definitions.
+    for bad_key_fields, expected_type in (
+        (["price"], "float"),
+        (["flag"], "bool"),
+        (["id", "price"], "float"),
+        (["id", "flag"], "bool"),
+    ):
+        valid, fill_rate, errors = validate_record_batch([sample_row], schema, bad_key_fields)
+        assert valid == []
+        assert fill_rate == 0.0
+        assert errors
+        assert any(expected_type in err for err in errors)
+
+        # Also rejected on empty batch.
+        empty_valid, empty_fill, empty_errors = validate_record_batch([], schema, bad_key_fields)
+        assert empty_valid == []
+        assert empty_fill == 0.0
+        assert empty_errors
+
+    # Allowed scalar key types (str, int, date, url) continue to work.
+    valid_ok, fill_ok, errors_ok = validate_record_batch(
+        [sample_row], schema, ["id", "rank", "published", "link"]
+    )
+    assert errors_ok == []
+    assert fill_ok == 1.0
+    assert valid_ok[0][0] == "A-1\x1f7\x1f2026-12-09\x1fhttps://example.org/item/1"
+
+    # Direct normalize_key_value / build_canonical_record_key reject float and bool.
+    for bad_float in (1.5, 0.0, math.nan, math.inf):
+        with pytest.raises(ValueError, match="float"):
+            normalize_key_value(bad_float)
+    for bad_bool in (True, False):
+        with pytest.raises(ValueError, match="bool"):
+            normalize_key_value(bad_bool)
+    assert normalize_key_value(42) == "42"
+
+    with pytest.raises(ValueError, match="float"):
+        build_canonical_record_key({"price": 1.5}, ["price"])
+    with pytest.raises(ValueError, match="bool"):
+        build_canonical_record_key({"flag": True}, ["flag"])

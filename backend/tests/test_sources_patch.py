@@ -12,7 +12,13 @@ from pydantic import ValidationError
 from faren.errors import ModelCorrectableError
 from faren.records.models import Expectations, FieldDef, RecordSchema
 from faren.sources import patch as sources_patch
-from faren.sources.models import FetchPlan, Learning, SourceSpec
+from faren.sources.models import (
+    BuiltinExtractorRef,
+    ExtractorCode,
+    FetchPlan,
+    Learning,
+    SourceSpec,
+)
 from faren.sources.patch import (
     MAX_EXTRACTOR_CODE_CHARS,
     AddLearningOp,
@@ -61,7 +67,7 @@ def _sample_spec(**overrides: Any) -> SourceSpec:
         ),
         "record_key": ["org", "slug"],
         "expectations": Expectations(min_records=1),
-        "extractor_code": INITIAL_EXTRACTOR,
+        "extractor": ExtractorCode(source=INITIAL_EXTRACTOR),
         "learnings": [
             Learning(id="l-1", note="Table layout uses .old-list", category="dom", active=True),
         ],
@@ -139,9 +145,10 @@ def test_patch_extractor_blocks_produces_immutable_next_version() -> None:
     assert spec_v2.version == 2
     assert spec_v2.author == "repair"
     assert spec_v2.summary == patch.summary
-    assert 'selector = "article.card-item"' in spec_v2.extractor_code
-    assert "# marker" not in spec_v2.extractor_code
-    assert "table.old-list" not in spec_v2.extractor_code
+    assert isinstance(spec_v2.extractor, ExtractorCode)
+    assert 'selector = "article.card-item"' in spec_v2.extractor.source
+    assert "# marker" not in spec_v2.extractor.source
+    assert "table.old-list" not in spec_v2.extractor.source
     assert len(spec_v2.learnings) == 2
     assert spec_v2.learnings[0].id == "l-1"
     assert spec_v2.learnings[0].active is False
@@ -155,11 +162,14 @@ def test_patch_extractor_blocks_produces_immutable_next_version() -> None:
         active=True,
     )
 
-    # Original v1 must remain byte-for-byte unchanged and isolated from mutations on v2.
+    # Original v1 must remain byte-for-byte unchanged, frozen models reject attr mutation,
+    # and list container mutations on v2 must remain isolated from v1.
     assert spec_v1.model_dump_json() == v1_snapshot
+    with pytest.raises(ValidationError):
+        spec_v2.learnings[0].note = "mutated"  # type: ignore[misc]
     spec_v2.fetch_plan.seed_urls.append("https://example.org/mutated")
     spec_v2.record_key.append("title")
-    spec_v2.learnings[0].note = "mutated"
+    spec_v2.learnings.append(Learning(id="l-mut", note="mutated list", category="dom"))
     assert spec_v1.model_dump_json() == v1_snapshot
 
     # ReplaceExtractorCodeOp with explicit author produces v2 cleanly.
@@ -174,7 +184,8 @@ def test_patch_extractor_blocks_produces_immutable_next_version() -> None:
     spec_replaced = apply_patch_operations(spec_v1, replace_patch, author="manual")
     assert spec_replaced.version == 2
     assert spec_replaced.author == "manual"
-    assert spec_replaced.extractor_code == "def extract(bundle):\n    return [{'ok': True}]\n"
+    assert isinstance(spec_replaced.extractor, ExtractorCode)
+    assert spec_replaced.extractor.source == "def extract(bundle):\n    return [{'ok': True}]\n"
     assert spec_v1.model_dump_json() == v1_snapshot
 
     # Learnings-only patch (0 code-modifying ops) is allowed and increments version.
@@ -187,7 +198,7 @@ def test_patch_extractor_blocks_produces_immutable_next_version() -> None:
     spec_learned = apply_patch_operations(spec_v1, learnings_only, author="explore")
     assert spec_learned.version == 2
     assert spec_learned.author == "explore"
-    assert spec_learned.extractor_code == spec_v1.extractor_code
+    assert spec_learned.extractor == spec_v1.extractor
     assert [item.id for item in spec_learned.learnings] == ["l-1", "l-quirk"]
     assert spec_v1.model_dump_json() == v1_snapshot
 
@@ -296,7 +307,7 @@ def test_patch_raises_operation_error_on_missing_or_ambiguous_block_without_muta
     other = "item"
     return [tag, other]
 """
-    spec_v1 = _sample_spec(extractor_code=ambiguous_code)
+    spec_v1 = _sample_spec(extractor=ExtractorCode(source=ambiguous_code))
     v1_snapshot = spec_v1.model_dump_json()
 
     # Missing block after add_learning and retire_learning must roll back completely.
@@ -642,3 +653,60 @@ def test_validate_extractor_ast_caps_code_length_and_catches_recursion_and_memor
         with pytest.raises(PatchSyntaxError) as exc_info:
             validate_extractor_ast("def extract(bundle):\n    return []\n")
         assert isinstance(exc_info.value, ModelCorrectableError)
+
+
+def test_apply_patch_rejects_code_ops_on_builtin_source_spec() -> None:
+    builtin_ref = BuiltinExtractorRef(builtin_id="fixture_announcements_v1")
+    spec_v1 = _sample_spec(extractor=builtin_ref)
+    v1_snapshot = spec_v1.model_dump_json()
+
+    # ReplaceExtractorCodeOp against BuiltinExtractorRef raises PatchOperationError atomically.
+    replace_patch = SourceSpecPatch(
+        summary="Attempt to replace builtin extractor with raw code",
+        operations=[
+            AddLearningOp(id="l-temp", note="Must not persist on error", category="dom"),
+            ReplaceExtractorCodeOp(code="def extract(bundle):\n    return []\n"),
+        ],
+    )
+    with pytest.raises(PatchOperationError, match="builtin|BuiltinExtractorRef") as replace_exc:
+        apply_patch_operations(spec_v1, replace_patch)
+    assert isinstance(replace_exc.value, PatchError)
+    assert isinstance(replace_exc.value, ModelCorrectableError)
+    assert spec_v1.model_dump_json() == v1_snapshot
+
+    # PatchExtractorBlocksOp against BuiltinExtractorRef raises PatchOperationError atomically.
+    blocks_patch = SourceSpecPatch(
+        summary="Attempt block edit on builtin extractor",
+        operations=[
+            PatchExtractorBlocksOp(
+                blocks=[SearchReplaceBlock(search="old", replace="new")],
+            ),
+        ],
+    )
+    with pytest.raises(PatchOperationError, match="builtin|BuiltinExtractorRef"):
+        apply_patch_operations(spec_v1, blocks_patch)
+    assert spec_v1.model_dump_json() == v1_snapshot
+
+    # AddLearningOp and RetireLearningOp succeed and preserve BuiltinExtractorRef.
+    learning_patch = SourceSpecPatch(
+        summary="Retire old DOM note and record new note on builtin spec",
+        operations=[
+            RetireLearningOp(learning_id="l-1", reason="Fixture updated to card grid"),
+            AddLearningOp(
+                id="l-2",
+                note="Fixture uses section#announcements-list",
+                category="dom",
+            ),
+        ],
+    )
+    spec_v2 = apply_patch_operations(spec_v1, learning_patch, author="manual")
+    assert spec_v2.version == 2
+    assert spec_v2.author == "manual"
+    assert spec_v2.summary == learning_patch.summary
+    assert spec_v2.extractor == builtin_ref
+    assert isinstance(spec_v2.extractor, BuiltinExtractorRef)
+    assert spec_v2.learnings[0].active is False
+    assert spec_v2.learnings[0].retired_reason == "Fixture updated to card grid"
+    assert spec_v2.learnings[1].id == "l-2"
+    assert spec_v2.learnings[1].active is True
+    assert spec_v1.model_dump_json() == v1_snapshot

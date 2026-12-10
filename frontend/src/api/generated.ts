@@ -38,26 +38,405 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Sources */
+        get: operations["list_sources_api_sources_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Source */
+        get: operations["get_source_api_sources__source_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/change-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Source Change Events */
+        get: operations["list_source_change_events_api_sources__source_id__change_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Source Records */
+        get: operations["list_source_records_api_sources__source_id__records_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger Source Run */
+        post: operations["trigger_source_run_api_sources__source_id__run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * ChangeEventDTO
+         * @description Structured change event representation returned by ``GET /api/sources/{source_id}/change-events``.
+         */
+        ChangeEventDTO: {
+            /** After */
+            after?: {
+                [key: string]: unknown;
+            } | null;
+            /** Before */
+            before?: {
+                [key: string]: unknown;
+            } | null;
+            /** Changed Fields */
+            changed_fields: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Event Id */
+            event_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "new" | "changed" | "gone" | "bulk_summary" | "incident";
+            /**
+             * Quarantined
+             * @default false
+             */
+            quarantined: boolean;
+            /** Record Key */
+            record_key?: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Source Id */
+            source_id: string;
+        };
+        /**
+         * ChangeEventsListResponse
+         * @description Cursor-paginated change events page returned by ``GET /api/sources/{source_id}/change-events``.
+         */
+        ChangeEventsListResponse: {
+            /** Events */
+            events: components["schemas"]["ChangeEventDTO"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Source Id */
+            source_id: string;
+            /** Total Count */
+            total_count: number;
+        };
+        /**
+         * DiffComputedEvent
+         * @description Typed ``diff.computed`` SSE event envelope.
+         */
+        DiffComputedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["DiffComputedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "diff.computed";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * DiffComputedPayload
+         * @description Typed payload for ``diff.computed`` SSE events.
+         */
+        DiffComputedPayload: {
+            /** Baseline */
+            baseline: boolean;
+            /** Bulk Summary */
+            bulk_summary: boolean;
+            /** Changed Count */
+            changed_count: number;
+            /** Gone Count */
+            gone_count: number;
+            /** New Count */
+            new_count: number;
+            /** Quarantined */
+            quarantined: boolean;
+        };
+        /**
+         * ExtractCompletedEvent
+         * @description Typed ``extract.completed`` SSE event envelope.
+         */
+        ExtractCompletedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["ExtractCompletedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "extract.completed";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * ExtractCompletedPayload
+         * @description Typed payload for ``extract.completed`` SSE events.
+         */
+        ExtractCompletedPayload: {
+            /** Fill Rate */
+            fill_rate: number;
+            /** Record Count */
+            record_count: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "extractor_error" | "validation_error" | "timeout";
+        };
+        /**
+         * FetchCompletedEvent
+         * @description Typed ``fetch.completed`` SSE event envelope.
+         */
+        FetchCompletedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["FetchCompletedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "fetch.completed";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * FetchCompletedPayload
+         * @description Typed payload for ``fetch.completed`` SSE events.
+         */
+        FetchCompletedPayload: {
+            /**
+             * Bundle Id
+             * @default null
+             */
+            bundle_id: string | null;
+            /** Document Count */
+            document_count: number;
+            /**
+             * Error Code
+             * @default null
+             */
+            error_code: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "fetch_error";
+        };
+        /**
+         * FieldDef
+         * @description Schema definition for a single typed record field.
+         */
+        FieldDef: {
+            /** Name */
+            name: string;
+            /**
+             * Required
+             * @default true
+             */
+            required: boolean;
+            /**
+             * Track Changes
+             * @default true
+             */
+            track_changes: boolean;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "str" | "int" | "float" | "bool" | "date" | "url";
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
         /**
+         * HealthChangedEvent
+         * @description Typed ``health.changed`` SSE event envelope.
+         */
+        HealthChangedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["HealthChangedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "health.changed";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * HealthChangedPayload
+         * @description Typed payload for ``health.changed`` SSE events.
+         */
+        HealthChangedPayload: {
+            /** Consecutive Suspect Runs */
+            consecutive_suspect_runs: number;
+            /**
+             * New State
+             * @enum {string}
+             */
+            new_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
+            /**
+             * Previous State
+             * @enum {string}
+             */
+            previous_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
+            /** Reason */
+            reason: string;
+        };
+        /**
          * HealthResponse
-         * @description Read-only health check payload reporting SQLite WAL mode and schema version.
+         * @description Read-only health check payload reporting SQLite WAL mode, schema version, and loopback allowlist.
          */
         HealthResponse: {
             /** Db Journal Mode */
             db_journal_mode: string;
+            /**
+             * Dev Loopback Allow
+             * @default []
+             */
+            dev_loopback_allow: string[];
             /** Schema Version */
             schema_version: string | null;
             /**
              * Status
+             * @default ok
              * @constant
              */
             status: "ok";
@@ -66,7 +445,7 @@ export interface components {
         };
         /**
          * HeartbeatPayload
-         * @description Typed payload for ``system.heartbeat`` SSE events (spec §3.9 v1.2).
+         * @description Typed payload for ``system.heartbeat`` SSE events (spec §3.9).
          */
         HeartbeatPayload: {
             /** Seq */
@@ -78,41 +457,311 @@ export interface components {
             server_time: string;
         };
         /**
-         * SSEEvent
-         * @description Versioned typed SSE envelope sent from backend to frontend (spec §3.9 v1.2, C7).
+         * RecordDTO
+         * @description Persisted record representation returned by ``GET /api/sources/{source_id}/records``.
          */
-        SSEEvent: {
-            /** Event Id */
-            event_id: string;
-            /** Payload */
-            payload: {
+        RecordDTO: {
+            /** Data */
+            data: {
                 [key: string]: unknown;
             };
+            /**
+             * First Seen
+             * Format: date-time
+             */
+            first_seen: string;
+            /**
+             * Last Seen
+             * Format: date-time
+             */
+            last_seen: string;
+            /** Record Key */
+            record_key: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "gone";
+        };
+        /**
+         * RecordSchema
+         * @description Typed schema describing all fields emitted by a source extractor.
+         */
+        RecordSchema: {
+            /** Fields */
+            fields: components["schemas"]["FieldDef"][];
+        };
+        /**
+         * RecordsListResponse
+         * @description Cursor-paginated records page returned by ``GET /api/sources/{source_id}/records``.
+         */
+        RecordsListResponse: {
+            /** Is Stale */
+            is_stale: boolean;
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Records */
+            records: components["schemas"]["RecordDTO"][];
+            /** Source Id */
+            source_id: string;
+            /** Total Count */
+            total_count: number;
+        };
+        /**
+         * RunFinishedEvent
+         * @description Typed ``run.finished`` SSE event envelope.
+         */
+        RunFinishedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["RunFinishedPayload"];
             /**
              * Radar Id
              * @default null
              */
             radar_id: string | null;
-            /**
-             * Run Id
-             * @default null
-             */
-            run_id: string | null;
-            /**
-             * Source Id
-             * @default null
-             */
-            source_id: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Source Id */
+            source_id: string;
             /**
              * Ts
              * Format: date-time
              */
             ts: string;
             /**
-             * Type
+             * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
-            type: "system.heartbeat" | "run.started" | "fetch.completed" | "extract.completed" | "diff.computed" | "health.changed" | "repair.started" | "repair.completed" | "analyst.completed" | "action.pending" | "run.finished";
+            type: "run.finished";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * RunFinishedPayload
+         * @description Typed payload for ``run.finished`` SSE events.
+         */
+        RunFinishedPayload: {
+            /** Changes Detected */
+            changes_detected: number;
+            /** Duration Ms */
+            duration_ms: number;
+            /**
+             * Health State
+             * @enum {string}
+             */
+            health_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
+            /** Is Stale */
+            is_stale: boolean;
+            /** Records Extracted */
+            records_extracted: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted";
+        };
+        /**
+         * RunStartedEvent
+         * @description Typed ``run.started`` SSE event envelope.
+         */
+        RunStartedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["RunStartedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "run.started";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * RunStartedPayload
+         * @description Typed payload for ``run.started`` SSE events.
+         */
+        RunStartedPayload: {
+            /** Spec Version */
+            spec_version: number;
+            /**
+             * Trigger
+             * @default manual
+             * @constant
+             */
+            trigger: "manual";
+        };
+        /**
+         * RunTriggerRequest
+         * @description Request payload for ``POST /api/sources/{source_id}/run`` (M1 accepts ``{}``).
+         */
+        RunTriggerRequest: Record<string, never>;
+        /**
+         * RunTriggerResponse
+         * @description Result payload returned by ``POST /api/sources/{source_id}/run``.
+         */
+        RunTriggerResponse: {
+            /** Changes Detected */
+            changes_detected: number;
+            /** Duration Ms */
+            duration_ms: number;
+            /**
+             * Health State
+             * @enum {string}
+             */
+            health_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
+            /** Is Stale */
+            is_stale: boolean;
+            /** Records Extracted */
+            records_extracted: number;
+            /** Run Id */
+            run_id: string;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted";
+        };
+        /** SSEEvent */
+        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["RunFinishedEvent"];
+        /**
+         * SourceDetailDTO
+         * @description Detailed source projection returned by ``GET /api/sources/{source_id}``.
+         */
+        SourceDetailDTO: {
+            /** Active Record Count */
+            active_record_count: number;
+            /** Active Spec Version */
+            active_spec_version: number;
+            /** Baseline Established */
+            baseline_established: boolean;
+            /** Consecutive Suspect Runs */
+            consecutive_suspect_runs: number;
+            /**
+             * Graduation State
+             * @enum {string}
+             */
+            graduation_state: "exploring" | "probation" | "scripted";
+            /**
+             * Health State
+             * @enum {string}
+             */
+            health_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
+            /** Is Stale */
+            is_stale: boolean;
+            /** Last Error Message */
+            last_error_message?: string | null;
+            /** Last Healthy At */
+            last_healthy_at?: string | null;
+            /** Last Run At */
+            last_run_at?: string | null;
+            /** Last Run Status */
+            last_run_status?: ("running" | "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted") | null;
+            /** Name */
+            name: string;
+            /** Record Key */
+            record_key: string[];
+            record_schema: components["schemas"]["RecordSchema"];
+            /** Seed Url */
+            seed_url: string;
+            /** Source Id */
+            source_id: string;
+        };
+        /**
+         * SourceSummaryDTO
+         * @description Summary projection of a monitored source returned by ``GET /api/sources``.
+         */
+        SourceSummaryDTO: {
+            /** Active Record Count */
+            active_record_count: number;
+            /** Active Spec Version */
+            active_spec_version: number;
+            /** Baseline Established */
+            baseline_established: boolean;
+            /** Consecutive Suspect Runs */
+            consecutive_suspect_runs: number;
+            /**
+             * Graduation State
+             * @enum {string}
+             */
+            graduation_state: "exploring" | "probation" | "scripted";
+            /**
+             * Health State
+             * @enum {string}
+             */
+            health_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
+            /** Is Stale */
+            is_stale: boolean;
+            /** Last Healthy At */
+            last_healthy_at?: string | null;
+            /** Last Run At */
+            last_run_at?: string | null;
+            /** Last Run Status */
+            last_run_status?: ("running" | "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted") | null;
+            /** Name */
+            name: string;
+            /** Seed Url */
+            seed_url: string;
+            /** Source Id */
+            source_id: string;
+        };
+        /**
+         * SystemHeartbeatEvent
+         * @description Typed ``system.heartbeat`` SSE event envelope.
+         */
+        SystemHeartbeatEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["HeartbeatPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: null;
+            /**
+             * Source Id
+             * @default null
+             */
+            source_id: null;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "system.heartbeat";
             /**
              * V
              * @default 1
@@ -193,6 +842,196 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    list_sources_api_sources_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceSummaryDTO"][];
+                };
+            };
+        };
+    };
+    get_source_api_sources__source_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceDetailDTO"];
+                };
+            };
+            /** @description Source or active SourceSpec not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_source_change_events_api_sources__source_id__change_events_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeEventsListResponse"];
+                };
+            };
+            /** @description Source not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_source_records_api_sources__source_id__records_get: {
+        parameters: {
+            query?: {
+                status?: "active" | "gone" | "all";
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordsListResponse"];
+                };
+            };
+            /** @description Source not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trigger_source_run_api_sources__source_id__run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunTriggerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTriggerResponse"];
+                };
+            };
+            /** @description Source or active SourceSpec not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A run is already in progress for this source. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

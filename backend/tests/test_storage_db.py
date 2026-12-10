@@ -6,7 +6,7 @@ import asyncio
 import shutil
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,7 @@ from faren.storage.db import (
     resolve_default_db_path,
     run_migrations,
 )
+from faren.time import parse_sqlite_utc
 
 
 def test_resolve_default_db_path_is_independent_of_cwd_and_respects_env(
@@ -76,10 +77,10 @@ async def test_database_enables_wal_foreign_keys_and_runs_on_single_writer_threa
 
     applied = await db.initialize()
     try:
-        assert applied == ["0001_initial.sql"]
+        assert applied == ["0001_initial.sql", "0002_core_tables.sql"]
         assert db_path.exists()
         assert await db.journal_mode() == "wal"
-        assert await db.schema_version() == "0001_initial.sql"
+        assert await db.schema_version() == "0002_core_tables.sql"
 
         def read_pragmas(conn: sqlite3.Connection) -> tuple[int, int]:
             fk_row = conn.execute("PRAGMA foreign_keys;").fetchone()
@@ -181,8 +182,8 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
 
     try:
         first_applied = await db.initialize()
-        assert first_applied == ["0001_initial.sql"]
-        assert await db.schema_version() == "0001_initial.sql"
+        assert first_applied == ["0001_initial.sql", "0002_core_tables.sql"]
+        assert await db.schema_version() == "0002_core_tables.sql"
 
         def inspect_initial_state(
             conn: sqlite3.Connection,
@@ -206,15 +207,19 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
 
         tables, metadata, migrations = await db.run(inspect_initial_state)
 
-        # Only minimal M0 tables exist; M1-M6 domain tables are intentionally deferred (C6).
-        assert tables == {"app_metadata", "schema_migrations"}
-        for deferred_table in (
-            "radars",
+        # M0 baseline + M1a core tables exist; M2-M6 domain tables remain deferred (C6).
+        assert tables == {
+            "app_metadata",
+            "schema_migrations",
             "sources",
             "source_specs",
+            "snapshots",
             "records",
             "change_events",
             "runs",
+        }
+        for deferred_table in (
+            "radars",
             "run_events",
             "skills",
             "mcp_servers",
@@ -223,19 +228,24 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             assert deferred_table not in tables
 
         assert metadata["schema_ready"] == "1"
-        assert len(migrations) == 1
-        assert migrations[0][0] == "0001_initial.sql"
-        parsed_ts = datetime.fromisoformat(migrations[0][1])
-        assert parsed_ts.tzinfo is not None
+        assert [version for version, _ in migrations] == [
+            "0001_initial.sql",
+            "0002_core_tables.sql",
+        ]
+        for _, applied_at_raw in migrations:
+            assert len(applied_at_raw) == 27
+            assert applied_at_raw.endswith("Z")
+            parsed_ts = parse_sqlite_utc(applied_at_raw)
+            assert parsed_ts.tzinfo is UTC
 
         # Re-running migrations is strictly idempotent.
         assert await db.initialize() == []
         assert await db.run(run_migrations) == []
 
-        # Copy migrations directory and add a second numbered migration.
+        # Copy migrations directory and add a next numbered migration.
         copied_dir = tmp_path / "migrations_copy"
         shutil.copytree(DEFAULT_MIGRATIONS_DIR, copied_dir)
-        (copied_dir / "0002_test.sql").write_text(
+        (copied_dir / "0003_test.sql").write_text(
             """
             CREATE TABLE test_notes (
                 id INTEGER PRIMARY KEY,
@@ -247,8 +257,8 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
         )
 
         second_applied = await db.initialize(migrations_dir=copied_dir)
-        assert second_applied == ["0002_test.sql"]
-        assert await db.schema_version() == "0002_test.sql"
+        assert second_applied == ["0003_test.sql"]
+        assert await db.schema_version() == "0003_test.sql"
 
         def read_test_note(conn: sqlite3.Connection) -> str:
             row = conn.execute("SELECT body FROM test_notes WHERE id = 1").fetchone()
@@ -320,31 +330,46 @@ def test_failed_multi_statement_migration_rolls_back_atomically(tmp_path: Path) 
     finally:
         conn.close()
 
-    # Also verify legacy sqlite3.connect() connections roll back atomically and refuse active tx.
-    legacy_conn = sqlite3.connect(tmp_path / "legacy_rollback.db")
-    try:
-        (migrations_dir / "0003_legacy_fail.sql").write_text(
-            """
-            CREATE TABLE legacy_partial (id INTEGER PRIMARY KEY);
-            INSERT INTO legacy_missing_boom (id) VALUES (1);
-            """,
-            encoding="utf-8",
-        )
-        with pytest.raises(sqlite3.OperationalError, match="legacy_missing_boom"):
-            run_migrations(legacy_conn, migrations_dir=migrations_dir)
-        assert not legacy_conn.in_transaction
-        assert get_schema_version(legacy_conn) == "0002_failing.sql"
-        legacy_tables = {
-            str(r[0])
-            for r in legacy_conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            ).fetchall()
-        }
-        assert "legacy_partial" not in legacy_tables
 
-        legacy_conn.execute("BEGIN")
-        with pytest.raises(RuntimeError, match="active transaction"):
+def test_apply_migration_requires_pep249_autocommit_false(tmp_path: Path) -> None:
+    migrations_dir = tmp_path / "migrations"
+    migrations_dir.mkdir()
+    (migrations_dir / "0001_baseline.sql").write_text(
+        "CREATE TABLE baseline (id INTEGER PRIMARY KEY);",
+        encoding="utf-8",
+    )
+
+    # autocommit=True connection is rejected before mutating schema_migrations.
+    autocommit_conn = sqlite3.connect(tmp_path / "autocommit_true.db", autocommit=True)
+    try:
+        with pytest.raises(RuntimeError, match="autocommit=False"):
+            run_migrations(autocommit_conn, migrations_dir=migrations_dir)
+        assert get_schema_version(autocommit_conn) is None
+    finally:
+        autocommit_conn.close()
+
+    # Legacy sqlite3.connect() (LEGACY_TRANSACTION_CONTROL) is also rejected.
+    legacy_conn = sqlite3.connect(tmp_path / "legacy.db")
+    try:
+        assert legacy_conn.autocommit == sqlite3.LEGACY_TRANSACTION_CONTROL
+        with pytest.raises(RuntimeError, match="autocommit=False"):
             run_migrations(legacy_conn, migrations_dir=migrations_dir)
-        legacy_conn.rollback()
+        assert get_schema_version(legacy_conn) is None
     finally:
         legacy_conn.close()
+
+    # PEP 249 autocommit=False connection via open_connection() succeeds with fixed-width UTC.
+    pep249_conn = open_connection(tmp_path / "pep249.db")
+    try:
+        assert pep249_conn.autocommit is False
+        assert run_migrations(pep249_conn, migrations_dir=migrations_dir) == ["0001_baseline.sql"]
+        row = pep249_conn.execute(
+            "SELECT applied_at FROM schema_migrations WHERE version = '0001_baseline.sql'"
+        ).fetchone()
+        assert row is not None
+        applied_at = str(row["applied_at"])
+        assert len(applied_at) == 27
+        assert applied_at.endswith("Z")
+        assert parse_sqlite_utc(applied_at).tzinfo is UTC
+    finally:
+        pep249_conn.close()

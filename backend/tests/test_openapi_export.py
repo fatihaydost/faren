@@ -1,4 +1,4 @@
-"""Tests for deterministic OpenAPI schema export (Task 14)."""
+"""Tests for deterministic OpenAPI schema export (Task 14 & M1a Task 3)."""
 
 from __future__ import annotations
 
@@ -31,6 +31,75 @@ def test_openapi_export_is_deterministic_and_includes_sse_and_health_schemas(
     parsed = json.loads(out1.read_text(encoding="utf-8"))
     assert "/api/events" in parsed["paths"]
     assert "/api/health" in parsed["paths"]
+
+
+def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dtos(
+    tmp_path: Path,
+) -> None:
+    schema = export_openapi_schema(tmp_path / "openapi.json")
+    schemas = schema["components"]["schemas"]
+
+    expected_event_mapping = {
+        "system.heartbeat": "#/components/schemas/SystemHeartbeatEvent",
+        "run.started": "#/components/schemas/RunStartedEvent",
+        "fetch.completed": "#/components/schemas/FetchCompletedEvent",
+        "extract.completed": "#/components/schemas/ExtractCompletedEvent",
+        "diff.computed": "#/components/schemas/DiffComputedEvent",
+        "health.changed": "#/components/schemas/HealthChangedEvent",
+        "run.finished": "#/components/schemas/RunFinishedEvent",
+    }
+    expected_payload_by_event = {
+        "SystemHeartbeatEvent": "#/components/schemas/HeartbeatPayload",
+        "RunStartedEvent": "#/components/schemas/RunStartedPayload",
+        "FetchCompletedEvent": "#/components/schemas/FetchCompletedPayload",
+        "ExtractCompletedEvent": "#/components/schemas/ExtractCompletedPayload",
+        "DiffComputedEvent": "#/components/schemas/DiffComputedPayload",
+        "HealthChangedEvent": "#/components/schemas/HealthChangedPayload",
+        "RunFinishedEvent": "#/components/schemas/RunFinishedPayload",
+    }
+
+    sse_schema = schemas["SSEEvent"]
+    assert "oneOf" in sse_schema
+    assert {entry["$ref"] for entry in sse_schema["oneOf"]} == set(expected_event_mapping.values())
+    assert sse_schema["discriminator"] == {
+        "propertyName": "type",
+        "mapping": expected_event_mapping,
+    }
+
+    for event_name, payload_ref in expected_payload_by_event.items():
+        assert event_name in schemas
+        payload_name = payload_ref.rsplit("/", 1)[-1]
+        assert payload_name in schemas
+        assert schemas[event_name]["properties"]["payload"] == {"$ref": payload_ref}
+
+    for dto_name in (
+        "HealthResponse",
+        "SourceSummaryDTO",
+        "SourceDetailDTO",
+        "RecordDTO",
+        "RecordsListResponse",
+        "ChangeEventDTO",
+        "ChangeEventsListResponse",
+        "RunTriggerRequest",
+        "RunTriggerResponse",
+        "RecordSchema",
+        "FieldDef",
+    ):
+        assert dto_name in schemas, f"Missing DTO schema {dto_name!r}"
+
+    assert "dev_loopback_allow" in schemas["HealthResponse"]["properties"]
+    assert schemas["HealthResponse"]["properties"]["dev_loopback_allow"].get("default") == []
+    assert "next_cursor" in schemas["RecordsListResponse"]["properties"]
+    assert "total_count" in schemas["RecordsListResponse"]["properties"]
+    assert "is_stale" in schemas["RecordsListResponse"]["properties"]
+    assert "next_cursor" in schemas["ChangeEventsListResponse"]["properties"]
+    assert "total_count" in schemas["ChangeEventsListResponse"]["properties"]
+    assert "last_run_status" in schemas["SourceSummaryDTO"]["properties"]
+    assert "last_run_status" in schemas["SourceDetailDTO"]["properties"]
+    assert "last_error_message" in schemas["SourceDetailDTO"]["properties"]
+    assert "is_stale" in schemas["SourceDetailDTO"]["properties"]
+    assert "ToolRegistry" not in schemas
+    assert "Skill" not in schemas
 
 
 def test_openapi_export_writes_sorted_utf8_json_with_trailing_newline_and_no_db_files(

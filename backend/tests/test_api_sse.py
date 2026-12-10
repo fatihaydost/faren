@@ -8,9 +8,8 @@ import socket
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Literal
 
 import httpx
 import pytest
@@ -19,8 +18,20 @@ from fastapi import FastAPI
 
 from faren.__main__ import _FarenUvicornServer
 from faren.api.app import create_app
-from faren.api.events_models import HeartbeatPayload, SSEEvent, is_valid_ulid, new_ulid
 from faren.api.sse import EventBus, format_sse_frame
+from faren.events import (
+    DiffComputedEvent,
+    EventPublisher,
+    SSEEvent,
+    SystemHeartbeatEvent,
+    make_diff_computed_event,
+    make_extract_completed_event,
+    make_fetch_completed_event,
+    make_run_finished_event,
+    make_run_started_event,
+    parse_sse_event,
+)
+from faren.ids import is_valid_ulid, new_ulid
 
 
 class _NoSignalServer(uvicorn.Server):
@@ -106,23 +117,67 @@ async def _read_sse_frames(
 
 
 def _make_domain_event(
-    event_type: Any,
+    event_type: Literal[
+        "run.started",
+        "fetch.completed",
+        "extract.completed",
+        "diff.computed",
+        "run.finished",
+    ],
     *,
     radar_id: str | None = "rad_1",
-    source_id: str | None = "src_1",
-    run_id: str | None = "run_1",
-    payload: dict[str, Any] | None = None,
+    source_id: str = "src_1",
+    run_id: str = "run_1",
+    new_count: int = 2,
 ) -> SSEEvent:
-    """Create a valid non-heartbeat SSEEvent envelope for testing."""
-    return SSEEvent(
-        v=1,
-        event_id=new_ulid(),
-        ts=datetime.now(UTC),
+    """Create a valid typed M1 domain SSEEvent envelope for testing."""
+    if event_type == "run.started":
+        return make_run_started_event(
+            source_id,
+            run_id,
+            spec_version=1,
+            radar_id=radar_id,
+        )
+    if event_type == "fetch.completed":
+        return make_fetch_completed_event(
+            source_id,
+            run_id,
+            bundle_id="bnd_1",
+            document_count=1,
+            status="ok",
+            radar_id=radar_id,
+        )
+    if event_type == "extract.completed":
+        return make_extract_completed_event(
+            source_id,
+            run_id,
+            status="ok",
+            record_count=5,
+            fill_rate=1.0,
+            radar_id=radar_id,
+        )
+    if event_type == "diff.computed":
+        return make_diff_computed_event(
+            source_id,
+            run_id,
+            baseline=False,
+            new_count=new_count,
+            changed_count=0,
+            gone_count=0,
+            bulk_summary=False,
+            quarantined=False,
+            radar_id=radar_id,
+        )
+    return make_run_finished_event(
+        source_id,
+        run_id,
+        status="ok",
+        records_extracted=5,
+        changes_detected=new_count,
+        health_state="healthy",
+        is_stale=False,
+        duration_ms=25.0,
         radar_id=radar_id,
-        source_id=source_id,
-        run_id=run_id,
-        type=event_type,
-        payload=payload if payload is not None else {"step": event_type},
     )
 
 
@@ -148,10 +203,11 @@ async def test_sse_endpoint_emits_valid_system_heartbeat_envelopes(tmp_path: Pat
 
     assert len(frames) == 2
 
-    parsed_events: list[SSEEvent] = []
+    parsed_events: list[SystemHeartbeatEvent] = []
     seqs: list[int] = []
     for frame in frames:
-        event = SSEEvent.model_validate_json(frame["data"])
+        event = parse_sse_event(frame["data"])
+        assert isinstance(event, SystemHeartbeatEvent)
         assert frame["id"] == event.event_id
         assert frame["event"] == "system.heartbeat"
         assert event.v == 1
@@ -161,9 +217,8 @@ async def test_sse_endpoint_emits_valid_system_heartbeat_envelopes(tmp_path: Pat
         assert event.source_id is None
         assert event.run_id is None
 
-        hb = HeartbeatPayload.model_validate(event.payload)
         parsed_events.append(event)
-        seqs.append(hb.seq)
+        seqs.append(event.payload.seq)
 
     assert seqs == [1, 2]
     assert parsed_events[0].event_id < parsed_events[1].event_id
@@ -180,13 +235,9 @@ async def test_sse_endpoint_filters_by_radar_id_and_accepts_last_event_id_live_o
         event_bus=bus,
     )
 
-    pre_connect_event = _make_domain_event(
-        "run.started",
-        radar_id="rad_1",
-        payload={"phase": "historical"},
-    )
+    pre_connect_event = _make_domain_event("run.started", radar_id="rad_1")
     last_event_id = new_ulid()
-    # Publish before any subscriber connects: M0 must NOT buffer or replay pre-connect events.
+    # Publish before any subscriber connects: M0/M1 must NOT buffer or replay pre-connect events.
     assert bus.publish(pre_connect_event) == 0
 
     async with (
@@ -204,39 +255,31 @@ async def test_sse_endpoint_filters_by_radar_id_and_accepts_last_event_id_live_o
 
             # Initial heartbeat confirms live stream is connected and subscribed.
             initial_frames = await _read_sse_frames(lines_iter, count=1, timeout_s=3.0)
-            initial_event = SSEEvent.model_validate_json(initial_frames[0]["data"])
+            initial_event = parse_sse_event(initial_frames[0]["data"])
             assert initial_event.type == "system.heartbeat"
 
-            other_radar_event = _make_domain_event(
-                "fetch.completed",
-                radar_id="rad_2",
-                payload={"radar": "rad_2"},
-            )
+            other_radar_event = _make_domain_event("fetch.completed", radar_id="rad_2")
             source_only_event = _make_domain_event(
                 "extract.completed",
                 radar_id=None,
                 source_id="src_unattached",
-                payload={"radar": "none"},
             )
-            target_event = _make_domain_event(
-                "diff.computed",
-                radar_id="rad_1",
-                payload={"radar": "rad_1", "changes": 2},
-            )
+            target_event = _make_domain_event("diff.computed", radar_id="rad_1", new_count=2)
 
             assert bus.publish(other_radar_event) == 0
             assert bus.publish(source_only_event) == 0
             assert bus.publish(target_event) == 1
 
             next_frames = await _read_sse_frames(lines_iter, count=1, timeout_s=3.0)
-            received = SSEEvent.model_validate_json(next_frames[0]["data"])
+            received = parse_sse_event(next_frames[0]["data"])
 
+            assert isinstance(received, DiffComputedEvent)
             assert next_frames[0]["id"] == target_event.event_id
             assert next_frames[0]["event"] == "diff.computed"
             assert received.event_id == target_event.event_id
             assert received.event_id != pre_connect_event.event_id
             assert received.radar_id == "rad_1"
-            assert received.payload == {"radar": "rad_1", "changes": 2}
+            assert received.payload.new_count == 2
 
 
 async def test_sse_disconnect_cleans_up_subscriber_with_zero_leak(tmp_path: Path) -> None:
@@ -291,9 +334,9 @@ async def test_event_bus_closes_slow_subscriber_on_overflow_without_dropping_for
     await healthy_ready.wait()
     await asyncio.sleep(0)
 
-    e1 = _make_domain_event("run.started", payload={"n": 1})
-    e2 = _make_domain_event("extract.completed", payload={"n": 2})
-    e3 = _make_domain_event("run.finished", payload={"n": 3})
+    e1 = _make_domain_event("run.started")
+    e2 = _make_domain_event("extract.completed")
+    e3 = _make_domain_event("run.finished")
 
     # Publish 3 events; healthy subscriber drains each one while slow_sub never reads.
     assert bus.publish(e1) == 2
@@ -339,13 +382,13 @@ async def test_sse_http_stream_closes_cleanly_when_bus_evicts_slow_subscriber(
             assert response.status_code == 200
             lines_iter = response.aiter_lines()
             first = await _read_sse_frames(lines_iter, count=1, timeout_s=3.0)
-            assert SSEEvent.model_validate_json(first[0]["data"]).type == "system.heartbeat"
+            assert parse_sse_event(first[0]["data"]).type == "system.heartbeat"
             assert bus.subscriber_count == 1
 
             # Publish 3 events synchronously in one event-loop turn to overflow max_queue_size=2.
-            e1 = _make_domain_event("run.started", payload={"n": 1})
-            e2 = _make_domain_event("diff.computed", payload={"n": 2})
-            e3 = _make_domain_event("run.finished", payload={"n": 3})
+            e1 = _make_domain_event("run.started")
+            e2 = _make_domain_event("diff.computed")
+            e3 = _make_domain_event("run.finished")
             assert bus.publish(e1) == 1
             assert bus.publish(e2) == 1
             assert bus.publish(e3) == 0
@@ -366,7 +409,7 @@ async def test_openapi_registers_sse_and_heartbeat_schemas_without_touching_disk
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """app.openapi() exposes SSEEvent, HeartbeatPayload, and /api/events without touching disk."""
+    """app.openapi() exposes discriminated SSEEvent, M1 DTOs, and /api/events without disk I/O."""
     uncreated_db = tmp_path / "never_created" / "faren.db"
     monkeypatch.setenv("FAREN_DB_PATH", str(uncreated_db))
 
@@ -381,7 +424,12 @@ async def test_openapi_registers_sse_and_heartbeat_schemas_without_touching_disk
     schemas = offline_schema["components"]["schemas"]
     assert "HealthResponse" in schemas
     assert "SSEEvent" in schemas
+    assert "oneOf" in schemas["SSEEvent"]
+    assert schemas["SSEEvent"]["discriminator"]["propertyName"] == "type"
     assert "HeartbeatPayload" in schemas
+    assert "DiffComputedEvent" in schemas
+    assert "RecordsListResponse" in schemas
+    assert "ChangeEventsListResponse" in schemas
     assert "ToolRegistry" not in schemas
     assert "Skill" not in schemas
 
@@ -432,6 +480,29 @@ async def test_event_bus_close_all_and_task_cancellation_clean_up_subscribers() 
     assert bus.subscriber_count == 0
 
 
+async def test_event_bus_satisfies_domain_event_publisher_protocol() -> None:
+    """EventBus satisfies faren.events.EventPublisher both statically and at runtime."""
+    bus = EventBus(max_queue_size=4)
+    assert isinstance(bus, EventPublisher)
+    publisher: EventPublisher = bus
+
+    async with bus.subscribe() as sub:
+        event = make_diff_computed_event(
+            "src_1",
+            "run_1",
+            baseline=False,
+            new_count=3,
+            changed_count=1,
+            gone_count=0,
+            bulk_summary=False,
+            quarantined=False,
+        )
+        assert publisher.publish(event) == 1
+        received = await asyncio.wait_for(anext(sub), timeout=1.0)
+        assert isinstance(received, DiffComputedEvent)
+        assert received == event
+
+
 def test_event_bus_validation_and_frame_formatting() -> None:
     """EventBus validates arguments and format_sse_frame produces exact spec framing."""
     with pytest.raises(ValueError, match="max_queue_size"):
@@ -443,13 +514,13 @@ def test_event_bus_validation_and_frame_formatting() -> None:
     with pytest.raises(ValueError, match="radar_id"):
         bus.subscribe(radar_id="   ")
 
-    event = _make_domain_event("run.started", radar_id="rad_42", payload={"k": "v"})
+    event = _make_domain_event("run.started", radar_id="rad_42")
     frame = format_sse_frame(event)
     assert frame.startswith(f"id: {event.event_id}\nevent: run.started\ndata: ")
     assert frame.endswith("\n\n")
     data_line = frame.splitlines()[2]
     assert data_line.startswith("data: ")
-    assert SSEEvent.model_validate_json(data_line.removeprefix("data: ")) == event
+    assert parse_sse_event(data_line.removeprefix("data: ")) == event
 
 
 async def test_faren_uvicorn_server_handle_exit_closes_open_sse_stream_promptly(
@@ -499,7 +570,7 @@ async def test_faren_uvicorn_server_handle_exit_closes_open_sse_stream_promptly(
             assert response.status_code == 200
             lines_iter = response.aiter_lines()
             first = await _read_sse_frames(lines_iter, count=1, timeout_s=3.0)
-            assert SSEEvent.model_validate_json(first[0]["data"]).type == "system.heartbeat"
+            assert parse_sse_event(first[0]["data"]).type == "system.heartbeat"
             assert bus.subscriber_count == 1
 
             async def _drain_until_eof() -> None:

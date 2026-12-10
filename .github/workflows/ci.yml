@@ -33,6 +33,9 @@ jobs:
       - name: Typecheck with Mypy
         run: uv run mypy --strict backend
 
+      - name: Run L4 fixture integration tests (zero-skip gate)
+        run: uv run pytest -m fixture -v -rs
+
       - name: Run unit tests (zero-skip gate)
         run: uv run pytest -m "not docker and not llm_live" -rs
 

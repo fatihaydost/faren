@@ -21,15 +21,23 @@ from faren.sandbox.base import (
     SandboxRequest,
     SandboxRunResult,
     SandboxStatus,
+    SnapshotReader,
 )
-from faren.sources.models import SnapshotBundle
+from faren.sources.models import (
+    ExtractorCode,
+    SnapshotBundle,
+    validate_relative_snapshot_path,
+)
 
 DEFAULT_MAX_STDERR_TAIL_CHARS: int = 4_096
 _TIMEOUT_EXIT_CODE: int = 137
 
 LogCallback = Callable[[SandboxLogLevel, str], None]
 LocalExtractorCallable = (
-    Callable[[SnapshotBundle], object] | Callable[[SnapshotBundle, LogCallback], object]
+    Callable[[SnapshotBundle], object]
+    | Callable[[SnapshotBundle, LogCallback], object]
+    | Callable[[SnapshotReader], object]
+    | Callable[[SnapshotReader, LogCallback], object]
 )
 
 
@@ -130,18 +138,41 @@ def _validate_and_serialize_records(
     return cast(list[dict[str, Any]], isolated_records), None, ""
 
 
+def _expects_snapshot_reader(fn: LocalExtractorCallable) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+
+    for param in sig.parameters.values():
+        if param.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            ann = param.annotation
+            return ann is SnapshotReader or ann in (
+                "SnapshotReader",
+                "faren.sandbox.base.SnapshotReader",
+                "faren.sandbox.SnapshotReader",
+            )
+    return False
+
+
 class LocalTestRunner:
     """Deterministic L1 test double implementing ``SandboxRunner`` via a callable registry.
 
-    Maps exact ``request.extractor_code`` strings to pre-registered Python test callables.
-    Unregistered code strings always raise ``SandboxConfigurationError`` — arbitrary code
-    is never dynamically evaluated.
+    Accepts strictly ``ExtractorCode`` requests and maps exact ``request.extractor.source``
+    strings to pre-registered Python test callables. ``BuiltinExtractorRef`` and unregistered
+    code strings always raise ``SandboxConfigurationError`` — arbitrary code is never
+    dynamically evaluated.
     """
 
     def __init__(
         self,
         registry: Mapping[str, LocalExtractorCallable] | None = None,
         *,
+        snapshot_bytes: Mapping[str, bytes] | None = None,
+        reader_factory: Callable[[SnapshotBundle], SnapshotReader] | None = None,
         max_stderr_tail_chars: int = DEFAULT_MAX_STDERR_TAIL_CHARS,
         clock: Callable[[], float] | None = None,
     ) -> None:
@@ -151,6 +182,33 @@ class LocalTestRunner:
             or max_stderr_tail_chars < 1
         ):
             raise SandboxConfigurationError("max_stderr_tail_chars must be a positive integer")
+        if snapshot_bytes is not None and reader_factory is not None:
+            raise SandboxConfigurationError(
+                "Provide at most one of snapshot_bytes or reader_factory"
+            )
+
+        self._reader_factory: Callable[[SnapshotBundle], SnapshotReader] | None = None
+        if snapshot_bytes is not None:
+            validated_bytes: dict[str, bytes] = {}
+            for rel_path, payload in snapshot_bytes.items():
+                try:
+                    normalized = validate_relative_snapshot_path(rel_path)
+                except ValueError as exc:
+                    raise SandboxConfigurationError(
+                        f"Invalid snapshot_bytes path {rel_path!r}: {exc}"
+                    ) from exc
+                if not isinstance(payload, bytes):
+                    raise SandboxConfigurationError(
+                        f"snapshot_bytes[{rel_path!r}] must be bytes, got {type(payload).__name__}"
+                    )
+                validated_bytes[normalized] = payload
+            self._reader_factory = lambda bundle: SnapshotReader.from_mapping(
+                bundle, validated_bytes
+            )
+        elif reader_factory is not None:
+            if not callable(reader_factory):
+                raise SandboxConfigurationError("reader_factory must be callable")
+            self._reader_factory = reader_factory
 
         self._max_stderr_tail_chars = max_stderr_tail_chars
         self._clock: Callable[[], float] = clock if clock is not None else time.perf_counter
@@ -161,7 +219,7 @@ class LocalTestRunner:
                 self.register(code, fn)
 
     def register(self, extractor_code: str, fn: LocalExtractorCallable) -> None:
-        """Register a hand-authored test callable keyed by exact ``extractor_code``."""
+        """Register a hand-authored test callable keyed by exact ``ExtractorCode.source``."""
         if not isinstance(extractor_code, str) or not extractor_code.strip():
             raise SandboxConfigurationError(
                 "extractor_code key must not be empty or whitespace-only"
@@ -171,11 +229,17 @@ class LocalTestRunner:
         self._registry[extractor_code] = fn
 
     async def run(self, request: SandboxRequest) -> SandboxRunResult:
-        """Execute the registered callable for ``request.extractor_code`` under sandbox bounds."""
-        fn = self._registry.get(request.extractor_code)
+        """Execute the registered callable for ``request.extractor`` under sandbox bounds."""
+        if not isinstance(request.extractor, ExtractorCode):
+            raise SandboxConfigurationError(
+                "LocalTestRunner only supports ExtractorCode requests; "
+                f"got {request.extractor.kind!r} (run_id={request.run_id!r})"
+            )
+
+        fn = self._registry.get(request.extractor.source)
         if fn is None:
             raise SandboxConfigurationError(
-                f"No test callable registered in LocalTestRunner for extractor_code "
+                f"No test callable registered in LocalTestRunner for extractor source "
                 f"(run_id={request.run_id!r}); dynamic code execution is forbidden"
             )
 
@@ -187,15 +251,26 @@ class LocalTestRunner:
             logs.append(SandboxLogEntry(level=level, message=message))
 
         accepts_log = _accepts_log_callback(fn)
+        first_arg: SnapshotBundle | SnapshotReader
+        if self._reader_factory is not None:
+            first_arg = self._reader_factory(isolated_snapshot)
+        elif _expects_snapshot_reader(fn):
+            first_arg = SnapshotReader.from_mapping(isolated_snapshot, {})
+        else:
+            first_arg = isolated_snapshot
 
         async def _invoke() -> object:
             try:
                 if accepts_log:
-                    raw = cast(Callable[[SnapshotBundle, LogCallback], object], fn)(
-                        isolated_snapshot, _log
-                    )
+                    raw = cast(
+                        Callable[[SnapshotBundle | SnapshotReader, LogCallback], object],
+                        fn,
+                    )(first_arg, _log)
                 else:
-                    raw = cast(Callable[[SnapshotBundle], object], fn)(isolated_snapshot)
+                    raw = cast(
+                        Callable[[SnapshotBundle | SnapshotReader], object],
+                        fn,
+                    )(first_arg)
                 if inspect.isawaitable(raw):
                     return await raw
                 return raw

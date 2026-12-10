@@ -22,7 +22,12 @@ from faren.__main__ import (
     validate_bind_host,
 )
 from faren.api.app import HealthResponse, create_app
-from faren.api.security import DEFAULT_ALLOWED_ORIGIN_PORTS, LocalhostGuardMiddleware
+from faren.api.security import (
+    DEFAULT_ALLOWED_ORIGIN_PORTS,
+    MUTATING_HTTP_METHODS,
+    LocalhostGuardMiddleware,
+    build_allowed_origin_ports,
+)
 
 
 @asynccontextmanager
@@ -101,7 +106,7 @@ async def test_health_endpoint_accepts_localhost_and_127_and_reports_wal(tmp_pat
             assert parsed.status == "ok"
             assert parsed.version == __version__
             assert parsed.db_journal_mode == "wal"
-            assert parsed.schema_version == "0001_initial.sql"
+            assert parsed.schema_version == "0002_core_tables.sql"
 
 
 @pytest.mark.parametrize(
@@ -408,3 +413,290 @@ async def test_openapi_json_is_served_while_cdn_docs_and_redoc_are_disabled(
 
         redoc_resp = await client.get("/redoc")
         assert redoc_resp.status_code == 404
+
+
+def test_build_allowed_origin_ports_and_cli_bind_port_wiring(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """build_allowed_origin_ports validates bounds and CLI passes --port as bind_port."""
+    assert MUTATING_HTTP_METHODS == frozenset({"POST", "PUT", "PATCH", "DELETE"})
+    assert build_allowed_origin_ports(8000) == frozenset({8000, 5173})
+    assert build_allowed_origin_ports(8081) == frozenset({8081, 5173})
+    assert build_allowed_origin_ports(5173) == frozenset({5173})
+    assert build_allowed_origin_ports(8081, dev_ui_port=3000) == frozenset({8081, 3000})
+
+    for invalid_port in (0, -1, 65536, True, False):
+        with pytest.raises(ValueError):
+            build_allowed_origin_ports(invalid_port)
+        with pytest.raises(ValueError):
+            build_allowed_origin_ports(8000, dev_ui_port=invalid_port)
+        with pytest.raises(ValueError, match="bind_port"):
+            create_app(bind_port=invalid_port)
+
+    recorded: dict[str, Any] = {}
+
+    def fake_server_run(server: _FarenUvicornServer) -> None:
+        recorded["app"] = server.config.app
+        recorded["port"] = server.config.port
+
+    monkeypatch.setattr(_FarenUvicornServer, "run", fake_server_run)
+    custom_db = tmp_path / "dynamic-port.db"
+    main(["--port", "8081", "--db-path", str(custom_db)])
+    assert recorded["port"] == 8081
+    assert recorded["app"].state.bind_port == 8081
+    assert recorded["app"].state.allowed_origin_ports == frozenset({8081, 5173})
+
+
+async def test_mutating_post_requires_origin_and_json_content_type(tmp_path: Path) -> None:
+    """Mutating methods require allowlisted Origin AND exact application/json Content-Type."""
+    from datetime import UTC, datetime
+
+    from faren.api.dto import RunTriggerResponse
+    from faren.fetch.http_fetcher import FetchedDocument
+    from faren.sources.builtin_extractors import build_fixture_announcements_spec
+    from faren.sources.models import FetchPlan
+    from faren.sources.orchestrator import SourceRunOrchestrator
+    from faren.storage.repositories import SourceRepository, SourceRow, SourceSpecRepository
+
+    sample_html = (
+        b"<html><body><section id='announcements-list'>"
+        b"<article class='announcement-card' data-id='ann-1'>"
+        b"<h3 class='announcement-title'>"
+        b"<a class='announcement-link' href='/a/1'>Grant One</a></h3>"
+        b"<span class='announcement-deadline'>2026-06-01</span>"
+        b"<span class='announcement-stipend'>1200</span>"
+        b"</article></section></body></html>"
+    )
+
+    class _StubFetcher:
+        async def fetch_plan(self, plan: FetchPlan) -> list[FetchedDocument]:
+            import hashlib
+
+            return [
+                FetchedDocument(
+                    url=plan.seed_urls[0],
+                    status_code=200,
+                    content_type="text/html; charset=utf-8",
+                    raw_bytes=sample_html,
+                    sha256=hashlib.sha256(sample_html).hexdigest(),
+                )
+            ]
+
+    async def _seed_source(app: FastAPI) -> None:
+        now = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
+        spec = build_fixture_announcements_spec("http://127.0.0.1:8765/announcements")
+        source = SourceRow(
+            source_id="src_1",
+            name="Scholarships",
+            created_at=now,
+            updated_at=now,
+        )
+
+        def _insert(conn: Any) -> None:
+            SourceRepository.insert(conn, source)
+            SourceSpecRepository.insert(conn, source.source_id, spec, created_at=now)
+
+        await app.state.db.run(_insert)
+        app.state.orchestrator = SourceRunOrchestrator(
+            db=app.state.db,
+            fetcher=_StubFetcher(),
+            snapshot_store=app.state.snapshot_store,
+            sandbox_runner=app.state.sandbox_runner,
+            event_publisher=app.state.event_bus,
+        )
+
+    app = create_app(db_path=tmp_path / "faren.db")
+    async with _lifespan_client(app) as client:
+        await _seed_source(app)
+
+        # POST without Origin (even with Sec-Fetch-Site: same-site + JSON) -> 403
+        no_origin = await client.post(
+            "/api/sources/src_1/run",
+            headers={
+                "Sec-Fetch-Site": "same-site",
+                "Content-Type": "application/json",
+            },
+            content=b"{}",
+        )
+        assert no_origin.status_code == 403
+        assert not any(k.lower().startswith("access-control-allow-") for k in no_origin.headers)
+
+        # POST with foreign Origin AND non-JSON Content-Type -> 403 (Origin checked before 415)
+        foreign_origin = await client.post(
+            "/api/sources/src_1/run",
+            headers={
+                "Origin": "http://evil.example",
+                "Content-Type": "text/plain",
+            },
+            content=b"{}",
+        )
+        assert foreign_origin.status_code == 403
+        assert not any(
+            k.lower().startswith("access-control-allow-") for k in foreign_origin.headers
+        )
+
+        # POST with valid Origin + Sec-Fetch-Site: cross-site -> 403
+        cross_site = await client.post(
+            "/api/sources/src_1/run",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Sec-Fetch-Site": "cross-site",
+                "Content-Type": "application/json",
+            },
+            content=b"{}",
+        )
+        assert cross_site.status_code == 403
+
+        # POST with valid Origin but missing Content-Type -> 415 JSON
+        missing_ct = await client.post(
+            "/api/sources/src_1/run",
+            headers={"Origin": "http://localhost:5173"},
+            content=b"{}",
+        )
+        assert missing_ct.status_code == 415
+        assert missing_ct.headers["content-type"].startswith("application/json")
+        assert "detail" in missing_ct.json()
+        assert not any(k.lower().startswith("access-control-allow-") for k in missing_ct.headers)
+
+        # POST with valid Origin but non-JSON Content-Type -> 415 JSON
+        for bad_ct in (
+            "text/plain",
+            "text/plain; charset=utf-8",
+            "application/x-www-form-urlencoded",
+            "multipart/form-data; boundary=abc",
+            "application/json+ld",
+            "application/json, text/plain",
+            "",
+        ):
+            bad_ct_resp = await client.post(
+                "/api/sources/src_1/run",
+                headers={
+                    "Origin": "http://localhost:5173",
+                    "Content-Type": bad_ct,
+                },
+                content=b"{}",
+            )
+            assert bad_ct_resp.status_code == 415, f"Expected 415 for Content-Type={bad_ct!r}"
+            assert bad_ct_resp.headers["content-type"].startswith("application/json")
+            assert not any(
+                k.lower().startswith("access-control-allow-") for k in bad_ct_resp.headers
+            )
+
+        # POST with valid Origin + application/json (and charset variants) + "{}" -> 200
+        for good_ct in (
+            "application/json",
+            "application/json; charset=utf-8",
+            "APPLICATION/JSON; Charset=UTF-8",
+        ):
+            ok_resp = await client.post(
+                "/api/sources/src_1/run",
+                headers={
+                    "Origin": "http://localhost:5173",
+                    "Content-Type": good_ct,
+                },
+                content=b"{}",
+            )
+            assert ok_resp.status_code == 200, f"Expected 200 for Content-Type={good_ct!r}"
+            parsed = RunTriggerResponse.model_validate(ok_resp.json())
+            assert parsed.source_id == "src_1"
+            assert parsed.status == "ok"
+            assert parsed.records_extracted == 1
+            assert not any(k.lower().startswith("access-control-allow-") for k in ok_resp.headers)
+
+    # All 4 mutating methods + duplicate Content-Type via raw ASGI middleware
+    invoked_methods: list[str] = []
+
+    async def echo_app(scope: Any, receive: Any, send: Any) -> None:
+        invoked_methods.append(str(scope.get("method")))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok", "more_body": False})
+
+    guarded = LocalhostGuardMiddleware(echo_app)
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        # Missing Origin with Sec-Fetch-Site: same-site -> 403
+        st, hdrs, _ = await _send_raw_asgi_http(
+            guarded,
+            method=method,
+            path="/api/mutate",
+            headers=[
+                (b"host", b"127.0.0.1:8000"),
+                (b"sec-fetch-site", b"same-site"),
+                (b"content-type", b"application/json"),
+            ],
+        )
+        assert st == 403
+        assert not any(k.lower().startswith(b"access-control-allow-") for k, _ in hdrs)
+
+        # Duplicate Content-Type headers -> 415
+        st, _, _ = await _send_raw_asgi_http(
+            guarded,
+            method=method,
+            path="/api/mutate",
+            headers=[
+                (b"host", b"127.0.0.1:8000"),
+                (b"origin", b"http://127.0.0.1:5173"),
+                (b"content-type", b"application/json"),
+                (b"content-type", b"text/plain"),
+            ],
+        )
+        assert st == 415
+
+        # Valid Origin + application/json -> 200
+        st, _, _ = await _send_raw_asgi_http(
+            guarded,
+            method=method,
+            path="/api/mutate",
+            headers=[
+                (b"host", b"127.0.0.1:8000"),
+                (b"origin", b"http://127.0.0.1:5173"),
+                (b"content-type", b"application/json; charset=utf-8"),
+            ],
+        )
+        assert st == 200
+
+    assert invoked_methods == ["POST", "PUT", "PATCH", "DELETE"]
+
+    # Dynamic bind_port=8081 allows Origin http://127.0.0.1:8081 and rejects http://127.0.0.1:8000
+    dyn_app = create_app(db_path=tmp_path / "dynamic.db", bind_port=8081)
+    transport = httpx.ASGITransport(app=dyn_app)
+    async with (
+        dyn_app.router.lifespan_context(dyn_app),
+        httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8081") as dyn_client,
+    ):
+        await _seed_source(dyn_app)
+        allowed_post = await dyn_client.post(
+            "/api/sources/src_1/run",
+            headers={
+                "Origin": "http://127.0.0.1:8081",
+                "Content-Type": "application/json",
+            },
+            content=b"{}",
+        )
+        assert allowed_post.status_code == 200
+
+        allowed_dev_ui = await dyn_client.post(
+            "/api/sources/src_1/run",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Content-Type": "application/json",
+            },
+            content=b"{}",
+        )
+        assert allowed_dev_ui.status_code == 200
+
+        rejected_default_port = await dyn_client.post(
+            "/api/sources/src_1/run",
+            headers={
+                "Origin": "http://127.0.0.1:8000",
+                "Content-Type": "application/json",
+            },
+            content=b"{}",
+        )
+        assert rejected_default_port.status_code == 403
+
+        rejected_get_default_port = await dyn_client.get(
+            "/api/health",
+            headers={"Origin": "http://127.0.0.1:8000"},
+        )
+        assert rejected_get_default_port.status_code == 403

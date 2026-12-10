@@ -1,6 +1,499 @@
 {
   "components": {
     "schemas": {
+      "ChangeEventDTO": {
+        "additionalProperties": false,
+        "description": "Structured change event representation returned by ``GET /api/sources/{source_id}/change-events``.",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "changed_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed Fields",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "new",
+              "changed",
+              "gone",
+              "bulk_summary",
+              "incident"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "quarantined": {
+            "default": false,
+            "title": "Quarantined",
+            "type": "boolean"
+          },
+          "record_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Key"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "source_id",
+          "run_id",
+          "kind",
+          "changed_fields",
+          "created_at"
+        ],
+        "title": "ChangeEventDTO",
+        "type": "object"
+      },
+      "ChangeEventsListResponse": {
+        "additionalProperties": false,
+        "description": "Cursor-paginated change events page returned by ``GET /api/sources/{source_id}/change-events``.",
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeEventDTO"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "total_count": {
+            "minimum": 0.0,
+            "title": "Total Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "events",
+          "total_count"
+        ],
+        "title": "ChangeEventsListResponse",
+        "type": "object"
+      },
+      "DiffComputedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``diff.computed`` SSE event envelope.",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/DiffComputedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "diff.computed",
+            "default": "diff.computed",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "source_id",
+          "run_id",
+          "payload"
+        ],
+        "title": "DiffComputedEvent",
+        "type": "object"
+      },
+      "DiffComputedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``diff.computed`` SSE events.",
+        "properties": {
+          "baseline": {
+            "title": "Baseline",
+            "type": "boolean"
+          },
+          "bulk_summary": {
+            "title": "Bulk Summary",
+            "type": "boolean"
+          },
+          "changed_count": {
+            "minimum": 0,
+            "title": "Changed Count",
+            "type": "integer"
+          },
+          "gone_count": {
+            "minimum": 0,
+            "title": "Gone Count",
+            "type": "integer"
+          },
+          "new_count": {
+            "minimum": 0,
+            "title": "New Count",
+            "type": "integer"
+          },
+          "quarantined": {
+            "title": "Quarantined",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "baseline",
+          "new_count",
+          "changed_count",
+          "gone_count",
+          "bulk_summary",
+          "quarantined"
+        ],
+        "title": "DiffComputedPayload",
+        "type": "object"
+      },
+      "ExtractCompletedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``extract.completed`` SSE event envelope.",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ExtractCompletedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "extract.completed",
+            "default": "extract.completed",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "source_id",
+          "run_id",
+          "payload"
+        ],
+        "title": "ExtractCompletedEvent",
+        "type": "object"
+      },
+      "ExtractCompletedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``extract.completed`` SSE events.",
+        "properties": {
+          "fill_rate": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Fill Rate",
+            "type": "number"
+          },
+          "record_count": {
+            "minimum": 0,
+            "title": "Record Count",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "extractor_error",
+              "validation_error",
+              "timeout"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "record_count",
+          "fill_rate"
+        ],
+        "title": "ExtractCompletedPayload",
+        "type": "object"
+      },
+      "FetchCompletedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``fetch.completed`` SSE event envelope.",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/FetchCompletedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "fetch.completed",
+            "default": "fetch.completed",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "source_id",
+          "run_id",
+          "payload"
+        ],
+        "title": "FetchCompletedEvent",
+        "type": "object"
+      },
+      "FetchCompletedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``fetch.completed`` SSE events.",
+        "properties": {
+          "bundle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bundle Id"
+          },
+          "document_count": {
+            "minimum": 0,
+            "title": "Document Count",
+            "type": "integer"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error Code"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "fetch_error"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_count",
+          "status"
+        ],
+        "title": "FetchCompletedPayload",
+        "type": "object"
+      },
+      "FieldDef": {
+        "additionalProperties": false,
+        "description": "Schema definition for a single typed record field.",
+        "properties": {
+          "name": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "title": "Name",
+            "type": "string"
+          },
+          "required": {
+            "default": true,
+            "title": "Required",
+            "type": "boolean"
+          },
+          "track_changes": {
+            "default": true,
+            "title": "Track Changes",
+            "type": "boolean"
+          },
+          "type": {
+            "enum": [
+              "str",
+              "int",
+              "float",
+              "bool",
+              "date",
+              "url"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "title": "FieldDef",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -14,13 +507,133 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HealthChangedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``health.changed`` SSE event envelope.",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/HealthChangedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "health.changed",
+            "default": "health.changed",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "source_id",
+          "run_id",
+          "payload"
+        ],
+        "title": "HealthChangedEvent",
+        "type": "object"
+      },
+      "HealthChangedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``health.changed`` SSE events.",
+        "properties": {
+          "consecutive_suspect_runs": {
+            "minimum": 0,
+            "title": "Consecutive Suspect Runs",
+            "type": "integer"
+          },
+          "new_state": {
+            "enum": [
+              "healthy",
+              "suspect",
+              "confirmed_drift",
+              "repairing",
+              "probation",
+              "needs_attention"
+            ],
+            "title": "New State",
+            "type": "string"
+          },
+          "previous_state": {
+            "enum": [
+              "healthy",
+              "suspect",
+              "confirmed_drift",
+              "repairing",
+              "probation",
+              "needs_attention"
+            ],
+            "title": "Previous State",
+            "type": "string"
+          },
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "previous_state",
+          "new_state",
+          "reason",
+          "consecutive_suspect_runs"
+        ],
+        "title": "HealthChangedPayload",
+        "type": "object"
+      },
       "HealthResponse": {
         "additionalProperties": false,
-        "description": "Read-only health check payload reporting SQLite WAL mode and schema version.",
+        "description": "Read-only health check payload reporting SQLite WAL mode, schema version, and loopback allowlist.",
         "properties": {
           "db_journal_mode": {
             "title": "Db Journal Mode",
             "type": "string"
+          },
+          "dev_loopback_allow": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Dev Loopback Allow",
+            "type": "array"
           },
           "schema_version": {
             "anyOf": [
@@ -35,6 +648,7 @@
           },
           "status": {
             "const": "ok",
+            "default": "ok",
             "title": "Status",
             "type": "string"
           },
@@ -44,7 +658,6 @@
           }
         },
         "required": [
-          "status",
           "version",
           "db_journal_mode",
           "schema_version"
@@ -54,7 +667,7 @@
       },
       "HeartbeatPayload": {
         "additionalProperties": false,
-        "description": "Typed payload for ``system.heartbeat`` SSE events (spec §3.9 v1.2).",
+        "description": "Typed payload for ``system.heartbeat`` SSE events (spec §3.9).",
         "properties": {
           "seq": {
             "minimum": 1,
@@ -74,9 +687,117 @@
         "title": "HeartbeatPayload",
         "type": "object"
       },
-      "SSEEvent": {
+      "RecordDTO": {
         "additionalProperties": false,
-        "description": "Versioned typed SSE envelope sent from backend to frontend (spec §3.9 v1.2, C7).",
+        "description": "Persisted record representation returned by ``GET /api/sources/{source_id}/records``.",
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "first_seen": {
+            "format": "date-time",
+            "title": "First Seen",
+            "type": "string"
+          },
+          "last_seen": {
+            "format": "date-time",
+            "title": "Last Seen",
+            "type": "string"
+          },
+          "record_key": {
+            "minLength": 1,
+            "title": "Record Key",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "gone"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_key",
+          "data",
+          "status",
+          "first_seen",
+          "last_seen"
+        ],
+        "title": "RecordDTO",
+        "type": "object"
+      },
+      "RecordSchema": {
+        "additionalProperties": false,
+        "description": "Typed schema describing all fields emitted by a source extractor.",
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldDef"
+            },
+            "minItems": 1,
+            "title": "Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "fields"
+        ],
+        "title": "RecordSchema",
+        "type": "object"
+      },
+      "RecordsListResponse": {
+        "additionalProperties": false,
+        "description": "Cursor-paginated records page returned by ``GET /api/sources/{source_id}/records``.",
+        "properties": {
+          "is_stale": {
+            "title": "Is Stale",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/RecordDTO"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "total_count": {
+            "minimum": 0.0,
+            "title": "Total Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "is_stale",
+          "records",
+          "total_count"
+        ],
+        "title": "RecordsListResponse",
+        "type": "object"
+      },
+      "RunFinishedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``run.finished`` SSE event envelope.",
         "properties": {
           "event_id": {
             "maxLength": 26,
@@ -86,9 +807,7 @@
             "type": "string"
           },
           "payload": {
-            "additionalProperties": true,
-            "title": "Payload",
-            "type": "object"
+            "$ref": "#/components/schemas/RunFinishedPayload"
           },
           "radar_id": {
             "anyOf": [
@@ -103,28 +822,14 @@
             "title": "Radar Id"
           },
           "run_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Run Id"
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
           },
           "source_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Source Id"
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
           },
           "ts": {
             "format": "date-time",
@@ -132,19 +837,8 @@
             "type": "string"
           },
           "type": {
-            "enum": [
-              "system.heartbeat",
-              "run.started",
-              "fetch.completed",
-              "extract.completed",
-              "diff.computed",
-              "health.changed",
-              "repair.started",
-              "repair.completed",
-              "analyst.completed",
-              "action.pending",
-              "run.finished"
-            ],
+            "const": "run.finished",
+            "default": "run.finished",
             "title": "Type",
             "type": "string"
           },
@@ -158,10 +852,597 @@
         "required": [
           "event_id",
           "ts",
-          "type",
+          "source_id",
+          "run_id",
           "payload"
         ],
-        "title": "SSEEvent",
+        "title": "RunFinishedEvent",
+        "type": "object"
+      },
+      "RunFinishedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``run.finished`` SSE events.",
+        "properties": {
+          "changes_detected": {
+            "minimum": 0,
+            "title": "Changes Detected",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "type": "number"
+          },
+          "health_state": {
+            "enum": [
+              "healthy",
+              "suspect",
+              "confirmed_drift",
+              "repairing",
+              "probation",
+              "needs_attention"
+            ],
+            "title": "Health State",
+            "type": "string"
+          },
+          "is_stale": {
+            "title": "Is Stale",
+            "type": "boolean"
+          },
+          "records_extracted": {
+            "minimum": 0,
+            "title": "Records Extracted",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "fetch_error",
+              "extract_error",
+              "quarantined",
+              "needs_attention",
+              "interrupted"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "records_extracted",
+          "changes_detected",
+          "health_state",
+          "is_stale",
+          "duration_ms"
+        ],
+        "title": "RunFinishedPayload",
+        "type": "object"
+      },
+      "RunStartedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``run.started`` SSE event envelope.",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/RunStartedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "run.started",
+            "default": "run.started",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "source_id",
+          "run_id",
+          "payload"
+        ],
+        "title": "RunStartedEvent",
+        "type": "object"
+      },
+      "RunStartedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``run.started`` SSE events.",
+        "properties": {
+          "spec_version": {
+            "minimum": 1,
+            "title": "Spec Version",
+            "type": "integer"
+          },
+          "trigger": {
+            "const": "manual",
+            "default": "manual",
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "spec_version"
+        ],
+        "title": "RunStartedPayload",
+        "type": "object"
+      },
+      "RunTriggerRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/sources/{source_id}/run`` (M1 accepts ``{}``).",
+        "properties": {},
+        "title": "RunTriggerRequest",
+        "type": "object"
+      },
+      "RunTriggerResponse": {
+        "additionalProperties": false,
+        "description": "Result payload returned by ``POST /api/sources/{source_id}/run``.",
+        "properties": {
+          "changes_detected": {
+            "minimum": 0.0,
+            "title": "Changes Detected",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "type": "number"
+          },
+          "health_state": {
+            "enum": [
+              "healthy",
+              "suspect",
+              "confirmed_drift",
+              "repairing",
+              "probation",
+              "needs_attention"
+            ],
+            "title": "Health State",
+            "type": "string"
+          },
+          "is_stale": {
+            "title": "Is Stale",
+            "type": "boolean"
+          },
+          "records_extracted": {
+            "minimum": 0.0,
+            "title": "Records Extracted",
+            "type": "integer"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "fetch_error",
+              "extract_error",
+              "quarantined",
+              "needs_attention",
+              "interrupted"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "source_id",
+          "status",
+          "records_extracted",
+          "changes_detected",
+          "health_state",
+          "is_stale",
+          "duration_ms"
+        ],
+        "title": "RunTriggerResponse",
+        "type": "object"
+      },
+      "SSEEvent": {
+        "discriminator": {
+          "mapping": {
+            "diff.computed": "#/components/schemas/DiffComputedEvent",
+            "extract.completed": "#/components/schemas/ExtractCompletedEvent",
+            "fetch.completed": "#/components/schemas/FetchCompletedEvent",
+            "health.changed": "#/components/schemas/HealthChangedEvent",
+            "run.finished": "#/components/schemas/RunFinishedEvent",
+            "run.started": "#/components/schemas/RunStartedEvent",
+            "system.heartbeat": "#/components/schemas/SystemHeartbeatEvent"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SystemHeartbeatEvent"
+          },
+          {
+            "$ref": "#/components/schemas/RunStartedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/FetchCompletedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ExtractCompletedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/DiffComputedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/HealthChangedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/RunFinishedEvent"
+          }
+        ],
+        "title": "SSEEvent"
+      },
+      "SourceDetailDTO": {
+        "additionalProperties": false,
+        "description": "Detailed source projection returned by ``GET /api/sources/{source_id}``.",
+        "properties": {
+          "active_record_count": {
+            "minimum": 0.0,
+            "title": "Active Record Count",
+            "type": "integer"
+          },
+          "active_spec_version": {
+            "minimum": 1.0,
+            "title": "Active Spec Version",
+            "type": "integer"
+          },
+          "baseline_established": {
+            "title": "Baseline Established",
+            "type": "boolean"
+          },
+          "consecutive_suspect_runs": {
+            "minimum": 0.0,
+            "title": "Consecutive Suspect Runs",
+            "type": "integer"
+          },
+          "graduation_state": {
+            "enum": [
+              "exploring",
+              "probation",
+              "scripted"
+            ],
+            "title": "Graduation State",
+            "type": "string"
+          },
+          "health_state": {
+            "enum": [
+              "healthy",
+              "suspect",
+              "confirmed_drift",
+              "repairing",
+              "probation",
+              "needs_attention"
+            ],
+            "title": "Health State",
+            "type": "string"
+          },
+          "is_stale": {
+            "title": "Is Stale",
+            "type": "boolean"
+          },
+          "last_error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error Message"
+          },
+          "last_healthy_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Healthy At"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "last_run_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "running",
+                  "ok",
+                  "fetch_error",
+                  "extract_error",
+                  "quarantined",
+                  "needs_attention",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run Status"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "record_key": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Record Key",
+            "type": "array"
+          },
+          "record_schema": {
+            "$ref": "#/components/schemas/RecordSchema"
+          },
+          "seed_url": {
+            "minLength": 1,
+            "title": "Seed Url",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "name",
+          "seed_url",
+          "active_spec_version",
+          "graduation_state",
+          "health_state",
+          "is_stale",
+          "baseline_established",
+          "consecutive_suspect_runs",
+          "active_record_count",
+          "record_schema",
+          "record_key"
+        ],
+        "title": "SourceDetailDTO",
+        "type": "object"
+      },
+      "SourceSummaryDTO": {
+        "additionalProperties": false,
+        "description": "Summary projection of a monitored source returned by ``GET /api/sources``.",
+        "properties": {
+          "active_record_count": {
+            "minimum": 0.0,
+            "title": "Active Record Count",
+            "type": "integer"
+          },
+          "active_spec_version": {
+            "minimum": 1.0,
+            "title": "Active Spec Version",
+            "type": "integer"
+          },
+          "baseline_established": {
+            "title": "Baseline Established",
+            "type": "boolean"
+          },
+          "consecutive_suspect_runs": {
+            "minimum": 0.0,
+            "title": "Consecutive Suspect Runs",
+            "type": "integer"
+          },
+          "graduation_state": {
+            "enum": [
+              "exploring",
+              "probation",
+              "scripted"
+            ],
+            "title": "Graduation State",
+            "type": "string"
+          },
+          "health_state": {
+            "enum": [
+              "healthy",
+              "suspect",
+              "confirmed_drift",
+              "repairing",
+              "probation",
+              "needs_attention"
+            ],
+            "title": "Health State",
+            "type": "string"
+          },
+          "is_stale": {
+            "title": "Is Stale",
+            "type": "boolean"
+          },
+          "last_healthy_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Healthy At"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "last_run_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "running",
+                  "ok",
+                  "fetch_error",
+                  "extract_error",
+                  "quarantined",
+                  "needs_attention",
+                  "interrupted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run Status"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "seed_url": {
+            "minLength": 1,
+            "title": "Seed Url",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "name",
+          "seed_url",
+          "active_spec_version",
+          "graduation_state",
+          "health_state",
+          "is_stale",
+          "baseline_established",
+          "consecutive_suspect_runs",
+          "active_record_count"
+        ],
+        "title": "SourceSummaryDTO",
+        "type": "object"
+      },
+      "SystemHeartbeatEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``system.heartbeat`` SSE event envelope.",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/HeartbeatPayload"
+          },
+          "radar_id": {
+            "default": null,
+            "title": "Radar Id",
+            "type": "null"
+          },
+          "run_id": {
+            "default": null,
+            "title": "Run Id",
+            "type": "null"
+          },
+          "source_id": {
+            "default": null,
+            "title": "Source Id",
+            "type": "null"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "system.heartbeat",
+            "default": "system.heartbeat",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "payload"
+        ],
+        "title": "SystemHeartbeatEvent",
         "type": "object"
       },
       "ValidationError": {
@@ -300,6 +1581,295 @@
         "summary": "Health",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/sources": {
+      "get": {
+        "operationId": "list_sources_api_sources_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SourceSummaryDTO"
+                  },
+                  "title": "Response List Sources Api Sources Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Sources",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}": {
+      "get": {
+        "operationId": "get_source_api_sources__source_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceDetailDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source or active SourceSpec not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Source",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/change-events": {
+      "get": {
+        "operationId": "list_source_change_events_api_sources__source_id__change_events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeEventsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Source Change Events",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/records": {
+      "get": {
+        "operationId": "list_source_records_api_sources__source_id__records_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "active",
+                "gone",
+                "all"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Source Records",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/run": {
+      "post": {
+        "operationId": "trigger_source_run_api_sources__source_id__run_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunTriggerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTriggerResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source or active SourceSpec not found."
+          },
+          "409": {
+            "description": "A run is already in progress for this source."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Trigger Source Run",
+        "tags": [
+          "sources"
         ]
       }
     }

@@ -1279,3 +1279,38 @@ async def test_router_telemetry_is_bounded_to_1000_records() -> None:
     assert len(snapshot) == 1000
     assert snapshot[0].budget_key == "canary:5"
     assert snapshot[-1].budget_key == "canary:1004"
+
+
+def test_attempt_record_rejects_naive_timestamp_and_normalizes_utc() -> None:
+    """AttemptRecord.timestamp enforces shared UtcDatetime contract across all models."""
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from pydantic import ValidationError
+
+    from faren.llm.models import AttemptRecord
+
+    with pytest.raises(ValidationError):
+        AttemptRecord(
+            role="canary",
+            budget_key="canary:1",
+            target_name="primary",
+            provider="fake",
+            model="fake/model",
+            attempt_number=1,
+            status="ok",
+            timestamp=datetime(2026, 1, 1, 0, 0, 0),
+        )
+
+    offset_dt = datetime(2026, 1, 1, 3, 0, 0, tzinfo=timezone(timedelta(hours=3)))
+    record = AttemptRecord(
+        role="canary",
+        budget_key="canary:1",
+        target_name="primary",
+        provider="fake",
+        model="fake/model",
+        attempt_number=1,
+        status="ok",
+        timestamp=offset_dt,
+    )
+    assert record.timestamp == datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
+    assert record.timestamp.tzinfo == UTC

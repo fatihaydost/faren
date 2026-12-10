@@ -13,6 +13,9 @@ from faren.sources.models import (
     MAX_LEARNING_NOTE_LENGTH,
     MAX_RETIRED_REASON_LENGTH,
     MAX_SUMMARY_LENGTH,
+    BuiltinExtractorRef,
+    ExtractorCode,
+    ExtractorSpec,
     Learning,
     LearningCategory,
     SourceSpec,
@@ -212,18 +215,35 @@ def apply_patch_operations(
     Per ADR-002 R6, this function performs strictly static AST validation and never
     executes extractor code on the host. Any failure leaves ``spec`` untouched.
     """
-    candidate_code = spec.extractor_code
+    candidate_code: str | None
+    if isinstance(spec.extractor, ExtractorCode):
+        candidate_code = spec.extractor.source
+    elif isinstance(spec.extractor, BuiltinExtractorRef):
+        candidate_code = None
+    else:
+        assert_never(spec.extractor)
+
     candidate_learnings = [item.model_copy(deep=True) for item in spec.learnings]
 
     for op in patch.operations:
         if isinstance(op, ReplaceExtractorCodeOp):
+            if candidate_code is None:
+                raise PatchOperationError(
+                    "Cannot apply 'replace_extractor_code' to a SourceSpec backed by "
+                    "BuiltinExtractorRef"
+                )
             candidate_code = op.code
         elif isinstance(op, PatchExtractorBlocksOp):
+            if candidate_code is None:
+                raise PatchOperationError(
+                    "Cannot apply 'patch_extractor_blocks' to a SourceSpec backed by "
+                    "BuiltinExtractorRef"
+                )
             for block_idx, block in enumerate(op.blocks):
                 occurrences = candidate_code.count(block.search)
                 if occurrences == 0:
                     raise PatchOperationError(
-                        f"Patch block {block_idx} search snippet was not found in extractor_code"
+                        f"Patch block {block_idx} search snippet was not found in extractor source"
                     )
                 if occurrences > 1:
                     raise PatchOperationError(
@@ -270,7 +290,12 @@ def apply_patch_operations(
             f"exceeding the maximum of {MAX_ACTIVE_LEARNINGS}"
         )
 
-    validate_extractor_ast(candidate_code)
+    candidate_extractor: ExtractorSpec
+    if candidate_code is not None:
+        validate_extractor_ast(candidate_code)
+        candidate_extractor = ExtractorCode(source=candidate_code)
+    else:
+        candidate_extractor = spec.extractor.model_copy(deep=True)
 
     return SourceSpec(
         version=spec.version + 1,
@@ -278,7 +303,7 @@ def apply_patch_operations(
         record_schema=spec.record_schema.model_copy(deep=True),
         record_key=list(spec.record_key),
         expectations=spec.expectations.model_copy(deep=True),
-        extractor_code=candidate_code,
+        extractor=candidate_extractor,
         learnings=candidate_learnings,
         author=author,
         summary=patch.summary,
