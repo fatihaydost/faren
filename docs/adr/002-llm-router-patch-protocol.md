@@ -254,21 +254,22 @@ During the pre-benchmark catalog probe of OpenRouter's 12 `:free` models (2026-1
 
 ## 7. Amendment 1 (Pre-M2 ABI Unification & Paid-Model Safety Guard — 2026-12-10)
 
-Added before M2 planning (closing Opus M2 checklist items `A1` and `A3`) without rewriting historical Spike 2 evidence above:
+Added before M2 planning (closing Opus M2 checklist items `A1`/`A3` and Fable `R2`/`R7`) without rewriting historical Spike 2 evidence above:
 
 1. **Unified Extractor Entrypoint ABI (`validate_extractor_ast`, supersedes §2.3 step 2):**
    - All extractors—both repository built-ins (`BuiltinExtractorRunner`) and LLM-authored `ExtractorCode` (`DockerSandboxRunner`)—implement the single synchronous entrypoint:
      ```python
-     def extract(reader: SnapshotReader, log: Callable[[str, str], None]) -> list[dict[str, Any]]:
+     def extract(reader, log) -> list[dict[str, Any]]:
          ...
      ```
    - `validate_extractor_ast(code)` MUST require a top-level synchronous `def extract(reader, log):` accepting **exactly two positional arguments** (`len(posonlyargs) + len(args) == 2`, `vararg is None`, and zero required keyword-only arguments without defaults). Single-argument `def extract(bundle):`, zero-argument, 3+-argument, `*args`, or `async def extract(...)` signatures MUST fail with `PatchSyntaxError`.
-   - Inside `DockerSandboxRunner`, the baked-in container harness (`/opt/faren/harness.py`) constructs a read-only `SnapshotReader` over `/in/manifest.json` and `/in/files/...`, invokes `extract(reader, log)`, and writes `/out/output.json` and `/out/logs.jsonl`.
-2. **Default `:free`-Only Paid-Model Safety Guard (`A3`):**
-   - For all non-`fake` provider targets (`openrouter`, `openai_compat`), `RouterConfig` / model-config validation MUST reject any model slug that does not end with `:free` unless `FAREN_ALLOW_PAID_MODELS=1` is explicitly set in the environment.
-   - This prevents accidental paid-tier API billing during unattended runs, automated tests, or upstream free-tier catalog edits.
-3. **M2b Concrete `LLMRouter` Contracts (`A3`):**
-   - SQLite migration `0003_llm_budget.sql` introduces `llm_budget_ledger` (atomic `BEGIN IMMEDIATE` reserve-then-settle for both per-source and global UTC daily caps, with startup sweep releasing stale `state='reserved'` crash rows) and `model_configs`.
+   - Inside `DockerSandboxRunner`, the baked-in container-only harness (`/opt/faren/harness.py`, from `backend/faren/sandbox/image/harness.py`, never imported by host code) implements the minimal duck-typed `SnapshotReader` surface over `/in/manifest.json` and `/in/files/...`, invokes `extract(reader, log)`, and writes `/out/output.json` and `/out/logs.jsonl`.
+2. **Default `:free`-Only Paid-Model Safety Guard (`A3`, `R7d`):**
+   - Enforced **both** at config load AND at `LLMRouter.complete_structured` invoke time (protecting future dynamic `model_configs` edits).
+   - For all non-`fake` provider targets (`openrouter`, `openai_compat`), any remote model slug that does not end with `:free` MUST be rejected unless `FAREN_ALLOW_PAID_MODELS=1` is explicitly set in the environment.
+   - Narrow per-target loopback exemption: `openai_compat` targets whose `base_url` points strictly to a loopback host (`127.0.0.1`, `localhost`, `[::1]`, e.g., local Ollama or offline test stubs) are exempted per target without disabling the global paid-model guard.
+3. **M2b Concrete `LLMRouter` Contracts (`A3`, `R7`):**
+   - SQLite migration `0003_llm_budget.sql` introduces `llm_budget_ledger` (single-`db.run` atomic reserve-then-settle for both per-source and global UTC daily caps) and `model_configs`. Startup crash sweep marks stale `state='reserved'` rows as **`state='expired'`** with `settled_tokens = reserved_tokens` (conservative spend cap—never releasing unknown in-flight calls back to 0). Network attempts failing without provider `usage` settle conservatively to `estimated_prompt_tokens` (`0` only when the call never hit the network).
    - Per-API-key RPM token bucket pacing runs strictly in memory (single-process v1) with an injectable monotonic clock.
-   - `Retry-After` (delta-seconds and HTTP-date) skips a target for the remainder of the call whenever its wait exceeds remaining `call_deadline_s`; `429` without `Retry-After` skips that target in pass 2 (fast pass-2 retries remain restricted to `5xx`/timeout/connection errors).
+   - `Retry-After` (delta-seconds and HTTP-date): pass-1 `429` immediately fails over to the next target without sleeping; if `Retry-After` fits within remaining `call_deadline_s`, sleep/retry occurs only in pass 2 after the rest of the chain is exhausted. Otherwise (exceeds deadline or no `Retry-After`), skip that target in pass 2 (fast pass-2 retries remain restricted to `5xx`/timeout/connection errors).
    - Synthetic API key redaction MUST be verified by L1 tests across logs, SSE events, `AttemptRecord` telemetry, exception strings, and L2 cassettes.
