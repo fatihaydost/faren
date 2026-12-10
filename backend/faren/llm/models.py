@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator
 
 from faren.errors import ModelCorrectableError
+from faren.time import UtcDatetime
 
 RoleName = Literal["explorer", "repairer", "analyst", "canary"]
 ProviderKind = Literal["openai_compat", "openrouter", "fake"]
@@ -160,7 +161,7 @@ class AttemptRecord(BaseModel):
     used_fenced_fallback: bool = False
     error_type: str | None = None
     error_message: str | None = None
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    timestamp: UtcDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @field_validator("budget_key", "target_name", "model")
     @classmethod
