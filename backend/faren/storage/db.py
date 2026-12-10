@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sqlite3
+import tempfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -13,6 +15,17 @@ from pathlib import Path
 from faren.time import format_sqlite_utc
 
 DEFAULT_MIGRATIONS_DIR: Path = Path(__file__).resolve().parent / "migrations"
+_FOREIGN_KEYS_OFF_DIRECTIVE = "-- faren:foreign_keys_off"
+_SQL_COMMENT_OR_STRING_RE = re.compile(
+    r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'",
+    re.DOTALL,
+)
+_FORBIDDEN_TX_RE = re.compile(r"\b(BEGIN|COMMIT|ROLLBACK)\b", re.IGNORECASE)
+_FORBIDDEN_PRAGMA_FK_RE = re.compile(
+    r'\bPRAGMA\s+(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)?["`\[]?FOREIGN_KEYS["`\]]?\b',
+    re.IGNORECASE,
+)
+_LEADING_DIGITS_RE = re.compile(r"^(\d+)")
 
 
 def resolve_default_db_path() -> Path:
@@ -81,6 +94,168 @@ def get_schema_version(conn: sqlite3.Connection) -> str | None:
     return str(row[0]) if row is not None else None
 
 
+def _has_foreign_keys_off_directive(sql: str) -> bool:
+    """Return True if leading migration header comments contain ``-- faren:foreign_keys_off``."""
+    for line in sql.lstrip("\ufeff").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped == _FOREIGN_KEYS_OFF_DIRECTIVE:
+            return True
+        if stripped.startswith("--"):
+            continue
+        break
+    return False
+
+
+def _strip_sql_comments_and_strings(sql: str) -> str:
+    """Strip SQL line/block comments and single-quoted literals for directive safety scanning."""
+    return _SQL_COMMENT_OR_STRING_RE.sub(
+        lambda match: " '' " if match.group(0).startswith("'") else " ",
+        sql,
+    )
+
+
+def _validate_foreign_keys_off_sql(*, version: str, sql: str) -> None:
+    """Reject transaction or foreign_keys PRAGMA statements inside foreign_keys_off migrations."""
+    executable_sql = _strip_sql_comments_and_strings(sql)
+    tx_match = _FORBIDDEN_TX_RE.search(executable_sql)
+    if tx_match is not None:
+        raise ValueError(
+            f"Migration {version} with {_FOREIGN_KEYS_OFF_DIRECTIVE} must not contain "
+            f"transaction control statement {tx_match.group(1).upper()!r}."
+        )
+    fk_match = _FORBIDDEN_PRAGMA_FK_RE.search(executable_sql)
+    if fk_match is not None:
+        raise ValueError(
+            f"Migration {version} with {_FOREIGN_KEYS_OFF_DIRECTIVE} must not contain "
+            f"{fk_match.group(0)!r}; foreign_keys state is managed by the migration runner."
+        )
+
+
+def _read_foreign_keys_pragma(conn: sqlite3.Connection) -> int:
+    """Read back SQLite ``PRAGMA foreign_keys`` as an integer (0 or 1, or -1 if missing)."""
+    row = conn.execute("PRAGMA foreign_keys;").fetchone()
+    return int(row[0]) if row is not None else -1
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Best-effort POSIX fsync on a directory after atomic file replacement."""
+    dir_fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def _create_pre_migration_backup(conn: sqlite3.Connection, *, version: str) -> Path | None:
+    """Write a WAL-consistent SQLite backup for on-disk DBs via ``sqlite3.Connection.backup()``.
+
+    Returns the backup file path for on-disk databases, or ``None`` for ``:memory:``/temporary DBs.
+    """
+    main_file = ""
+    for row in conn.execute("PRAGMA database_list;").fetchall():
+        if str(row[1]) == "main":
+            main_file = str(row[2])
+            break
+    if not main_file:
+        return None
+
+    db_file = Path(main_file)
+    digit_match = _LEADING_DIGITS_RE.match(version)
+    tag = digit_match.group(1) if digit_match is not None else Path(version).stem
+    backup_path = db_file.parent / f"{db_file.name}.pre-{tag}.bak"
+
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        dir=db_file.parent,
+        prefix=f".{db_file.name}.pre-{tag}.",
+        suffix=".tmp",
+    )
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+
+    try:
+        backup_conn = sqlite3.connect(tmp_path)
+        try:
+            conn.backup(backup_conn)
+        finally:
+            backup_conn.close()
+
+        with tmp_path.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, backup_path)
+        _fsync_directory(db_file.parent)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+    return backup_path
+
+
+def _apply_foreign_keys_off_migration(
+    conn: sqlite3.Connection,
+    *,
+    version: str,
+    sql: str,
+    applied_at: str,
+) -> None:
+    """Apply a ``-- faren:foreign_keys_off`` migration with crash-safe C1 PRAGMA toggling."""
+    _validate_foreign_keys_off_sql(version=version, sql=sql)
+
+    # 1. Ensure no pending transaction before backup and PRAGMA toggle.
+    conn.commit()
+    # 2. Write WAL-consistent backup for on-disk DBs via sqlite3.Connection.backup().
+    _create_pre_migration_backup(conn, version=version)
+    conn.commit()
+
+    try:
+        # 3. Disable foreign_keys outside any transaction and verify via read-back (fail-closed).
+        conn.autocommit = True
+        conn.execute("PRAGMA foreign_keys=OFF;")
+        fk_off = _read_foreign_keys_pragma(conn)
+        if fk_off != 0:
+            raise RuntimeError(
+                f"Failed to disable SQLite foreign_keys before migration {version}: "
+                f"PRAGMA foreign_keys returned {fk_off}."
+            )
+
+        # 4. Run migration DDL + schema_migrations insert + PRAGMA foreign_key_check atomically.
+        conn.autocommit = False
+        conn.executescript(sql)
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+            (version, applied_at),
+        )
+        fk_violations = conn.execute("PRAGMA foreign_key_check;").fetchall()
+        if fk_violations:
+            details = ", ".join(
+                f"table={row[0]} rowid={row[1]} parent={row[2]} fkid={row[3]}"
+                for row in fk_violations[:5]
+            )
+            raise RuntimeError(
+                f"Migration {version} failed PRAGMA foreign_key_check "
+                f"({len(fk_violations)} violation(s)): {details}"
+            )
+
+        # 5. Commit atomically.
+        conn.commit()
+    finally:
+        # Unconditionally roll back FIRST so Exception OR BaseException cannot be committed by
+        # toggling autocommit=True (safe no-op if commit already succeeded or autocommit is True).
+        conn.rollback()
+        try:
+            conn.autocommit = True
+            conn.execute("PRAGMA foreign_keys=ON;")
+        finally:
+            conn.autocommit = False
+        fk_on = _read_foreign_keys_pragma(conn)
+        if fk_on != 1:
+            raise RuntimeError(
+                f"Failed to re-enable SQLite foreign_keys after migration {version}: "
+                f"PRAGMA foreign_keys returned {fk_on}."
+            )
+
+
 def _apply_single_migration(
     conn: sqlite3.Connection,
     *,
@@ -91,6 +266,14 @@ def _apply_single_migration(
     """Apply one SQL migration script and record its version in a single atomic transaction."""
     if conn.autocommit is not False:
         raise RuntimeError("Migrations require a PEP 249 SQLite connection with autocommit=False.")
+    if _has_foreign_keys_off_directive(sql):
+        _apply_foreign_keys_off_migration(
+            conn,
+            version=version,
+            sql=sql,
+            applied_at=applied_at,
+        )
+        return
     # PEP 249 mode: a transaction is already active and executescript() does NOT pre-commit.
     try:
         conn.executescript(sql)
@@ -99,7 +282,7 @@ def _apply_single_migration(
             (version, applied_at),
         )
         conn.commit()
-    except Exception:
+    except BaseException:
         conn.rollback()
         raise
 
@@ -185,7 +368,7 @@ class Database:
             conn = self._conn if self._conn is not None else open_connection(self._db_path)
             try:
                 applied = run_migrations(conn, migrations_dir=migrations_dir)
-            except Exception:
+            except BaseException:
                 if created_here:
                     conn.close()
                 raise
