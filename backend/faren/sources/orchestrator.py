@@ -217,9 +217,8 @@ def _truncate_error_summary(text: str) -> str:
     return collapsed[: _MAX_ERROR_SUMMARY_CHARS - 3].rstrip() + "..."
 
 
-def _summarize_sandbox_error(status: str, stderr_tail: str) -> str:
+def _extract_safe_stderr_summary(stderr_tail: str, *, fallback: str) -> str:
     """Extract a single-line safe summary from sandbox stderr without tracebacks or host paths."""
-    fallback = f"Extractor failed with status={status}"
     if not stderr_tail or not stderr_tail.strip():
         return fallback
 
@@ -249,6 +248,23 @@ def _summarize_sandbox_error(status: str, stderr_tail: str) -> str:
     if not summary or summary.lower().startswith("traceback"):
         return fallback
     return summary
+
+
+def _summarize_sandbox_error(status: str, stderr_tail: str) -> str:
+    """Extract a single-line safe summary from sandbox stderr without tracebacks or host paths."""
+    return _extract_safe_stderr_summary(
+        stderr_tail,
+        fallback=f"Extractor failed with status={status}",
+    )
+
+
+def _format_sandbox_unavailable_error(stderr_tail: str) -> str:
+    """Format a bounded single-line ``sandbox_unavailable: <detail>`` error message."""
+    fallback = "Docker sandbox is unavailable"
+    detail = _extract_safe_stderr_summary(stderr_tail, fallback=fallback)
+    if detail.lower().startswith("sandbox_unavailable:"):
+        detail = detail[len("sandbox_unavailable:") :].strip() or fallback
+    return _truncate_error_summary(f"sandbox_unavailable: {detail}")
 
 
 def _format_exception_message(exc: BaseException) -> str:
@@ -401,83 +417,16 @@ class SourceRunOrchestrator:
             try:
                 documents = await self._fetcher.fetch_plan(spec.fetch_plan)
             except FetchError as fetch_err:
-                finished_at = self._effective_finished_at(started_at)
-                duration_ms = self._duration_ms(started_at, finished_at)
-                error_message = str(fetch_err).strip() or fetch_err.code
-
-                def _commit_fetch_error(conn: sqlite3.Connection) -> tuple[SourceRow, RunRow]:
-                    current_source = SourceRepository.get(conn, source.source_id)
-                    if current_source is None:
-                        raise SourceNotFoundError(source.source_id)
-                    # Delegate through health state machine to guarantee fetch_error preserves
-                    # state against the latest persisted source row.
-                    fetch_transition = compute_next_health(
-                        current_source.health_state,
-                        current_source.consecutive_suspect_runs,
-                        outcome="fetch_error",
-                        suspect_escalation_threshold=self._suspect_escalation_threshold,
-                    )
-                    updated_source = current_source.model_copy(
-                        update={
-                            "health_state": fetch_transition.next_state,
-                            "consecutive_suspect_runs": fetch_transition.next_consecutive_suspect,
-                            "last_run_at": finished_at,
-                            "updated_at": max(
-                                finished_at,
-                                current_source.created_at,
-                                current_source.updated_at,
-                            ),
-                        }
-                    )
-                    SourceRepository.update(conn, updated_source)
-                    final_run = RunRow(
-                        run_id=run_id,
-                        source_id=current_source.source_id,
-                        spec_version=spec.version,
-                        status="fetch_error",
-                        started_at=started_at,
-                        finished_at=finished_at,
-                        duration_ms=duration_ms,
-                        records_extracted=0,
-                        changes_detected=0,
-                        llm_calls=0,
-                        total_tokens=0,
-                        health_metrics=None,
-                        error_message=error_message,
-                    )
-                    RunRepository.update(conn, final_run)
-                    return updated_source, final_run
-
-                updated_source, final_run = await self._db.run(_commit_fetch_error)
+                _, final_run, _ = await self._commit_no_drift_failure(
+                    source_id=source.source_id,
+                    run_id=run_id,
+                    spec_version=spec.version,
+                    started_at=started_at,
+                    status="fetch_error",
+                    error_message=str(fetch_err).strip() or fetch_err.code,
+                    fetch_error_code=fetch_err.code,
+                )
                 run_finalized = True
-
-                # Post-commit SSE: fetch.completed(fetch_error) + run.finished(fetch_error)
-                self._safe_publish(
-                    make_fetch_completed_event(
-                        source.source_id,
-                        run_id,
-                        status="fetch_error",
-                        document_count=0,
-                        bundle_id=None,
-                        error_code=fetch_err.code,
-                        radar_id=self._radar_id,
-                        now=finished_at,
-                    )
-                )
-                self._safe_publish(
-                    make_run_finished_event(
-                        source.source_id,
-                        run_id,
-                        status="fetch_error",
-                        records_extracted=0,
-                        changes_detected=0,
-                        health_state=updated_source.health_state,
-                        is_stale=updated_source.is_stale,
-                        duration_ms=duration_ms,
-                        radar_id=self._radar_id,
-                        now=finished_at,
-                    )
-                )
                 return final_run.to_run_result()
 
             # Stage 3: Save snapshot bytes to disk + insert SnapshotRow -> COMMIT -> publish.
@@ -510,6 +459,32 @@ class SourceRunOrchestrator:
                 snapshot=bundle,
             )
             sandbox_result = await self._sandbox_runner.run(sandbox_request)
+
+            # Infrastructure outage (Docker daemon/image missing) MUST NOT trigger source drift.
+            if sandbox_result.status == "sandbox_unavailable":
+                if sandbox_result.stderr_tail.strip():
+                    logger.warning(
+                        "Sandbox unavailable for source %s (run %s, exit_code=%s):\n%s",
+                        source.source_id,
+                        run_id,
+                        sandbox_result.exit_code,
+                        sandbox_result.stderr_tail,
+                    )
+                updated_source, final_run, finished_at = await self._commit_no_drift_failure(
+                    source_id=source.source_id,
+                    run_id=run_id,
+                    spec_version=spec.version,
+                    started_at=started_at,
+                    status="interrupted",
+                    error_message=_format_sandbox_unavailable_error(sandbox_result.stderr_tail),
+                )
+                run_finalized = True
+                await self._best_effort_prune(
+                    source.source_id,
+                    now=finished_at,
+                    last_healthy_bundle_id=updated_source.last_healthy_bundle_id,
+                )
+                return final_run.to_run_result()
 
             extract_failure_status: ExtractEventStatus | None = None
             extract_error_detail: str = ""
@@ -922,6 +897,96 @@ class SourceRunOrchestrator:
                     exc=exc,
                 )
             raise
+
+    async def _commit_no_drift_failure(
+        self,
+        *,
+        source_id: str,
+        run_id: str,
+        spec_version: int,
+        started_at: datetime,
+        status: RunStatus,
+        error_message: str,
+        fetch_error_code: str | None = None,
+    ) -> tuple[SourceRow, RunRow, datetime]:
+        """Commit a non-drifting failure (fetch_error / sandbox_unavailable) and publish SSE."""
+        finished_at = self._effective_finished_at(started_at)
+        duration_ms = self._duration_ms(started_at, finished_at)
+
+        def _commit_tx(conn: sqlite3.Connection) -> tuple[SourceRow, RunRow]:
+            current_source = SourceRepository.get(conn, source_id)
+            if current_source is None:
+                raise SourceNotFoundError(source_id)
+            # Delegate through health state machine to guarantee non-drifting failures preserve
+            # state against the latest persisted source row.
+            transition = compute_next_health(
+                current_source.health_state,
+                current_source.consecutive_suspect_runs,
+                outcome="fetch_error",
+                suspect_escalation_threshold=self._suspect_escalation_threshold,
+            )
+            updated_source = current_source.model_copy(
+                update={
+                    "health_state": transition.next_state,
+                    "consecutive_suspect_runs": transition.next_consecutive_suspect,
+                    "last_run_at": finished_at,
+                    "updated_at": max(
+                        finished_at,
+                        current_source.created_at,
+                        current_source.updated_at,
+                    ),
+                }
+            )
+            SourceRepository.update(conn, updated_source)
+            final_run = RunRow(
+                run_id=run_id,
+                source_id=current_source.source_id,
+                spec_version=spec_version,
+                status=status,
+                started_at=started_at,
+                finished_at=finished_at,
+                duration_ms=duration_ms,
+                records_extracted=0,
+                changes_detected=0,
+                llm_calls=0,
+                total_tokens=0,
+                health_metrics=None,
+                error_message=error_message,
+            )
+            RunRepository.update(conn, final_run)
+            return updated_source, final_run
+
+        updated_source, final_run = await self._db.run(_commit_tx)
+
+        # Post-commit SSE: optional fetch.completed(fetch_error) + terminal run.finished.
+        if fetch_error_code is not None:
+            self._safe_publish(
+                make_fetch_completed_event(
+                    source_id,
+                    run_id,
+                    status="fetch_error",
+                    document_count=0,
+                    bundle_id=None,
+                    error_code=fetch_error_code,
+                    radar_id=self._radar_id,
+                    now=finished_at,
+                )
+            )
+        self._safe_publish(
+            make_run_finished_event(
+                source_id,
+                run_id,
+                status=status,
+                records_extracted=0,
+                changes_detected=0,
+                health_state=updated_source.health_state,
+                is_stale=updated_source.is_stale,
+                duration_ms=duration_ms,
+                radar_id=self._radar_id,
+                now=finished_at,
+            )
+        )
+        return updated_source, final_run, finished_at
 
     async def _finalize_interrupted_run(
         self,

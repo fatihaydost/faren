@@ -161,7 +161,7 @@ class SourceSpecPatch(BaseModel):
 
 
 def validate_extractor_ast(code: str) -> ast.Module:
-    """Parse extractor code and verify a top-level synchronous ``def extract(bundle):``."""
+    """Parse extractor code and verify top-level synchronous ``def extract(reader, log):``."""
     if len(code) > MAX_EXTRACTOR_CODE_CHARS:
         raise PatchSyntaxError(
             f"Extractor code length ({len(code)} chars) exceeds maximum allowed "
@@ -186,19 +186,25 @@ def validate_extractor_ast(code: str) -> ast.Module:
     ]
     if not extract_defs:
         raise PatchSyntaxError(
-            "Extractor must define a top-level synchronous `def extract(bundle):` function"
+            "Extractor must define a top-level synchronous `def extract(reader, log):` function"
         )
 
     extract_fn = extract_defs[-1]
     if isinstance(extract_fn, ast.AsyncFunctionDef):
         raise PatchSyntaxError(
-            "Top-level `extract` must be synchronous (`def extract(bundle):`), not `async def`"
+            "Top-level `extract` must be synchronous (`def extract(reader, log):`), not `async def`"
         )
 
     positional_count = len(extract_fn.args.posonlyargs) + len(extract_fn.args.args)
-    if positional_count < 1 and extract_fn.args.vararg is None:
+    if positional_count != 2 or extract_fn.args.vararg is not None:
         raise PatchSyntaxError(
-            "Top-level `def extract(...)` must accept at least one positional argument"
+            "Top-level `def extract(reader, log):` must accept exactly 2 positional "
+            "arguments without `*args`"
+        )
+    if not all(default is not None for default in extract_fn.args.kw_defaults):
+        raise PatchSyntaxError(
+            "Top-level `def extract(reader, log):` must not declare required "
+            "keyword-only arguments without defaults"
         )
 
     return tree

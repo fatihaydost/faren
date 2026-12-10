@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import math
 import socket
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from types import FrameType
@@ -193,6 +194,39 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help=f"SSE heartbeat interval in seconds (default: {DEFAULT_HEARTBEAT_INTERVAL_S}).",
     )
+
+    sandbox_parser = subparsers.add_parser(
+        "sandbox",
+        help="Manage Faren's hardened Docker sandbox image.",
+        description="Build and manage Faren's locked-inputs Docker sandbox image.",
+    )
+    sandbox_subparsers = sandbox_parser.add_subparsers(
+        dest="sandbox_command",
+        required=True,
+    )
+    sandbox_build_parser = sandbox_subparsers.add_parser(
+        "build",
+        help="Build the locked-inputs faren-sandbox Docker image.",
+        description=(
+            "Build Faren's hardened Docker sandbox image from pinned inputs, run the "
+            "build-time license allowlist audit, and print the built tag and Image ID."
+        ),
+    )
+    sandbox_build_parser.add_argument(
+        "--tag",
+        type=str,
+        default=None,
+        help=(
+            "Docker image tag to build (defaults to faren-sandbox:<short-git-sha>, "
+            "or faren-sandbox:dev outside git)."
+        ),
+    )
+    sandbox_build_parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        default=False,
+        help="Disable Docker layer cache during image build.",
+    )
     return parser
 
 
@@ -208,7 +242,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Parse CLI arguments and launch the local uvicorn server or M1 demo launcher."""
+    """Parse CLI arguments and launch the server, demo launcher, or sandbox CLI."""
     args = parse_args(argv)
     if getattr(args, "command", None) == "demo":
         from faren.demo import run_demo
@@ -221,6 +255,19 @@ def main(argv: Sequence[str] | None = None) -> None:
             heartbeat_interval_s=args.heartbeat_interval,
         )
         return
+
+    if getattr(args, "command", None) == "sandbox":
+        if getattr(args, "sandbox_command", None) == "build":
+            from faren.sandbox.image_builder import SandboxImageBuildError, build_sandbox_image
+
+            try:
+                built = build_sandbox_image(tag=args.tag, no_cache=args.no_cache)
+            except SandboxImageBuildError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                raise SystemExit(1) from exc
+            print(f"Built sandbox image: {built.tag}")
+            print(f"Image ID: {built.image_id}")
+            return
 
     app = create_app(
         db_path=args.db_path,

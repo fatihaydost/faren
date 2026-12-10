@@ -40,10 +40,10 @@ INITIAL_EXTRACTOR = """def _normalize(text: str) -> str:
     return text.strip()
 
 
-def extract(bundle):
+def extract(reader, log):
     items = []
     selector = "table.old-list tr"
-    for doc in bundle.documents:
+    for doc in reader.bundle.documents:
         items.append({"selector": selector, "url": doc.url})
     return items
 """
@@ -177,7 +177,7 @@ def test_patch_extractor_blocks_produces_immutable_next_version() -> None:
         summary="Full rewrite for JSON XHR feed",
         operations=[
             ReplaceExtractorCodeOp(
-                code="def extract(bundle):\n    return [{'ok': True}]\n",
+                code="def extract(reader, log):\n    return [{'ok': True}]\n",
             )
         ],
     )
@@ -185,7 +185,9 @@ def test_patch_extractor_blocks_produces_immutable_next_version() -> None:
     assert spec_replaced.version == 2
     assert spec_replaced.author == "manual"
     assert isinstance(spec_replaced.extractor, ExtractorCode)
-    assert spec_replaced.extractor.source == "def extract(bundle):\n    return [{'ok': True}]\n"
+    assert (
+        spec_replaced.extractor.source == "def extract(reader, log):\n    return [{'ok': True}]\n"
+    )
     assert spec_v1.model_dump_json() == v1_snapshot
 
     # Learnings-only patch (0 code-modifying ops) is allowed and increments version.
@@ -217,7 +219,7 @@ def test_patch_rejects_multiple_code_ops_and_identical_search_replace() -> None:
         SourceSpecPatch(
             summary="Two conflicting code ops",
             operations=[
-                ReplaceExtractorCodeOp(code="def extract(bundle):\n    return []\n"),
+                ReplaceExtractorCodeOp(code="def extract(reader, log):\n    return []\n"),
                 PatchExtractorBlocksOp(
                     blocks=[SearchReplaceBlock(search="return []", replace="return [1]")]
                 ),
@@ -229,8 +231,8 @@ def test_patch_rejects_multiple_code_ops_and_identical_search_replace() -> None:
         SourceSpecPatch(
             summary="Two full replacements",
             operations=[
-                ReplaceExtractorCodeOp(code="def extract(bundle):\n    return []\n"),
-                ReplaceExtractorCodeOp(code="def extract(bundle):\n    return [1]\n"),
+                ReplaceExtractorCodeOp(code="def extract(reader, log):\n    return []\n"),
+                ReplaceExtractorCodeOp(code="def extract(reader, log):\n    return [1]\n"),
             ],
         )
 
@@ -268,7 +270,11 @@ def test_patch_rejects_multiple_code_ops_and_identical_search_replace() -> None:
         SearchReplaceBlock.model_validate({"search": "a", "replace": "b", "extra": 1})
     with pytest.raises(ValidationError):
         ReplaceExtractorCodeOp.model_validate(
-            {"op": "replace_extractor_code", "code": "def extract(b): return []", "extra": 1}
+            {
+                "op": "replace_extractor_code",
+                "code": "def extract(reader, log): return []",
+                "extra": 1,
+            }
         )
     with pytest.raises(ValidationError):
         PatchExtractorBlocksOp.model_validate(
@@ -302,7 +308,7 @@ def test_patch_rejects_multiple_code_ops_and_identical_search_replace() -> None:
 
 
 def test_patch_raises_operation_error_on_missing_or_ambiguous_block_without_mutating_spec() -> None:
-    ambiguous_code = """def extract(bundle):
+    ambiguous_code = """def extract(reader, log):
     tag = "item"
     other = "item"
     return [tag, other]
@@ -367,29 +373,37 @@ def test_patch_raises_operation_error_on_missing_or_ambiguous_block_without_muta
 
 
 def test_patch_raises_syntax_error_on_bad_python_or_missing_extract_entrypoint() -> None:
-    # Valid top-level synchronous extract forms return ast.Module.
+    # Valid top-level synchronous 2-arg extract forms return ast.Module (ADR-002 Amendment 1).
     for valid_code in (
-        "def extract(bundle):\n    return []\n",
-        "def extract(bundle, /):\n    return []\n",
-        "def extract(bundle, config=None):\n    return []\n",
-        "def extract(*args):\n    return []\n",
+        "def extract(reader, log):\n    return []\n",
+        "def extract(r, l, /):\n    return []\n",
+        "def extract(reader, /, log):\n    return []\n",
+        "def extract(reader, log, *, debug=False):\n    return []\n",
     ):
         tree = validate_extractor_ast(valid_code)
         assert isinstance(tree, ast.Module)
 
-    # Invalid syntax, NUL byte, missing extract, nested extract, async extract, zero-arg,
-    # keyword-only, **kwargs-only, and redefined-to-invalid extract must raise PatchSyntaxError.
+    # Invalid syntax, NUL byte, missing extract, nested extract, async extract, 0/1/3-arg,
+    # *args, required keyword-only args, **kwargs-only, and redefined-to-invalid extract
+    # must all raise PatchSyntaxError.
     invalid_codes = [
-        "def extract(bundle:\n    return []\n",
-        "def extract(bundle):\x00\n    return []\n",
-        "def parse(bundle):\n    return []\n",
-        "class Extractor:\n    def extract(self, bundle):\n        return []\n",
-        "def outer():\n    def extract(bundle):\n        return []\n    return extract\n",
-        "async def extract(bundle):\n    return []\n",
+        "def extract(reader, log:\n    return []\n",
+        "def extract(reader, log):\x00\n    return []\n",
+        "def parse(reader, log):\n    return []\n",
+        "class Extractor:\n    def extract(self, reader, log):\n        return []\n",
+        "def outer():\n    def extract(reader, log):\n        return []\n    return extract\n",
+        "async def extract(reader, log):\n    return []\n",
+        "def extract(bundle):\n    return []\n",
         "def extract():\n    return []\n",
-        "def extract(*, bundle):\n    return []\n",
+        "def extract(a, b, c):\n    return []\n",
+        "def extract(a, b, c=None):\n    return []\n",
+        "def extract(*args):\n    return []\n",
+        "def extract(reader, log, *args):\n    return []\n",
+        "def extract(reader, log, *, req):\n    return []\n",
+        "def extract(reader, log, *, opt=1, req):\n    return []\n",
+        "def extract(*, reader, log):\n    return []\n",
         "def extract(**kwargs):\n    return []\n",
-        "def extract(bundle):\n    return []\n\ndef extract():\n    return []\n",
+        "def extract(reader, log):\n    return []\n\ndef extract(bundle):\n    return []\n",
     ]
     for bad_code in invalid_codes:
         with pytest.raises(PatchSyntaxError) as exc_info:
@@ -407,8 +421,8 @@ def test_patch_raises_syntax_error_on_bad_python_or_missing_extract_entrypoint()
             PatchExtractorBlocksOp(
                 blocks=[
                     SearchReplaceBlock(
-                        search="def extract(bundle):",
-                        replace="def extract(bundle:",
+                        search="def extract(reader, log):",
+                        replace="def extract(reader, log:",
                     )
                 ]
             ),
@@ -421,7 +435,7 @@ def test_patch_raises_syntax_error_on_bad_python_or_missing_extract_entrypoint()
     async_patch = SourceSpecPatch(
         summary="Replace with async def extract",
         operations=[
-            ReplaceExtractorCodeOp(code="async def extract(bundle):\n    return []\n"),
+            ReplaceExtractorCodeOp(code="async def extract(reader, log):\n    return []\n"),
         ],
     )
     with pytest.raises(PatchSyntaxError):
@@ -429,9 +443,9 @@ def test_patch_raises_syntax_error_on_bad_python_or_missing_extract_entrypoint()
     assert spec_v1.model_dump_json() == v1_snapshot
 
     kwonly_patch = SourceSpecPatch(
-        summary="Replace with keyword-only extract",
+        summary="Replace with required keyword-only extract",
         operations=[
-            ReplaceExtractorCodeOp(code="def extract(*, bundle):\n    return []\n"),
+            ReplaceExtractorCodeOp(code="def extract(reader, log, *, req):\n    return []\n"),
         ],
     )
     with pytest.raises(PatchSyntaxError):
@@ -524,7 +538,7 @@ def test_patch_enforces_active_learning_cap_and_unknown_retire_rejection() -> No
     unknown_retire = SourceSpecPatch(
         summary="Retire unknown learning",
         operations=[
-            ReplaceExtractorCodeOp(code="def extract(bundle):\n    return []\n"),
+            ReplaceExtractorCodeOp(code="def extract(reader, log):\n    return []\n"),
             RetireLearningOp(learning_id="l-does-not-exist", reason="Invalid reference"),
         ],
     )
@@ -617,7 +631,7 @@ def test_validate_extractor_ast_caps_code_length_and_catches_recursion_and_memor
     assert MAX_EXTRACTOR_CODE_CHARS == 100_000
     assert "MAX_EXTRACTOR_CODE_CHARS" in sources_patch.__all__
 
-    header = "def extract(bundle):\n    return []\n#"
+    header = "def extract(reader, log):\n    return []\n#"
     exact_limit_code = header + ("x" * (MAX_EXTRACTOR_CODE_CHARS - len(header)))
     assert len(exact_limit_code) == MAX_EXTRACTOR_CODE_CHARS
     assert isinstance(validate_extractor_ast(exact_limit_code), ast.Module)
@@ -651,7 +665,7 @@ def test_validate_extractor_ast_caps_code_length_and_catches_recursion_and_memor
 
         monkeypatch.setattr(ast, "parse", _raise_parse_error)
         with pytest.raises(PatchSyntaxError) as exc_info:
-            validate_extractor_ast("def extract(bundle):\n    return []\n")
+            validate_extractor_ast("def extract(reader, log):\n    return []\n")
         assert isinstance(exc_info.value, ModelCorrectableError)
 
 
@@ -665,7 +679,7 @@ def test_apply_patch_rejects_code_ops_on_builtin_source_spec() -> None:
         summary="Attempt to replace builtin extractor with raw code",
         operations=[
             AddLearningOp(id="l-temp", note="Must not persist on error", category="dom"),
-            ReplaceExtractorCodeOp(code="def extract(bundle):\n    return []\n"),
+            ReplaceExtractorCodeOp(code="def extract(reader, log):\n    return []\n"),
         ],
     )
     with pytest.raises(PatchOperationError, match="builtin|BuiltinExtractorRef") as replace_exc:

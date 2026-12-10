@@ -106,3 +106,26 @@ jobs:
         run: |
           git diff --exit-code frontend/openapi.json frontend/src/api/generated.ts
           test -z "$(git status --porcelain -- frontend/openapi.json frontend/src/api/generated.ts)"
+
+  l3-docker:
+    name: L3 Docker Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --frozen --dev
+
+      - name: Build sandbox Docker image
+        run: uv run faren sandbox build --tag faren-sandbox:latest
+
+      - name: Run L3 real-Docker security tests (zero-skip gate)
+        run: uv run pytest -m docker -v -rs

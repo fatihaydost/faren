@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 import math
 import os
@@ -43,7 +45,15 @@ from faren.fetch.ssrf import (
     format_dev_loopback_allow,
     parse_dev_loopback_origins,
 )
+from faren.sandbox.base import SandboxRunner
 from faren.sandbox.builtin_runner import BuiltinExtractorRunner
+from faren.sandbox.dispatcher import DispatchingSandboxRunner
+from faren.sandbox.docker_config import DockerSandboxConfig
+from faren.sandbox.docker_runner import (
+    DEFAULT_MAX_CONCURRENT_SANDBOXES,
+    DockerSandboxRunner,
+    ReapReport,
+)
 from faren.sources.builtin_extractors import create_default_builtin_registry
 from faren.sources.orchestrator import SourceRunOrchestrator
 from faren.storage.db import Database, resolve_default_db_path
@@ -80,6 +90,37 @@ def _resolve_default_snapshot_dir(resolved_db_path: Path) -> Path:
     if str(resolved_db_path) == ":memory:":
         return resolve_default_db_path().expanduser().resolve().parent / "snapshots"
     return resolved_db_path.expanduser().resolve().parent / "snapshots"
+
+
+def _resolve_default_sandbox_run_dir(resolved_db_path: Path) -> Path:
+    if str(resolved_db_path) == ":memory:":
+        return resolve_default_db_path().expanduser().resolve().parent / "sandbox-runs"
+    return resolved_db_path.expanduser().resolve().parent / "sandbox-runs"
+
+
+def _resolve_sandbox_run_dir(
+    sandbox_run_base_dir: Path | None,
+    resolved_db_path: Path,
+) -> Path:
+    if sandbox_run_base_dir is not None:
+        return sandbox_run_base_dir.expanduser().resolve()
+    return _resolve_default_sandbox_run_dir(resolved_db_path)
+
+
+async def _close_runner_safely(runner: object) -> None:
+    close_fn = getattr(runner, "close", None)
+    if not callable(close_fn):
+        return
+    try:
+        outcome = close_fn()
+        if inspect.isawaitable(outcome):
+            await outcome
+    except Exception:
+        logger.warning(
+            "Failed to close sandbox runner %s during shutdown",
+            type(runner).__name__,
+            exc_info=True,
+        )
 
 
 def _resolve_startup_fetch_policy(
@@ -147,6 +188,10 @@ def create_app(
     event_bus: EventBus | None = None,
     fetch_policy: FetchPolicy | None = None,
     snapshot_dir: Path | None = None,
+    sandbox_run_base_dir: Path | None = None,
+    docker_bin: str | None = None,
+    docker_runner: SandboxRunner | None = None,
+    sandbox_runner: SandboxRunner | None = None,
     llm: Any = None,
 ) -> FastAPI:
     """Create the Faren FastAPI app without opening SQLite or touching disk until lifespan start."""
@@ -158,6 +203,23 @@ def create_app(
         raise ValueError(
             f"heartbeat_interval_s must be a positive finite number, got {heartbeat_interval_s!r}"
         )
+    if sandbox_runner is not None and docker_runner is not None:
+        raise ValueError("Cannot specify both sandbox_runner and docker_runner")
+    if sandbox_runner is not None and not isinstance(sandbox_runner, SandboxRunner):
+        raise TypeError(
+            f"sandbox_runner must implement SandboxRunner, got {type(sandbox_runner).__name__}"
+        )
+    if docker_runner is not None and not isinstance(docker_runner, SandboxRunner):
+        raise TypeError(
+            f"docker_runner must implement SandboxRunner, got {type(docker_runner).__name__}"
+        )
+    if sandbox_run_base_dir is not None and not isinstance(sandbox_run_base_dir, Path):
+        raise TypeError(
+            "sandbox_run_base_dir must be a Path or None, "
+            f"got {type(sandbox_run_base_dir).__name__}"
+        )
+    if docker_bin is not None and not isinstance(docker_bin, str):
+        raise TypeError(f"docker_bin must be a str or None, got {type(docker_bin).__name__}")
 
     valid_bind_port = _validate_bind_port(bind_port)
     validated_ports = (
@@ -185,7 +247,14 @@ def create_app(
             if snapshot_dir is not None
             else _resolve_default_snapshot_dir(resolved_db_path)
         )
+        resolved_sandbox_run_dir = _resolve_sandbox_run_dir(
+            sandbox_run_base_dir,
+            resolved_db_path,
+        )
         db = Database(resolved_db_path)
+        created_sandbox_runner: SandboxRunner | None = None
+        created_builtin_runner: BuiltinExtractorRunner | None = None
+        created_docker_runner: DockerSandboxRunner | None = None
         try:
             await db.initialize()
             swept_count = await db.run(
@@ -202,15 +271,78 @@ def create_app(
 
             snapshot_store = SnapshotStore(resolved_snapshot_dir)
             fetcher = Tier1HttpFetcher(policy=active_policy)
-            sandbox_runner = BuiltinExtractorRunner(
-                create_default_builtin_registry(),
-                snapshot_store.open_reader,
-            )
+
+            sandbox_semaphore: asyncio.Semaphore | None = None
+            active_docker_runner: SandboxRunner | None = None
+            active_sandbox_runner: SandboxRunner
+            if sandbox_runner is not None:
+                active_sandbox_runner = sandbox_runner
+            else:
+                created_builtin_runner = BuiltinExtractorRunner(
+                    create_default_builtin_registry(),
+                    snapshot_store.open_reader,
+                )
+                if docker_runner is not None:
+                    active_docker_runner = docker_runner
+                else:
+                    sandbox_semaphore = asyncio.Semaphore(DEFAULT_MAX_CONCURRENT_SANDBOXES)
+                    docker_config = DockerSandboxConfig.from_env(
+                        resolved_sandbox_run_dir,
+                        docker_bin=docker_bin,
+                    )
+                    created_docker_runner = DockerSandboxRunner(
+                        config=docker_config,
+                        reader_factory=snapshot_store.open_reader,
+                        semaphore=sandbox_semaphore,
+                    )
+                    active_docker_runner = created_docker_runner
+
+                reap_fn = getattr(active_docker_runner, "reap_orphans", None)
+                if callable(reap_fn):
+                    try:
+                        reap_outcome = reap_fn()
+                        reap_report = (
+                            await reap_outcome
+                            if inspect.isawaitable(reap_outcome)
+                            else reap_outcome
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Startup orphan sandbox reap failed; continuing without Docker",
+                            exc_info=True,
+                        )
+                    else:
+                        if isinstance(reap_report, ReapReport):
+                            if not reap_report.docker_available:
+                                logger.warning(
+                                    "Docker sandbox unavailable during startup orphan reap "
+                                    "(run_base_dir=%s, stale_run_dirs_removed=%d); "
+                                    "continuing with built-in extractors available",
+                                    resolved_sandbox_run_dir,
+                                    reap_report.run_dirs_removed,
+                                )
+                            elif (
+                                reap_report.containers_removed > 0
+                                or reap_report.run_dirs_removed > 0
+                            ):
+                                logger.warning(
+                                    "Reaped %d orphan sandbox container(s) and %d stale "
+                                    "run dir(s) on startup",
+                                    reap_report.containers_removed,
+                                    reap_report.run_dirs_removed,
+                                )
+
+                active_sandbox_runner = DispatchingSandboxRunner(
+                    builtin_runner=created_builtin_runner,
+                    code_runner=active_docker_runner,
+                )
+                created_sandbox_runner = active_sandbox_runner
+
             orchestrator = SourceRunOrchestrator(
                 db=db,
                 fetcher=fetcher,
                 snapshot_store=snapshot_store,
-                sandbox_runner=sandbox_runner,
+                sandbox_runner=active_sandbox_runner,
                 event_publisher=bus,
                 llm=llm,
             )
@@ -220,7 +352,10 @@ def create_app(
             fastapi_app.state.dev_loopback_allow = dev_allow_list
             fastapi_app.state.snapshot_store = snapshot_store
             fastapi_app.state.fetcher = fetcher
-            fastapi_app.state.sandbox_runner = sandbox_runner
+            fastapi_app.state.sandbox_semaphore = sandbox_semaphore
+            fastapi_app.state.docker_runner = active_docker_runner
+            fastapi_app.state.sandbox_runner = active_sandbox_runner
+            fastapi_app.state.sandbox_run_base_dir = resolved_sandbox_run_dir
             fastapi_app.state.orchestrator = orchestrator
             yield
         finally:
@@ -228,13 +363,28 @@ def create_app(
             active_bus: EventBus | None = getattr(fastapi_app.state, "event_bus", None)
             if active_bus is not None:
                 active_bus.close_all()
-            active_runner: BuiltinExtractorRunner | None = getattr(
-                fastapi_app.state, "sandbox_runner", None
+            runners_to_close: list[object] = []
+            seen_runner_ids: set[int] = set()
+            fallback_runners: tuple[object, ...] = (
+                ()
+                if created_sandbox_runner is not None
+                else (created_docker_runner, created_builtin_runner)
             )
-            if active_runner is not None:
-                active_runner.close(wait=False)
+            for candidate in (
+                getattr(fastapi_app.state, "sandbox_runner", None),
+                created_sandbox_runner,
+                *fallback_runners,
+            ):
+                if candidate is not None and id(candidate) not in seen_runner_ids:
+                    seen_runner_ids.add(id(candidate))
+                    runners_to_close.append(candidate)
+            for candidate in runners_to_close:
+                await _close_runner_safely(candidate)
             fastapi_app.state.orchestrator = None
             fastapi_app.state.sandbox_runner = None
+            fastapi_app.state.docker_runner = None
+            fastapi_app.state.sandbox_semaphore = None
+            fastapi_app.state.sandbox_run_base_dir = sandbox_run_base_dir
             fastapi_app.state.fetcher = None
             fastapi_app.state.snapshot_store = None
             fastapi_app.state.fetch_policy = None
@@ -257,10 +407,13 @@ def create_app(
     app.state.allowed_origin_ports = validated_ports
     app.state.event_bus = bus
     app.state.snapshot_dir = snapshot_dir
+    app.state.sandbox_run_base_dir = sandbox_run_base_dir
     app.state.fetch_policy = None
     app.state.dev_loopback_allow = []
     app.state.snapshot_store = None
     app.state.fetcher = None
+    app.state.sandbox_semaphore = None
+    app.state.docker_runner = None
     app.state.sandbox_runner = None
     app.state.orchestrator = None
     app.state.shutting_down = False
