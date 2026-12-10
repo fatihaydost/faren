@@ -346,11 +346,11 @@ async def test_dispatcher_routes_by_extractor_kind_and_rejects_missing_runner(
     assert healthy_builtin.close_calls == 1
 
 
-async def test_orchestrator_treats_sandbox_unavailable_as_interrupted_without_health_drift(
+async def test_orchestrator_commits_sandbox_unavailable_status_without_health_drift(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """sandbox_unavailable finalizes run as interrupted without health drift or incidents."""
+    """sandbox_unavailable finalizes run with dedicated status without health drift or incidents."""
     db_path = tmp_path / "unavailable.db"
     db = Database(db_path)
     await db.initialize()
@@ -424,7 +424,7 @@ async def test_orchestrator_treats_sandbox_unavailable_as_interrupted_without_he
         with caplog.at_level(logging.WARNING, logger="faren.sources.orchestrator"):
             result = await orchestrator.run_source("src_code_healthy")
 
-        assert result.status == "interrupted"
+        assert result.status == "sandbox_unavailable"
         assert result.records_extracted == 0
         assert result.changes_detected == 0
         assert result.error_message is not None
@@ -441,7 +441,7 @@ async def test_orchestrator_treats_sandbox_unavailable_as_interrupted_without_he
 
         run_row = await db.run(lambda conn: RunRepository.get(conn, result.run_id))
         assert run_row is not None
-        assert run_row.status == "interrupted"
+        assert run_row.status == "sandbox_unavailable"
         assert run_row.error_message == result.error_message
         assert run_row.health_metrics is None
 
@@ -460,14 +460,14 @@ async def test_orchestrator_treats_sandbox_unavailable_as_interrupted_without_he
         assert spy.events[1].payload.status == "ok"
         healthy_finished = spy.events[2]
         assert isinstance(healthy_finished, RunFinishedEvent)
-        assert healthy_finished.payload.status == "interrupted"
+        assert healthy_finished.payload.status == "sandbox_unavailable"
         assert healthy_finished.payload.health_state == "healthy"
         assert healthy_finished.payload.is_stale is False
 
         # Already-suspect source (2/3) must NOT escalate to needs_attention on sandbox_unavailable.
         spy.events.clear()
         suspect_res = await orchestrator.run_source("src_code_suspect")
-        assert suspect_res.status == "interrupted"
+        assert suspect_res.status == "sandbox_unavailable"
         assert suspect_res.error_message is not None
         assert "sandbox_unavailable" in suspect_res.error_message
         suspect_after = await db.run(lambda conn: SourceRepository.get(conn, "src_code_suspect"))
@@ -502,7 +502,7 @@ async def test_orchestrator_treats_sandbox_unavailable_as_interrupted_without_he
             ),
         )
         sanitized_res = await orchestrator.run_source("src_code_healthy")
-        assert sanitized_res.status == "interrupted"
+        assert sanitized_res.status == "sandbox_unavailable"
         assert sanitized_res.error_message is not None
         assert sanitized_res.error_message.startswith("sandbox_unavailable: ")
         assert "\n" not in sanitized_res.error_message
@@ -519,7 +519,7 @@ async def test_orchestrator_treats_sandbox_unavailable_as_interrupted_without_he
             stderr_tail="   \n  ",
         )
         empty_res = await orchestrator.run_source("src_code_healthy")
-        assert empty_res.status == "interrupted"
+        assert empty_res.status == "sandbox_unavailable"
         assert empty_res.error_message is not None
         assert empty_res.error_message.startswith("sandbox_unavailable: ")
         assert len(empty_res.error_message) > len("sandbox_unavailable: ")
@@ -634,7 +634,7 @@ async def test_app_starts_and_runs_builtin_source_when_docker_unavailable(
             )
             assert [rec.record_key for rec in persisted_records] == ["ann-01", "ann-02"]
 
-            # 2. Code source finishes as interrupted with sandbox_unavailable and stays healthy.
+            # 2. Code source finishes as sandbox_unavailable and stays healthy without drift.
             code_resp = await client.post(
                 "/api/sources/src_code/run",
                 headers=_JSON_WRITE_HEADERS,
@@ -642,7 +642,7 @@ async def test_app_starts_and_runs_builtin_source_when_docker_unavailable(
             )
             assert code_resp.status_code == 200
             code_payload = RunTriggerResponse.model_validate(code_resp.json())
-            assert code_payload.status == "interrupted"
+            assert code_payload.status == "sandbox_unavailable"
             assert code_payload.records_extracted == 0
             assert code_payload.changes_detected == 0
             assert code_payload.health_state == "healthy"
@@ -653,7 +653,7 @@ async def test_app_starts_and_runs_builtin_source_when_docker_unavailable(
             detail = SourceDetailDTO.model_validate(detail_resp.json())
             assert detail.health_state == "healthy"
             assert detail.consecutive_suspect_runs == 0
-            assert detail.last_run_status == "interrupted"
+            assert detail.last_run_status == "sandbox_unavailable"
             assert detail.last_error_message is not None
             assert "sandbox_unavailable" in detail.last_error_message
             assert "\n" not in detail.last_error_message

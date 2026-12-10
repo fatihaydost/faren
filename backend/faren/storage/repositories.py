@@ -1875,23 +1875,45 @@ class ExploreSessionRepository:
         return _row_to_explore_session(row) if row is not None else None
 
     @staticmethod
-    def latest_for_source(conn: sqlite3.Connection, source_id: str) -> ExploreSessionRow | None:
+    def latest_for_source(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        state: ExploreSessionState | None = None,
+    ) -> ExploreSessionRow | None:
         """Return the most recent ``ExploreSessionRow`` for ``source_id``, or ``None``."""
-        row = conn.execute(
-            """
-            SELECT session_id, source_id, state, goal, feedback_note, seed_url,
-                   confirm_schema_reset, snapshot_bundle_id, target_schema_json,
-                   target_record_key_json, candidate_spec_json, preview_records_json,
-                   preview_record_count, turns_used, total_tokens, duration_ms,
-                   explorer_model, failure_reason, trace_json, created_at, updated_at,
-                   finished_at
-            FROM explore_sessions
-            WHERE source_id = ?
-            ORDER BY created_at DESC, session_id DESC
-            LIMIT 1
-            """,
-            (source_id,),
-        ).fetchone()
+        if state is None:
+            row = conn.execute(
+                """
+                SELECT session_id, source_id, state, goal, feedback_note, seed_url,
+                       confirm_schema_reset, snapshot_bundle_id, target_schema_json,
+                       target_record_key_json, candidate_spec_json, preview_records_json,
+                       preview_record_count, turns_used, total_tokens, duration_ms,
+                       explorer_model, failure_reason, trace_json, created_at, updated_at,
+                       finished_at
+                FROM explore_sessions
+                WHERE source_id = ?
+                ORDER BY created_at DESC, session_id DESC
+                LIMIT 1
+                """,
+                (source_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT session_id, source_id, state, goal, feedback_note, seed_url,
+                       confirm_schema_reset, snapshot_bundle_id, target_schema_json,
+                       target_record_key_json, candidate_spec_json, preview_records_json,
+                       preview_record_count, turns_used, total_tokens, duration_ms,
+                       explorer_model, failure_reason, trace_json, created_at, updated_at,
+                       finished_at
+                FROM explore_sessions
+                WHERE source_id = ? AND state = ?
+                ORDER BY created_at DESC, session_id DESC
+                LIMIT 1
+                """,
+                (source_id, state),
+            ).fetchone()
         return _row_to_explore_session(row) if row is not None else None
 
     @staticmethod

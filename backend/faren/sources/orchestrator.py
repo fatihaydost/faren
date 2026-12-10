@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import sqlite3
@@ -13,6 +14,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
+from uuid import uuid4
 
 from faren.agent.canary import (
     DEFAULT_CANARY_CALL_DEADLINE_S,
@@ -53,7 +55,12 @@ from faren.sources.health import (
     compute_next_health,
 )
 from faren.sources.models import FetchPlan, SnapshotBundle, SourceSpec
-from faren.sources.probation import SourceNotReadyError, compute_record_set_fingerprint
+from faren.sources.probation import (
+    ReplayVerificationResult,
+    SnapshotNotFoundError,
+    SourceNotReadyError,
+    compute_record_set_fingerprint,
+)
 from faren.storage.db import Database
 from faren.storage.repositories import (
     ChangeEventRepository,
@@ -217,6 +224,14 @@ class _Stage5Commit:
     graduation_reason: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class _ReplayCommit:
+    updated_source: SourceRow
+    graduation_changed: bool
+    previous_graduation_state: GraduationState
+    graduation_reason: str | None
+
+
 def _datetime_to_epoch_ms(dt: datetime) -> int:
     delta = dt - _EPOCH
     return (delta.days * 86_400 + delta.seconds) * 1_000 + delta.microseconds // 1_000
@@ -351,6 +366,98 @@ def _format_canary_mismatch_detail(detail: str) -> str:
     return _truncate_error_summary(f"canary_mismatch: {body}")
 
 
+def _resolve_explorer_model(conn: sqlite3.Connection, source_id: str) -> str | None:
+    """Resolve explorer_model preferring the latest approved explore session (fallback: latest)."""
+    approved = ExploreSessionRepository.latest_for_source(conn, source_id, state="approved")
+    if approved is not None:
+        return approved.explorer_model
+    latest = ExploreSessionRepository.latest_for_source(conn, source_id)
+    return latest.explorer_model if latest is not None else None
+
+
+def _normalize_canary_result(
+    fingerprint: str,
+    canary: CanaryVerificationResult,
+) -> _ProbationCheckResult:
+    """Normalize a ``CanaryVerificationResult`` into a sanitized ``_ProbationCheckResult``."""
+    normalized_model = (
+        canary.canary_model.strip()
+        if isinstance(canary.canary_model, str) and canary.canary_model.strip()
+        else None
+    )
+    serialized_diff = [row.model_dump() for row in canary.diff_table] if canary.diff_table else None
+    if canary.outcome == "failed":
+        resolved_detail: str | None = _format_canary_mismatch_detail(canary.detail)
+    else:
+        stripped_detail = canary.detail.strip()
+        resolved_detail = (
+            _truncate_error_summary(_redact_host_paths(stripped_detail))
+            if stripped_detail
+            else None
+        )
+
+    return _ProbationCheckResult(
+        fingerprint=fingerprint,
+        outcome=canary.outcome,
+        overlap_score=canary.overlap_score,
+        grounded_canary_count=canary.grounded_canary_count,
+        canary_model=normalized_model,
+        used_distinct_model=canary.used_distinct_model_from_explorer,
+        llm_calls=canary.llm_calls,
+        total_tokens=canary.total_tokens,
+        diff_table=serialized_diff,
+        detail=resolved_detail,
+    )
+
+
+def _open_and_verify_snapshot_reader(
+    snapshot_store: SnapshotStoreProtocol,
+    *,
+    source_id: str,
+    bundle: SnapshotBundle,
+) -> SnapshotReader:
+    """Open a confined ``SnapshotReader`` and verify all bundle files exist and match sha256."""
+    open_reader_fn = getattr(snapshot_store, "open_reader", None)
+    if not callable(open_reader_fn):
+        raise SnapshotNotFoundError(
+            source_id,
+            bundle.bundle_id,
+            f"Snapshot store does not support reading bundle {bundle.bundle_id!r}",
+        )
+    try:
+        reader = open_reader_fn(bundle)
+        if not isinstance(reader, SnapshotReader):
+            raise TypeError(f"Expected SnapshotReader, got {type(reader).__name__}")
+        for doc in bundle.documents:
+            raw_bytes = reader.read_bytes(doc)
+            if hashlib.sha256(raw_bytes).hexdigest() != doc.sha256.lower():
+                raise SnapshotNotFoundError(
+                    source_id,
+                    bundle.bundle_id,
+                    f"Snapshot bundle {bundle.bundle_id!r} document {doc.raw_bytes_path!r} "
+                    "is corrupt (sha256 mismatch)",
+                )
+            for xhr in doc.captured_xhr:
+                xhr_bytes = reader.read_bytes(xhr)
+                if hashlib.sha256(xhr_bytes).hexdigest() != xhr.body_sha256.lower():
+                    raise SnapshotNotFoundError(
+                        source_id,
+                        bundle.bundle_id,
+                        f"Snapshot bundle {bundle.bundle_id!r} XHR {xhr.raw_bytes_path!r} "
+                        "is corrupt (sha256 mismatch)",
+                    )
+    except SnapshotNotFoundError:
+        raise
+    except (FileNotFoundError, IsADirectoryError, OSError, ValueError, TypeError) as exc:
+        raise SnapshotNotFoundError(
+            source_id,
+            bundle.bundle_id,
+            f"Snapshot bundle {bundle.bundle_id!r} files are missing or unreadable for "
+            f"source {source_id!r}",
+        ) from exc
+    return reader
+
+
 class SourceRunOrchestrator:
     """Single-source M1 pipeline orchestrator with strict commit-before-publish SSE ordering.
 
@@ -410,7 +517,14 @@ class SourceRunOrchestrator:
         self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
     def get_source_lock(self, source_id: str) -> asyncio.Lock:
-        """Return the shared per-source ``asyncio.Lock`` (reused by ExploreService per C9)."""
+        """Return the shared per-source ``asyncio.Lock`` (reused by ExploreService per C9).
+
+        Concurrency invariant:
+        Callers sharing this lock MUST perform a non-blocking ``if lock.locked():`` check
+        synchronously BEFORE entering ``async with lock:`` (with no ``await`` between check
+        and acquire) so ``lock._waiters`` stays empty and overlapping runs, replays, or
+        explores fail fast with a conflict error instead of queuing behind an in-flight task.
+        """
         lock = self._locks.get(source_id)
         if lock is None:
             lock = asyncio.Lock()
@@ -455,6 +569,372 @@ class SourceRunOrchestrator:
         async with lock:
             return await self._execute_locked_run(source_id)
 
+    async def replay_source(self, source_id: str, bundle_id: str) -> ReplayVerificationResult:
+        """Execute verification-only probation replay against a persisted snapshot (C2, n4)."""
+        lock = self.get_source_lock(source_id)
+        if lock.locked():
+            raise RunAlreadyInProgressError(source_id)
+
+        async with lock:
+            return await self._execute_locked_replay(source_id, bundle_id)
+
+    async def _execute_locked_replay(
+        self,
+        source_id: str,
+        bundle_id: str,
+    ) -> ReplayVerificationResult:
+        """Run verification-only replay under the per-source lock with zero run/record writes."""
+
+        def _load_replay_context(
+            conn: sqlite3.Connection,
+        ) -> tuple[SourceRow, SourceSpec, SnapshotBundle, str | None]:
+            source_row = SourceRepository.get(conn, source_id)
+            if source_row is None:
+                raise SourceNotFoundError(source_id)
+            if source_row.graduation_state != "probation":
+                raise SourceNotReadyError(
+                    source_row.source_id,
+                    graduation_state=source_row.graduation_state,
+                    message=(
+                        f"Source {source_row.source_id!r} is in {source_row.graduation_state!r} "
+                        "state and cannot be replayed (probation required)"
+                    ),
+                )
+            if source_row.active_spec_version is None:
+                raise SourceNotFoundError(
+                    source_id,
+                    f"Active SourceSpec (version None) not found for source {source_id!r}",
+                )
+            active_spec = SourceSpecRepository.get(
+                conn, source_row.source_id, source_row.active_spec_version
+            )
+            if active_spec is None:
+                raise SourceNotFoundError(
+                    source_id,
+                    f"Active SourceSpec (version {source_row.active_spec_version}) not found "
+                    f"for source {source_id!r}",
+                )
+            snap_row = SnapshotRepository.get(conn, bundle_id)
+            if snap_row is None or snap_row.source_id != source_row.source_id:
+                raise SnapshotNotFoundError(source_row.source_id, bundle_id)
+            explorer_model = _resolve_explorer_model(conn, source_row.source_id)
+            return source_row, active_spec, snap_row.bundle, explorer_model
+
+        source, spec, bundle, explorer_model = await self._db.run(_load_replay_context)
+        reader = await asyncio.to_thread(
+            _open_and_verify_snapshot_reader,
+            self._snapshot_store,
+            source_id=source.source_id,
+            bundle=bundle,
+        )
+
+        # Execute sandbox extractor deterministically against the persisted snapshot (ZERO fetch).
+        sandbox_request = SandboxRequest(
+            run_id=f"rpl-{uuid4().hex[:16]}",
+            extractor=spec.extractor,
+            snapshot=bundle,
+        )
+        sandbox_result = await self._sandbox_runner.run(sandbox_request)
+
+        inconclusive_detail: str | None = None
+        validated_records: list[tuple[str, dict[str, Any]]] = []
+        if sandbox_result.status != "ok":
+            if sandbox_result.stderr_tail.strip():
+                logger.warning(
+                    "Replay sandbox execution failed for source %s (bundle %s, status=%s, "
+                    "exit_code=%s):\n%s",
+                    source.source_id,
+                    bundle.bundle_id,
+                    sandbox_result.status,
+                    sandbox_result.exit_code,
+                    sandbox_result.stderr_tail,
+                )
+            if sandbox_result.status == "sandbox_unavailable":
+                inconclusive_detail = _format_sandbox_unavailable_error(sandbox_result.stderr_tail)
+            else:
+                inconclusive_detail = _summarize_sandbox_error(
+                    sandbox_result.status,
+                    sandbox_result.stderr_tail,
+                )
+        else:
+            validated_records, _, validation_errors = validate_record_batch(
+                sandbox_result.records,
+                spec.record_schema,
+                spec.record_key,
+            )
+            if validation_errors:
+                inconclusive_detail = _truncate_error_summary(
+                    _redact_host_paths(f"Validation failed: {'; '.join(validation_errors)}")
+                )
+            elif not validated_records:
+                inconclusive_detail = "Extractor returned 0 records on replay"
+
+        if inconclusive_detail is not None:
+            empty_fingerprint = compute_record_set_fingerprint([], spec.record_schema)
+            recorded_at = self._now()
+
+            def _record_inconclusive(conn: sqlite3.Connection) -> SourceRow:
+                current_source = SourceRepository.get(conn, source.source_id)
+                if current_source is None:
+                    raise SourceNotFoundError(source.source_id)
+                if (
+                    current_source.graduation_state != "probation"
+                    or current_source.active_spec_version != spec.version
+                ):
+                    raise SourceNotReadyError(
+                        current_source.source_id,
+                        graduation_state=current_source.graduation_state,
+                    )
+                ProbationVerificationRepository.insert(
+                    conn,
+                    ProbationVerificationRow(
+                        verification_id=self._new_id(recorded_at),
+                        source_id=current_source.source_id,
+                        spec_version=spec.version,
+                        run_id=None,
+                        bundle_id=bundle.bundle_id,
+                        record_set_fingerprint=empty_fingerprint,
+                        outcome="inconclusive",
+                        llm_calls=0,
+                        total_tokens=0,
+                        detail=inconclusive_detail,
+                        created_at=recorded_at,
+                    ),
+                )
+                return current_source
+
+            current_source = await self._db.run(_record_inconclusive)
+            return ReplayVerificationResult(
+                source_id=current_source.source_id,
+                bundle_id=bundle.bundle_id,
+                spec_version=spec.version,
+                outcome="inconclusive",
+                probation_verified_runs=current_source.probation_verified_runs,
+                probation_required_runs=current_source.probation_required_runs,
+                graduation_state=current_source.graduation_state,
+                overlap_score=None,
+                grounded_canary_count=0,
+                llm_calls=0,
+                total_tokens=0,
+                detail=inconclusive_detail,
+            )
+
+        fingerprint = compute_record_set_fingerprint(validated_records, spec.record_schema)
+        skip_detail = "Record set fingerprint already verified for this spec version"
+
+        def _check_or_record_unchanged(conn: sqlite3.Connection) -> tuple[SourceRow, bool]:
+            current_source = SourceRepository.get(conn, source.source_id)
+            if current_source is None:
+                raise SourceNotFoundError(source.source_id)
+            if (
+                current_source.graduation_state != "probation"
+                or current_source.active_spec_version != spec.version
+            ):
+                raise SourceNotReadyError(
+                    current_source.source_id,
+                    graduation_state=current_source.graduation_state,
+                )
+            already_verified = ProbationVerificationRepository.has_verified_fingerprint(
+                conn,
+                current_source.source_id,
+                spec.version,
+                fingerprint,
+            )
+            if already_verified:
+                skipped_at = self._now()
+                ProbationVerificationRepository.insert(
+                    conn,
+                    ProbationVerificationRow(
+                        verification_id=self._new_id(skipped_at),
+                        source_id=current_source.source_id,
+                        spec_version=spec.version,
+                        run_id=None,
+                        bundle_id=bundle.bundle_id,
+                        record_set_fingerprint=fingerprint,
+                        outcome="unchanged_skipped",
+                        llm_calls=0,
+                        total_tokens=0,
+                        detail=skip_detail,
+                        created_at=skipped_at,
+                    ),
+                )
+            return current_source, already_verified
+
+        current_source, already_verified = await self._db.run(_check_or_record_unchanged)
+        if already_verified:
+            return ReplayVerificationResult(
+                source_id=current_source.source_id,
+                bundle_id=bundle.bundle_id,
+                spec_version=spec.version,
+                outcome="unchanged_skipped",
+                probation_verified_runs=current_source.probation_verified_runs,
+                probation_required_runs=current_source.probation_required_runs,
+                graduation_state=current_source.graduation_state,
+                overlap_score=None,
+                grounded_canary_count=0,
+                llm_calls=0,
+                total_tokens=0,
+                detail=skip_detail,
+            )
+
+        # Invoke independent Canary strictly OUTSIDE db.run (C4).
+        verifier: CanaryVerifierProtocol = (
+            self._canary_verifier
+            if self._canary_verifier is not None
+            else CanaryVerifier(llm=self._llm)
+        )
+        try:
+            canary = await verifier.verify(
+                source_id=source.source_id,
+                bundle=bundle,
+                reader=reader,
+                schema=spec.record_schema,
+                record_key=spec.record_key,
+                extractor_records=validated_records,
+                budget_key=f"source:{source.source_id}",
+                explorer_model=explorer_model,
+            )
+        except LLMRouterError as exc:
+            canary = CanaryVerificationResult(
+                outcome="inconclusive",
+                detail=_format_exception_message(exc),
+            )
+
+        canary_check = _normalize_canary_result(fingerprint, canary)
+        finished_at = self._now()
+
+        def _commit_replay(conn: sqlite3.Connection) -> _ReplayCommit:
+            latest_source = SourceRepository.get(conn, source.source_id)
+            if latest_source is None:
+                raise SourceNotFoundError(source.source_id)
+            if (
+                latest_source.graduation_state != "probation"
+                or latest_source.active_spec_version != spec.version
+            ):
+                raise SourceNotReadyError(
+                    latest_source.source_id,
+                    graduation_state=latest_source.graduation_state,
+                )
+
+            ProbationVerificationRepository.insert(
+                conn,
+                ProbationVerificationRow(
+                    verification_id=self._new_id(finished_at),
+                    source_id=latest_source.source_id,
+                    spec_version=spec.version,
+                    run_id=None,
+                    bundle_id=bundle.bundle_id,
+                    record_set_fingerprint=canary_check.fingerprint,
+                    outcome=canary_check.outcome,
+                    overlap_score=canary_check.overlap_score,
+                    grounded_canary_count=canary_check.grounded_canary_count,
+                    canary_model=canary_check.canary_model,
+                    used_distinct_model=canary_check.used_distinct_model,
+                    llm_calls=canary_check.llm_calls,
+                    total_tokens=canary_check.total_tokens,
+                    diff_table=canary_check.diff_table,
+                    detail=canary_check.detail,
+                    created_at=finished_at,
+                ),
+            )
+
+            updated_source = latest_source
+            graduation_reason: str | None = None
+
+            if canary_check.outcome == "verified":
+                SnapshotRepository.pin(conn, bundle.bundle_id)
+                verified_count = ProbationVerificationRepository.count_distinct_verified(
+                    conn,
+                    latest_source.source_id,
+                    spec.version,
+                )
+                next_state: GraduationState = (
+                    "scripted"
+                    if verified_count >= latest_source.probation_required_runs
+                    else latest_source.graduation_state
+                )
+                graduation_reason = (
+                    f"probation_graduated ({verified_count}/"
+                    f"{latest_source.probation_required_runs})"
+                    if next_state == "scripted"
+                    else f"probation_verified ({verified_count}/"
+                    f"{latest_source.probation_required_runs})"
+                )
+                updated_source = latest_source.model_copy(
+                    update={
+                        "graduation_state": next_state,
+                        "probation_verified_runs": verified_count,
+                        "updated_at": max(
+                            finished_at,
+                            latest_source.created_at,
+                            latest_source.updated_at,
+                        ),
+                    }
+                )
+                SourceRepository.update(conn, updated_source)
+            elif canary_check.outcome == "failed":
+                SnapshotRepository.pin(conn, bundle.bundle_id)
+                failure_detail = canary_check.detail or _format_canary_mismatch_detail("")
+                graduation_reason = failure_detail
+                updated_source = latest_source.model_copy(
+                    update={
+                        "graduation_state": "exploring",
+                        "probation_verified_runs": 0,
+                        "updated_at": max(
+                            finished_at,
+                            latest_source.created_at,
+                            latest_source.updated_at,
+                        ),
+                    }
+                )
+                SourceRepository.update(conn, updated_source)
+
+            graduation_changed = (
+                updated_source.graduation_state != latest_source.graduation_state
+                or updated_source.probation_verified_runs != latest_source.probation_verified_runs
+            )
+            if graduation_changed and graduation_reason is None:
+                graduation_reason = "probation_updated"
+
+            return _ReplayCommit(
+                updated_source=updated_source,
+                graduation_changed=graduation_changed,
+                previous_graduation_state=latest_source.graduation_state,
+                graduation_reason=graduation_reason,
+            )
+
+        replay_commit = await self._db.run(_commit_replay)
+
+        if replay_commit.graduation_changed:
+            self._safe_publish(
+                make_graduation_changed_event(
+                    source.source_id,
+                    previous_state=replay_commit.previous_graduation_state,
+                    new_state=replay_commit.updated_source.graduation_state,
+                    probation_verified_runs=replay_commit.updated_source.probation_verified_runs,
+                    probation_required_runs=replay_commit.updated_source.probation_required_runs,
+                    reason=replay_commit.graduation_reason or "probation_updated",
+                    run_id=None,
+                    radar_id=self._radar_id,
+                    now=finished_at,
+                )
+            )
+
+        return ReplayVerificationResult(
+            source_id=replay_commit.updated_source.source_id,
+            bundle_id=bundle.bundle_id,
+            spec_version=spec.version,
+            outcome=canary_check.outcome,
+            probation_verified_runs=replay_commit.updated_source.probation_verified_runs,
+            probation_required_runs=replay_commit.updated_source.probation_required_runs,
+            graduation_state=replay_commit.updated_source.graduation_state,
+            overlap_score=canary_check.overlap_score,
+            grounded_canary_count=canary_check.grounded_canary_count,
+            llm_calls=canary_check.llm_calls,
+            total_tokens=canary_check.total_tokens,
+            detail=canary_check.detail or "",
+        )
+
     async def _evaluate_probation_outside_tx(
         self,
         *,
@@ -484,10 +964,7 @@ class SourceRunOrchestrator:
                 spec.version,
                 fingerprint,
             )
-            latest_explore = ExploreSessionRepository.latest_for_source(
-                conn, current_source.source_id
-            )
-            explorer_model = latest_explore.explorer_model if latest_explore is not None else None
+            explorer_model = _resolve_explorer_model(conn, current_source.source_id)
             return _ProbationPrecheck(
                 current_source=current_source,
                 previous_records=previous_records,
@@ -570,36 +1047,7 @@ class SourceRunOrchestrator:
                 detail=_format_exception_message(exc),
             )
 
-        normalized_model = (
-            canary.canary_model.strip()
-            if isinstance(canary.canary_model, str) and canary.canary_model.strip()
-            else None
-        )
-        serialized_diff = (
-            [row.model_dump() for row in canary.diff_table] if canary.diff_table else None
-        )
-        if canary.outcome == "failed":
-            resolved_detail: str | None = _format_canary_mismatch_detail(canary.detail)
-        else:
-            stripped_detail = canary.detail.strip()
-            resolved_detail = (
-                _truncate_error_summary(_redact_host_paths(stripped_detail))
-                if stripped_detail
-                else None
-            )
-
-        return _ProbationCheckResult(
-            fingerprint=fingerprint,
-            outcome=canary.outcome,
-            overlap_score=canary.overlap_score,
-            grounded_canary_count=canary.grounded_canary_count,
-            canary_model=normalized_model,
-            used_distinct_model=canary.used_distinct_model_from_explorer,
-            llm_calls=canary.llm_calls,
-            total_tokens=canary.total_tokens,
-            diff_table=serialized_diff,
-            detail=resolved_detail,
-        )
+        return _normalize_canary_result(fingerprint, canary)
 
     async def _execute_locked_run(self, source_id: str) -> RunResult:
         started_at = self._now()
@@ -712,7 +1160,7 @@ class SourceRunOrchestrator:
                     run_id=run_id,
                     spec_version=spec.version,
                     started_at=started_at,
-                    status="interrupted",
+                    status="sandbox_unavailable",
                     error_message=_format_sandbox_unavailable_error(sandbox_result.stderr_tail),
                 )
                 run_finalized = True
@@ -1102,8 +1550,10 @@ class SourceRunOrchestrator:
                 next_graduation_state: GraduationState = current_source.graduation_state
                 next_probation_verified_runs: int = current_source.probation_verified_runs
                 graduation_reason: str | None = None
-                run_llm_calls = 0
-                run_total_tokens = 0
+                run_llm_calls = probation_result.llm_calls if probation_result is not None else 0
+                run_total_tokens = (
+                    probation_result.total_tokens if probation_result is not None else 0
+                )
 
                 if (
                     probation_result is not None
@@ -1132,8 +1582,6 @@ class SourceRunOrchestrator:
                             created_at=finished_at,
                         ),
                     )
-                    run_llm_calls = probation_result.llm_calls
-                    run_total_tokens = probation_result.total_tokens
 
                     if probation_result.outcome == "verified":
                         SnapshotRepository.pin(conn, bundle.bundle_id)
@@ -1526,7 +1974,9 @@ class SourceRunOrchestrator:
 __all__ = [
     "CanaryVerifierProtocol",
     "FetcherProtocol",
+    "ReplayVerificationResult",
     "RunAlreadyInProgressError",
+    "SnapshotNotFoundError",
     "SnapshotStoreProtocol",
     "SourceNotFoundError",
     "SourceNotReadyError",

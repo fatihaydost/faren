@@ -7,10 +7,33 @@ import json
 import math
 import unicodedata
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from faren.radar.models import GraduationState
 from faren.records.models import KEY_SEPARATOR, RecordSchema
+
+ProbationOutcome = Literal[
+    "verified",
+    "unchanged_skipped",
+    "inconclusive",
+    "failed",
+]
+
+
+def _require_non_blank(value: str, field_name: str) -> str:
+    if not value.strip():
+        raise ValueError(f"{field_name} must not be empty or whitespace-only")
+    return value
+
+
+def _reject_bool_and_non_finite(value: Any) -> Any:
+    if isinstance(value, bool):
+        raise ValueError("Boolean value is not allowed for numeric field")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Numeric field must be finite")
+    return value
 
 
 class SourceNotReadyError(Exception):
@@ -27,6 +50,60 @@ class SourceNotReadyError(Exception):
         super().__init__(
             message or f"Source {source_id!r} is in {graduation_state!r} state and cannot be run"
         )
+
+
+class SnapshotNotFoundError(Exception):
+    """Raised when a snapshot bundle is missing, not owned by the source, or corrupt (C2)."""
+
+    def __init__(
+        self,
+        source_id: str,
+        bundle_id: str,
+        message: str | None = None,
+    ) -> None:
+        self.source_id = source_id
+        self.bundle_id = bundle_id
+        super().__init__(
+            message or f"Snapshot bundle {bundle_id!r} not found for source {source_id!r}"
+        )
+
+
+class ReplayVerificationResult(BaseModel):
+    """Verification-only deterministic replay outcome without mutating run/record history (C2)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(..., min_length=1)
+    bundle_id: str = Field(..., min_length=1)
+    spec_version: int = Field(..., ge=1)
+    outcome: ProbationOutcome
+    probation_verified_runs: int = Field(..., ge=0)
+    probation_required_runs: int = Field(..., ge=1)
+    graduation_state: GraduationState
+    overlap_score: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    grounded_canary_count: int = Field(default=0, ge=0)
+    llm_calls: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    detail: str = ""
+
+    @field_validator("source_id", "bundle_id")
+    @classmethod
+    def _validate_required_ids(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "identifier")
+
+    @field_validator(
+        "spec_version",
+        "probation_verified_runs",
+        "probation_required_runs",
+        "overlap_score",
+        "grounded_canary_count",
+        "llm_calls",
+        "total_tokens",
+        mode="before",
+    )
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
 
 
 def _canonicalize_string(value: str) -> str:
@@ -138,6 +215,9 @@ def compute_record_set_fingerprint(
 
 
 __all__ = [
+    "ProbationOutcome",
+    "ReplayVerificationResult",
+    "SnapshotNotFoundError",
     "SourceNotReadyError",
     "compute_record_set_fingerprint",
     "select_probation_fingerprint_fields",
