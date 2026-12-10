@@ -1,22 +1,31 @@
-"""L1 unit tests for DockerSandboxConfig, build_docker_argv, run_dir staging, and output reader."""
+"""L1 unit tests for DockerSandboxConfig, build_docker_argv, run_dir, and DockerSandboxRunner."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import re
 import stat
 import sys
+import time
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
-from faren.sandbox.base import SandboxLogEntry, SandboxStatus, SnapshotReader
+from faren.sandbox.base import (
+    SandboxConfigurationError,
+    SandboxLogEntry,
+    SandboxRequest,
+    SandboxRunner,
+    SandboxStatus,
+    SnapshotReader,
+)
 from faren.sandbox.docker_config import (
     CONTAINER_NAME_PREFIX,
     CONTAINER_UID_GID,
@@ -33,6 +42,11 @@ from faren.sandbox.docker_config import (
     build_docker_argv,
     compute_instance_label,
     validate_image_id,
+)
+from faren.sandbox.docker_runner import (
+    DEFAULT_CLI_TIMEOUT_S,
+    DockerSandboxRunner,
+    read_bounded_stream,
 )
 from faren.sandbox.image_builder import (
     DEFAULT_SANDBOX_IMAGE_REPO,
@@ -53,7 +67,13 @@ from faren.sandbox.run_dir import (
     prepare_run_dir,
     read_sandbox_outputs,
 )
-from faren.sources.models import CapturedXHR, SnapshotBundle, SnapshotDoc
+from faren.sources.models import (
+    BuiltinExtractorRef,
+    CapturedXHR,
+    ExtractorCode,
+    SnapshotBundle,
+    SnapshotDoc,
+)
 
 _VALID_IMAGE_ID = "sha256:" + "a" * 64
 _OTHER_IMAGE_ID = "sha256:" + "b" * 64
@@ -1234,3 +1254,965 @@ def test_read_sandbox_outputs_tolerates_corrupt_or_oversized_logs_gracefully(
     assert capped_entries_res.logs == [
         SandboxLogEntry(level="debug", message=f"entry-{i}") for i in range(5)
     ]
+
+
+class _FakeStreamReader:
+    """Chunked async byte stream double tracking total bytes drained and EOF."""
+
+    def __init__(
+        self,
+        chunks: list[bytes] | bytes = b"",
+        *,
+        block_until: asyncio.Event | None = None,
+    ) -> None:
+        if isinstance(chunks, bytes):
+            self._chunks: list[bytes] = [chunks] if chunks else []
+        else:
+            self._chunks = [c for c in chunks if c]
+        self._block_until = block_until
+        self._buffer = bytearray()
+        self.bytes_drained = 0
+        self.eof_reached = False
+
+    async def read(self, n: int = -1) -> bytes:
+        if n == 0:
+            return b""
+        while not self._buffer and self._chunks:
+            self._buffer.extend(self._chunks.pop(0))
+            await asyncio.sleep(0)
+        if self._buffer:
+            if n < 0 or n >= len(self._buffer):
+                out = bytes(self._buffer)
+                self._buffer.clear()
+            else:
+                out = bytes(self._buffer[:n])
+                del self._buffer[:n]
+            self.bytes_drained += len(out)
+            return out
+        if self._block_until is not None and not self._block_until.is_set():
+            await self._block_until.wait()
+        self.eof_reached = True
+        return b""
+
+
+class _FakeSubprocess:
+    """In-memory subprocess double behaving like asyncio.subprocess.Process."""
+
+    def __init__(
+        self,
+        *,
+        returncode: int = 0,
+        stdout: bytes | list[bytes] = b"",
+        stderr: bytes | list[bytes] = b"",
+        hang: bool = False,
+        ignore_terminate: bool = False,
+        on_start: Any = None,
+    ) -> None:
+        self._final_rc = returncode
+        self._hang = hang
+        self._ignore_terminate = ignore_terminate
+        self._done = asyncio.Event()
+        if not hang:
+            self._done.set()
+        self._stdout = _FakeStreamReader(stdout, block_until=self._done if hang else None)
+        self._stderr = _FakeStreamReader(stderr, block_until=self._done if hang else None)
+        self._returncode: int | None = None if hang else returncode
+        self.terminated = False
+        self.killed = False
+        self.waited = False
+        if on_start is not None:
+            on_start()
+
+    @property
+    def stdout(self) -> _FakeStreamReader:
+        return self._stdout
+
+    @property
+    def stderr(self) -> _FakeStreamReader:
+        return self._stderr
+
+    @property
+    def returncode(self) -> int | None:
+        return self._returncode
+
+    async def wait(self) -> int:
+        await self._done.wait()
+        self.waited = True
+        if self._returncode is None:
+            self._returncode = self._final_rc
+        return self._returncode
+
+    def terminate(self) -> None:
+        if self._returncode is not None:
+            raise ProcessLookupError("Fake process already exited")
+        self.terminated = True
+        if not self._ignore_terminate:
+            self._returncode = -15
+            self._done.set()
+
+    def kill(self) -> None:
+        if self._returncode is not None:
+            raise ProcessLookupError("Fake process already exited")
+        self.killed = True
+        self._returncode = -9
+        self._done.set()
+
+
+def _extract_mount_host_path(argv: tuple[str, ...], container_target: str) -> Path:
+    """Extract the host path from `-v <host>:<container_target>[:mode]` in docker run argv."""
+    for idx, token in enumerate(argv):
+        if token == "-v" and idx + 1 < len(argv):
+            mount_spec = argv[idx + 1]
+            parts = mount_spec.split(":")
+            if len(parts) >= 2 and parts[1] == container_target:
+                return Path(parts[0])
+    raise AssertionError(f"Mount for {container_target!r} not found in argv: {argv!r}")
+
+
+def _make_code_request(
+    bundle: SnapshotBundle,
+    *,
+    run_id: str = "run_docker_001",
+    source: str = "def extract(reader, log):\n    return []\n",
+    timeout_s: float = 5.0,
+    max_output_bytes: int = 65_536,
+    max_records: int = 100,
+) -> SandboxRequest:
+    return SandboxRequest(
+        run_id=run_id,
+        extractor=ExtractorCode(source=source),
+        snapshot=bundle,
+        timeout_s=timeout_s,
+        max_output_bytes=max_output_bytes,
+        max_records=max_records,
+    )
+
+
+async def test_docker_runner_rejects_builtin_extractor_ref(tmp_path: Path) -> None:
+    """DockerSandboxRunner rejects BuiltinExtractorRef and invalid config without invoking CLI."""
+    assert DEFAULT_CLI_TIMEOUT_S == 10.0
+
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    config = DockerSandboxConfig(run_base_dir=run_base_dir)
+    invocations: list[tuple[str, ...]] = []
+
+    async def _recording_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        invocations.append(argv)
+        return _FakeSubprocess(returncode=0)
+
+    runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        exec_fn=_recording_exec,
+    )
+    assert isinstance(runner, SandboxRunner)
+
+    builtin_request = SandboxRequest(
+        run_id="run_reject_builtin",
+        extractor=BuiltinExtractorRef(builtin_id="demo_v1"),
+        snapshot=bundle,
+    )
+    with pytest.raises(SandboxConfigurationError, match="ExtractorCode"):
+        await runner.run(builtin_request)
+
+    assert invocations == []
+    assert not run_base_dir.exists()
+
+    # Constructor input validation raises SandboxConfigurationError.
+    with pytest.raises(SandboxConfigurationError):
+        DockerSandboxRunner(cast(DockerSandboxConfig, object()), lambda _b: reader)
+    with pytest.raises(SandboxConfigurationError):
+        DockerSandboxRunner(config, cast(Any, "not-callable"))
+    with pytest.raises(SandboxConfigurationError):
+        DockerSandboxRunner(config, lambda _b: reader, cli_timeout_s=0.0)
+    with pytest.raises(SandboxConfigurationError):
+        DockerSandboxRunner(config, lambda _b: reader, cli_timeout_s=True)
+    with pytest.raises(SandboxConfigurationError):
+        DockerSandboxRunner(config, lambda _b: reader, cli_timeout_s=float("nan"))
+    with pytest.raises(SandboxConfigurationError):
+        DockerSandboxRunner(config, lambda _b: reader, max_stderr_tail_chars=0)
+    with pytest.raises(SandboxConfigurationError):
+        DockerSandboxRunner(config, lambda _b: reader, max_stderr_tail_chars=False)
+    with pytest.raises(SandboxConfigurationError):
+        DockerSandboxRunner(config, lambda _b: reader, semaphore=cast(Any, "not-sem"))
+    with pytest.raises(SandboxConfigurationError):
+        DockerSandboxRunner(config, lambda _b: reader, clock=cast(Any, "not-callable"))
+    with pytest.raises(SandboxConfigurationError):
+        DockerSandboxRunner(config, lambda _b: reader, exec_fn=cast(Any, "not-callable"))
+
+    # Misconfigured reader_factory returning non-SnapshotReader raises SandboxConfigurationError.
+    async def _image_ok_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    bad_reader_runner = DockerSandboxRunner(
+        config,
+        cast(Any, lambda _b: "not-a-reader"),
+        exec_fn=_image_ok_exec,
+    )
+    with pytest.raises(SandboxConfigurationError, match="SnapshotReader"):
+        await bad_reader_runner.run(_make_code_request(bundle, run_id="run_bad_reader"))
+
+
+async def test_docker_runner_returns_sandbox_unavailable_when_daemon_down_or_image_missing_or_digest_mismatch(  # noqa: E501
+    tmp_path: Path,
+) -> None:
+    """Daemon down, missing binary, missing image, or digest mismatch -> sandbox_unavailable."""
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+
+    # 1. Daemon unreachable
+    daemon_calls: list[tuple[str, ...]] = []
+
+    async def _daemon_down_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        assert kwargs.get("stdin") == asyncio.subprocess.DEVNULL
+        daemon_calls.append(argv)
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(
+                returncode=1,
+                stderr=b"Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+            )
+        raise AssertionError(f"docker run must not execute when daemon is down: {argv!r}")
+
+    daemon_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=run_base_dir),
+        lambda _b: reader,
+        exec_fn=_daemon_down_exec,
+    )
+    daemon_res = await daemon_runner.run(_make_code_request(bundle, run_id="run_daemon_down"))
+    assert daemon_res.status == "sandbox_unavailable"
+    assert daemon_res.records == []
+    assert daemon_res.oom_killed is False
+    assert daemon_res.exit_code == -1
+    assert "docker daemon" in daemon_res.stderr_tail.lower()
+    assert len(daemon_calls) == 1
+    assert daemon_calls[0][1:3] == ("image", "inspect")
+    assert not run_base_dir.exists()
+
+    # 2. Docker binary missing (FileNotFoundError)
+    async def _missing_bin_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = (argv, kwargs)
+        raise FileNotFoundError("docker not found")
+
+    missing_bin_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=run_base_dir, docker_bin="/nonexistent/docker"),
+        lambda _b: reader,
+        exec_fn=_missing_bin_exec,
+    )
+    missing_bin_res = await missing_bin_runner.run(_make_code_request(bundle, run_id="run_no_bin"))
+    assert missing_bin_res.status == "sandbox_unavailable"
+    assert missing_bin_res.records == []
+    assert missing_bin_res.oom_killed is False
+    assert missing_bin_res.exit_code == -1
+    assert "/nonexistent/docker" in missing_bin_res.stderr_tail
+
+    # 3. Missing local sandbox image (never auto-pulls; actionable `faren sandbox build` message)
+    missing_img_calls: list[tuple[str, ...]] = []
+
+    async def _missing_img_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        assert kwargs.get("stdin") == asyncio.subprocess.DEVNULL
+        missing_img_calls.append(argv)
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(
+                returncode=1,
+                stderr=b"Error: No such image: faren-sandbox:latest\n",
+            )
+        raise AssertionError(f"docker run must not execute when image is missing: {argv!r}")
+
+    missing_img_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=run_base_dir),
+        lambda _b: reader,
+        exec_fn=_missing_img_exec,
+    )
+    missing_img_res = await missing_img_runner.run(_make_code_request(bundle, run_id="run_no_img"))
+    assert missing_img_res.status == "sandbox_unavailable"
+    assert missing_img_res.records == []
+    assert missing_img_res.oom_killed is False
+    assert missing_img_res.exit_code == -1
+    assert "faren sandbox build" in missing_img_res.stderr_tail
+    assert len(missing_img_calls) == 1
+    assert not run_base_dir.exists()
+
+    # 4. Digest mismatch against expected_image_id
+    mismatch_calls: list[tuple[str, ...]] = []
+
+    async def _mismatch_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        mismatch_calls.append(argv)
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_OTHER_IMAGE_ID}\n".encode())
+        raise AssertionError(f"docker run must not execute on digest mismatch: {argv!r}")
+
+    mismatch_runner = DockerSandboxRunner(
+        DockerSandboxConfig(
+            run_base_dir=run_base_dir,
+            expected_image_id=_VALID_IMAGE_ID,
+        ),
+        lambda _b: reader,
+        exec_fn=_mismatch_exec,
+    )
+    mismatch_res = await mismatch_runner.run(_make_code_request(bundle, run_id="run_mismatch"))
+    assert mismatch_res.status == "sandbox_unavailable"
+    assert mismatch_res.records == []
+    assert mismatch_res.oom_killed is False
+    assert mismatch_res.exit_code == -1
+    assert "mismatch" in mismatch_res.stderr_tail.lower()
+    assert _VALID_IMAGE_ID in mismatch_res.stderr_tail
+    assert _OTHER_IMAGE_ID in mismatch_res.stderr_tail
+    assert len(mismatch_calls) == 1
+    assert not run_base_dir.exists()
+
+    # 5. Malformed Image ID returned by docker image inspect
+    async def _bad_id_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=b"faren-sandbox:latest\n")
+        raise AssertionError(f"docker run must not execute on invalid Image ID: {argv!r}")
+
+    bad_id_runner = DockerSandboxRunner(
+        DockerSandboxConfig(run_base_dir=run_base_dir),
+        lambda _b: reader,
+        exec_fn=_bad_id_exec,
+    )
+    bad_id_res = await bad_id_runner.run(_make_code_request(bundle, run_id="run_bad_id"))
+    assert bad_id_res.status == "sandbox_unavailable"
+    assert bad_id_res.records == []
+    assert bad_id_res.exit_code == -1
+
+
+async def test_docker_runner_classifies_cli_125_without_container_as_sandbox_unavailable_but_extractor_exit_125_as_extractor_error(  # noqa: E501
+    tmp_path: Path,
+) -> None:
+    """A-R1: State-based inspect classifies CLI 125/created/Error vs real extractor exit codes."""
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    config = DockerSandboxConfig(run_base_dir=run_base_dir)
+
+    # Case 1: Docker CLI exits 125 and container is absent -> sandbox_unavailable.
+    cli_125_cmds: list[tuple[str, ...]] = []
+
+    async def _cli_125_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        cli_125_cmds.append(argv)
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(
+                returncode=125,
+                stderr=b"docker: Error response from daemon: invalid mount config\n",
+            )
+        if argv[1] == "inspect":
+            return _FakeSubprocess(
+                returncode=1,
+                stderr=b"Error: No such object: faren-sb-run_cli_125\n",
+            )
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=1, stderr=b"Error: No such container\n")
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner_cli_125 = DockerSandboxRunner(config, lambda _b: reader, exec_fn=_cli_125_exec)
+    res_cli_125 = await runner_cli_125.run(_make_code_request(bundle, run_id="run_cli_125"))
+    assert res_cli_125.status == "sandbox_unavailable"
+    assert res_cli_125.records == []
+    assert res_cli_125.oom_killed is False
+    assert "invalid mount config" in res_cli_125.stderr_tail
+    assert any(cmd[1:3] == ("rm", "-f") for cmd in cli_125_cmds)
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # Case 2: Container created but never started (Status="created") -> sandbox_unavailable
+    async def _created_only_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(returncode=127, stderr=b"OCI runtime create failed\n")
+        if argv[1] == "inspect":
+            state = {"Status": "created", "ExitCode": 127, "OOMKilled": False, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner_created = DockerSandboxRunner(config, lambda _b: reader, exec_fn=_created_only_exec)
+    res_created = await runner_created.run(_make_code_request(bundle, run_id="run_created"))
+    assert res_created.status == "sandbox_unavailable"
+    assert res_created.records == []
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # Case 3: Non-empty State.Error even with ExitCode=0 -> sandbox_unavailable
+    async def _state_error_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(returncode=0)
+        if argv[1] == "inspect":
+            state = {
+                "Status": "exited",
+                "ExitCode": 0,
+                "OOMKilled": False,
+                "Error": "shim terminated unexpectedly",
+            }
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner_state_err = DockerSandboxRunner(config, lambda _b: reader, exec_fn=_state_error_exec)
+    res_state_err = await runner_state_err.run(_make_code_request(bundle, run_id="run_state_err"))
+    assert res_state_err.status == "sandbox_unavailable"
+    assert res_state_err.records == []
+    assert "shim terminated unexpectedly" in res_state_err.stderr_tail
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # Case 3b: Container still "running" with ExitCode=0 after CLI disconnect -> unavailable.
+    async def _running_disconnect_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            return _FakeSubprocess(returncode=0)
+        if argv[1] == "inspect":
+            state = {"Status": "running", "ExitCode": 0, "OOMKilled": False, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner_disconnect = DockerSandboxRunner(
+        config, lambda _b: reader, exec_fn=_running_disconnect_exec
+    )
+    res_disconnect = await runner_disconnect.run(
+        _make_code_request(bundle, run_id="run_disconnect")
+    )
+    assert res_disconnect.status == "sandbox_unavailable"
+    assert res_disconnect.records == []
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # Case 4: Container actually ran and exited 125 with Error="" -> extractor_error (with logs!)
+    async def _extractor_125_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            logs_host = _extract_mount_host_path(argv, "/out/logs.jsonl")
+            logs_host.write_text(
+                json.dumps({"level": "warn", "message": "about to exit 125"}) + "\n",
+                encoding="utf-8",
+            )
+            return _FakeSubprocess(returncode=125, stderr=b"Extractor raised custom exit 125\n")
+        if argv[1] == "inspect":
+            state = {"Status": "exited", "ExitCode": 125, "OOMKilled": False, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner_ext_125 = DockerSandboxRunner(config, lambda _b: reader, exec_fn=_extractor_125_exec)
+    res_ext_125 = await runner_ext_125.run(_make_code_request(bundle, run_id="run_ext_125"))
+    assert res_ext_125.status == "extractor_error"
+    assert res_ext_125.exit_code == 125
+    assert res_ext_125.records == []
+    assert res_ext_125.oom_killed is False
+    assert res_ext_125.logs == [SandboxLogEntry(level="warn", message="about to exit 125")]
+    assert "Extractor raised custom exit 125" in res_ext_125.stderr_tail
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # Case 5: Harness exit 65 -> validation_error; exit 66 -> oversized_output (preserving logs)
+    for harness_rc, expected_status in ((65, "validation_error"), (66, "oversized_output")):
+
+        async def _harness_code_exec(
+            *argv: str,
+            _rc: int = harness_rc,
+            **kwargs: Any,
+        ) -> _FakeSubprocess:
+            _ = kwargs
+            if argv[1:3] == ("image", "inspect"):
+                return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+            if argv[1] == "run":
+                logs_host = _extract_mount_host_path(argv, "/out/logs.jsonl")
+                logs_host.write_text(
+                    json.dumps({"level": "info", "message": f"before-exit-{_rc}"}) + "\n",
+                    encoding="utf-8",
+                )
+                return _FakeSubprocess(returncode=_rc, stderr=f"harness exit {_rc}\n".encode())
+            if argv[1] == "inspect":
+                state = {"Status": "exited", "ExitCode": _rc, "OOMKilled": False, "Error": ""}
+                return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+            if argv[1:3] == ("rm", "-f"):
+                return _FakeSubprocess(returncode=0)
+            raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+        harness_runner = DockerSandboxRunner(config, lambda _b: reader, exec_fn=_harness_code_exec)
+        harness_res = await harness_runner.run(
+            _make_code_request(bundle, run_id=f"run_harness_{harness_rc}")
+        )
+        assert harness_res.status == expected_status
+        assert harness_res.exit_code == harness_rc
+        assert harness_res.records == []
+        assert harness_res.oom_killed is False
+        assert harness_res.logs == [
+            SandboxLogEntry(level="info", message=f"before-exit-{harness_rc}")
+        ]
+        assert f"harness exit {harness_rc}" in harness_res.stderr_tail
+        assert list(run_base_dir.glob("faren-sb-*")) == []
+
+
+async def test_docker_runner_bounds_stalled_helper_cli_calls_without_hanging(
+    tmp_path: Path,
+) -> None:
+    """A-R3: Hanging image inspect, container inspect, or rm -f abort within cli_timeout_s."""
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    config = DockerSandboxConfig(run_base_dir=run_base_dir)
+
+    # 1. Hanging `docker image inspect` aborts within cli_timeout_s and kills child process.
+    stalled_image_inspect_proc = _FakeSubprocess(hang=True)
+
+    async def _hanging_image_inspect_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return stalled_image_inspect_proc
+        raise AssertionError(f"Unexpected command after image inspect timeout: {argv!r}")
+
+    runner_img_stall = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.05,
+        exec_fn=_hanging_image_inspect_exec,
+    )
+    t0 = time.monotonic()
+    img_stall_res = await runner_img_stall.run(_make_code_request(bundle, run_id="run_img_stall"))
+    elapsed_img = time.monotonic() - t0
+    assert elapsed_img < 1.0
+    assert img_stall_res.status == "sandbox_unavailable"
+    assert img_stall_res.records == []
+    assert img_stall_res.exit_code == -1
+    assert "timed out" in img_stall_res.stderr_tail.lower()
+    assert stalled_image_inspect_proc.killed is True
+    assert stalled_image_inspect_proc.waited is True
+
+    # 2. Hanging `docker inspect` after exit 0 aborts cleanly, kills child, runs rm -f & cleanup.
+    stalled_state_inspect_proc = _FakeSubprocess(hang=True)
+    rm_called_after_inspect_stall = False
+
+    async def _hanging_state_inspect_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        nonlocal rm_called_after_inspect_stall
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            out_host = _extract_mount_host_path(argv, "/out/output.json")
+            out_host.write_text('[{"id": "should-not-trust"}]', encoding="utf-8")
+            return _FakeSubprocess(returncode=0)
+        if argv[1] == "inspect":
+            return stalled_state_inspect_proc
+        if argv[1:3] == ("rm", "-f"):
+            rm_called_after_inspect_stall = True
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner_inspect_stall = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.05,
+        exec_fn=_hanging_state_inspect_exec,
+    )
+    t1 = time.monotonic()
+    inspect_stall_res = await runner_inspect_stall.run(
+        _make_code_request(bundle, run_id="run_inspect_stall")
+    )
+    elapsed_inspect = time.monotonic() - t1
+    assert elapsed_inspect < 1.0
+    assert inspect_stall_res.status == "sandbox_unavailable"
+    assert inspect_stall_res.records == []
+    assert stalled_state_inspect_proc.killed is True
+    assert stalled_state_inspect_proc.waited is True
+    assert rm_called_after_inspect_stall is True
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # 3. Hanging `docker rm -f` in finally aborts within cli_timeout_s, kills proc, deletes run_dir.
+    stalled_rm_proc = _FakeSubprocess(hang=True)
+
+    async def _hanging_rm_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            out_host = _extract_mount_host_path(argv, "/out/output.json")
+            out_host.write_text('[{"id": "ok-despite-rm-hang"}]', encoding="utf-8")
+            return _FakeSubprocess(returncode=0)
+        if argv[1] == "inspect":
+            state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1:3] == ("rm", "-f"):
+            return stalled_rm_proc
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner_rm_stall = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.05,
+        exec_fn=_hanging_rm_exec,
+    )
+    t2 = time.monotonic()
+    rm_stall_res = await runner_rm_stall.run(_make_code_request(bundle, run_id="run_rm_stall"))
+    elapsed_rm = time.monotonic() - t2
+    assert elapsed_rm < 1.0
+    assert rm_stall_res.status == "ok"
+    assert rm_stall_res.records == [{"id": "ok-despite-rm-hang"}]
+    assert stalled_rm_proc.killed is True
+    assert stalled_rm_proc.waited is True
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+
+async def test_docker_runner_checks_oom_killed_even_on_exit_zero(tmp_path: Path) -> None:
+    """ExitCode=0 + State.OOMKilled=true -> oom_killed, records=[], docker rm -f, rmtree."""
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    config = DockerSandboxConfig(run_base_dir=run_base_dir)
+    commands: list[tuple[str, ...]] = []
+    captured_run_dir: list[Path] = []
+
+    async def _silent_oom_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        commands.append(argv)
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            out_host = _extract_mount_host_path(argv, "/out/output.json")
+            logs_host = _extract_mount_host_path(argv, "/out/logs.jsonl")
+            captured_run_dir.append(out_host.parent)
+            # Container writes valid output AND exits 0, yet a child process was OOM-killed.
+            out_host.write_text('[{"id": "partial-corrupt-record"}]', encoding="utf-8")
+            logs_host.write_text(
+                json.dumps({"level": "info", "message": "before-child-oom"}) + "\n",
+                encoding="utf-8",
+            )
+            return _FakeSubprocess(returncode=0)
+        if argv[1] == "inspect":
+            state = {"Status": "exited", "ExitCode": 0, "OOMKilled": True, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner = DockerSandboxRunner(config, lambda _b: reader, exec_fn=_silent_oom_exec)
+    res = await runner.run(_make_code_request(bundle, run_id="run_silent_oom"))
+
+    assert res.status == "oom_killed"
+    assert res.oom_killed is True
+    assert res.records == []
+    assert res.exit_code == 0
+    assert res.logs == [SandboxLogEntry(level="info", message="before-child-oom")]
+    assert [cmd[1] for cmd in commands] == ["image", "run", "inspect", "rm"]
+    assert commands[2] == (
+        "docker",
+        "inspect",
+        "--format",
+        "{{json .State}}",
+        "faren-sb-run_silent_oom",
+    )
+    assert commands[3] == ("docker", "rm", "-f", "faren-sb-run_silent_oom")
+    assert len(captured_run_dir) == 1
+    assert not captured_run_dir[0].exists()
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+
+async def test_docker_runner_timeout_kills_container_and_client_process_and_cleans_up(
+    tmp_path: Path,
+) -> None:
+    """Timeout runs docker kill, reaps client proc, runs docker rm -f, and deletes run_dir."""
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    config = DockerSandboxConfig(run_base_dir=run_base_dir)
+    commands: list[tuple[str, ...]] = []
+    stalled_run_proc: list[_FakeSubprocess] = []
+    captured_run_dir: list[Path] = []
+
+    async def _timeout_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        commands.append(argv)
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            logs_host = _extract_mount_host_path(argv, "/out/logs.jsonl")
+            captured_run_dir.append(logs_host.parent)
+            logs_host.write_text(
+                json.dumps({"level": "info", "message": "started-before-timeout"}) + "\n",
+                encoding="utf-8",
+            )
+            proc = _FakeSubprocess(hang=True)
+            stalled_run_proc.append(proc)
+            return proc
+        if argv[1] == "kill":
+            return _FakeSubprocess(returncode=0)
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.2,
+        exec_fn=_timeout_exec,
+    )
+    res = await runner.run(_make_code_request(bundle, run_id="run_timeout_001", timeout_s=0.05))
+
+    assert res.status == "timeout"
+    assert res.exit_code == 137
+    assert res.oom_killed is False
+    assert res.records == []
+    assert res.logs == [SandboxLogEntry(level="info", message="started-before-timeout")]
+    assert "timed out" in res.stderr_tail.lower()
+    assert len(stalled_run_proc) == 1
+    assert stalled_run_proc[0].terminated or stalled_run_proc[0].killed
+    assert stalled_run_proc[0].waited is True
+    assert ("docker", "kill", "faren-sb-run_timeout_001") in commands
+    assert ("docker", "rm", "-f", "faren-sb-run_timeout_001") in commands
+    assert len(captured_run_dir) == 1
+    assert not captured_run_dir[0].exists()
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # If docker kill fails (container never started) and client ignores SIGTERM, SIGKILL reaps it.
+    stubborn_procs: list[_FakeSubprocess] = []
+
+    async def _stubborn_timeout_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            proc = _FakeSubprocess(hang=True, ignore_terminate=True)
+            stubborn_procs.append(proc)
+            return proc
+        if argv[1] == "kill":
+            return _FakeSubprocess(returncode=1, stderr=b"Error: No such container\n")
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=1, stderr=b"Error: No such container\n")
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    stubborn_runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.05,
+        exec_fn=_stubborn_timeout_exec,
+    )
+    stubborn_res = await stubborn_runner.run(
+        _make_code_request(bundle, run_id="run_timeout_stubborn", timeout_s=0.03)
+    )
+    assert stubborn_res.status == "timeout"
+    assert stubborn_res.exit_code == 137
+    assert stubborn_res.oom_killed is False
+    assert len(stubborn_procs) == 1
+    assert stubborn_procs[0].terminated is True
+    assert stubborn_procs[0].killed is True
+    assert stubborn_procs[0].waited is True
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # Caller cancel kills client proc, runs shielded docker rm -f, and deletes run_dir.
+    cancel_commands: list[tuple[str, ...]] = []
+    run_started = asyncio.Event()
+    cancelled_proc: list[_FakeSubprocess] = []
+
+    async def _cancel_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        cancel_commands.append(argv)
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            proc = _FakeSubprocess(hang=True, on_start=run_started.set)
+            cancelled_proc.append(proc)
+            return proc
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command during cancel: {argv!r}")
+
+    cancel_runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        cli_timeout_s=0.2,
+        exec_fn=_cancel_exec,
+    )
+    task = asyncio.create_task(
+        cancel_runner.run(_make_code_request(bundle, run_id="run_cancel_001", timeout_s=5.0))
+    )
+    await asyncio.wait_for(run_started.wait(), timeout=1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert len(cancelled_proc) == 1
+    assert cancelled_proc[0].killed or cancelled_proc[0].terminated
+    assert ("docker", "rm", "-f", "faren-sb-run_cancel_001") in cancel_commands
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+
+async def test_docker_runner_caps_stdout_stderr_capture_at_max_stdio_bytes(tmp_path: Path) -> None:
+    """512 KiB stdout/stderr flood is fully drained while keeping captured bytes bounded."""
+    # Direct unit test of read_bounded_stream cap + full drain.
+    flood_chunks = [b"X" * 8_192 for _ in range(64)]  # 512 KiB
+    flood_chunks.append(b"END_MARKER_64K")
+    direct_stream = _FakeStreamReader(list(flood_chunks))
+    captured_direct = await read_bounded_stream(direct_stream, max_bytes=4_096)
+    assert direct_stream.eof_reached is True
+    assert direct_stream.bytes_drained == 64 * 8_192 + len(b"END_MARKER_64K")
+    assert len(captured_direct) == 4_096
+    assert captured_direct.endswith(b"END_MARKER_64K")
+
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    config = DockerSandboxConfig(run_base_dir=run_base_dir, max_stdio_bytes=2_048)
+
+    stdout_chunks = [b"O" * 8_192 for _ in range(64)]  # 512 KiB stdout flood
+    stderr_chunks = [b"E" * 8_192 for _ in range(64)] + [b"STDERR_TAIL_MARKER"]  # >512 KiB stderr
+    run_procs: list[_FakeSubprocess] = []
+
+    async def _flood_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            out_host = _extract_mount_host_path(argv, "/out/output.json")
+            out_host.write_text('[{"id": "flood-ok"}]', encoding="utf-8")
+            proc = _FakeSubprocess(
+                returncode=0,
+                stdout=list(stdout_chunks),
+                stderr=list(stderr_chunks),
+            )
+            run_procs.append(proc)
+            return proc
+        if argv[1] == "inspect":
+            state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        max_stderr_tail_chars=4_096,
+        exec_fn=_flood_exec,
+    )
+    res = await runner.run(_make_code_request(bundle, run_id="run_flood_001"))
+
+    assert res.status == "ok"
+    assert res.records == [{"id": "flood-ok"}]
+    assert len(run_procs) == 1
+    assert run_procs[0].stdout.eof_reached is True
+    assert run_procs[0].stdout.bytes_drained == 512 * 1_024
+    assert run_procs[0].stderr.eof_reached is True
+    assert run_procs[0].stderr.bytes_drained == 512 * 1_024 + len(b"STDERR_TAIL_MARKER")
+    # Capped strictly at config.max_stdio_bytes (2048), not 512 KiB.
+    assert len(res.stderr_tail) <= 2_048
+    assert res.stderr_tail.endswith("STDERR_TAIL_MARKER")
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+
+async def test_docker_runner_launches_verified_image_id_not_tag(tmp_path: Path) -> None:
+    """docker run receives verified sha256:... Image ID (never tag) and re-validates output."""
+    bundle, reader, _html, _xhr = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    config = DockerSandboxConfig(
+        image_ref="faren-sandbox:latest",
+        expected_image_id=_VALID_IMAGE_ID,
+        run_base_dir=run_base_dir,
+    )
+    observed_calls: list[tuple[tuple[str, ...], dict[str, Any]]] = []
+    ticks = iter([250.0, 250.42])
+
+    async def _happy_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        observed_calls.append((argv, dict(kwargs)))
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            out_host = _extract_mount_host_path(argv, "/out/output.json")
+            logs_host = _extract_mount_host_path(argv, "/out/logs.jsonl")
+            out_host.write_text('[{"id": "rec-verified", "title": "Grant"}]', encoding="utf-8")
+            logs_host.write_text(
+                json.dumps({"level": "info", "message": "extracted 1 record"}) + "\n",
+                encoding="utf-8",
+            )
+            return _FakeSubprocess(returncode=0)
+        if argv[1] == "inspect":
+            state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    runner = DockerSandboxRunner(
+        config,
+        lambda _b: reader,
+        clock=lambda: next(ticks),
+        exec_fn=_happy_exec,
+    )
+    res = await runner.run(_make_code_request(bundle, run_id="run_verified_img"))
+
+    assert res.status == "ok"
+    assert res.exit_code == 0
+    assert res.oom_killed is False
+    assert res.duration_s == pytest.approx(0.42)
+    assert res.records == [{"id": "rec-verified", "title": "Grant"}]
+    assert res.logs == [SandboxLogEntry(level="info", message="extracted 1 record")]
+    assert res.stderr_tail == ""
+
+    assert len(observed_calls) == 4
+    # Every subprocess call closes stdin with DEVNULL and captures stdout/stderr via PIPE.
+    for _argv, call_kwargs in observed_calls:
+        assert call_kwargs.get("stdin") == asyncio.subprocess.DEVNULL
+        assert call_kwargs.get("stdout") == asyncio.subprocess.PIPE
+        assert call_kwargs.get("stderr") == asyncio.subprocess.PIPE
+
+    inspect_img_argv, run_argv, inspect_state_argv, rm_argv = [c[0] for c in observed_calls]
+    assert inspect_img_argv == (
+        "docker",
+        "image",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        "faren-sandbox:latest",
+    )
+    assert run_argv[-1] == _VALID_IMAGE_ID
+    assert "faren-sandbox:latest" not in run_argv
+    assert "--pull=never" in run_argv
+    assert "--rm" not in run_argv
+    assert inspect_state_argv == (
+        "docker",
+        "inspect",
+        "--format",
+        "{{json .State}}",
+        "faren-sb-run_verified_img",
+    )
+    assert rm_argv == ("docker", "rm", "-f", "faren-sb-run_verified_img")
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # Host output reader independently enforces max_output_bytes & max_records on ExitCode=0.
+    async def _oversized_host_exec(*argv: str, **kwargs: Any) -> _FakeSubprocess:
+        _ = kwargs
+        if argv[1:3] == ("image", "inspect"):
+            return _FakeSubprocess(returncode=0, stdout=f"{_VALID_IMAGE_ID}\n".encode())
+        if argv[1] == "run":
+            out_host = _extract_mount_host_path(argv, "/out/output.json")
+            out_host.write_text('[{"id": "big", "payload": "' + "x" * 200 + '"}]', encoding="utf-8")
+            return _FakeSubprocess(returncode=0)
+        if argv[1] == "inspect":
+            state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
+            return _FakeSubprocess(returncode=0, stdout=json.dumps(state).encode())
+        if argv[1:3] == ("rm", "-f"):
+            return _FakeSubprocess(returncode=0)
+        raise AssertionError(f"Unexpected docker command: {argv!r}")
+
+    oversized_runner = DockerSandboxRunner(config, lambda _b: reader, exec_fn=_oversized_host_exec)
+    oversized_res = await oversized_runner.run(
+        _make_code_request(bundle, run_id="run_host_oversized", max_output_bytes=64)
+    )
+    assert oversized_res.status == "oversized_output"
+    assert oversized_res.records == []
+    assert oversized_res.oom_killed is False
+    assert "max_output_bytes" in oversized_res.stderr_tail
+    assert list(run_base_dir.glob("faren-sb-*")) == []
