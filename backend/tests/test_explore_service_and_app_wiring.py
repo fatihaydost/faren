@@ -83,9 +83,12 @@ from faren.storage.repositories import (
     ChangeEventRepository,
     ExploreSessionRepository,
     ExploreSessionRow,
+    FeedbackRepository,
+    FeedbackRow,
     RecordRepository,
     SnapshotRepository,
     SourceRepository,
+    SourceRow,
 )
 from faren.testing.forbidden_llm import ForbiddenLLM
 
@@ -546,10 +549,24 @@ async def test_explore_service_concurrency_sync_validation_approve_reset_and_shu
         with pytest.raises(ExploreConflictError):
             await service.delete_unapproved_source(approved_src.source_id)
 
-        # 5. Seed existing records + change_events + suspect state to verify confirm_schema_reset.
+        # 5. Seed existing records + change_events + feedback + last_run_at + suspect state
+        #    to verify confirm_schema_reset (m10 + D5).
         now_ts = datetime.now(UTC)
+        hist_run_ts = now_ts - timedelta(hours=1)
 
         def _seed_records_and_events(conn: Any) -> None:
+            SourceRepository.insert(
+                conn,
+                SourceRow(
+                    source_id="src_unrelated_fb",
+                    name="Unrelated Source",
+                    seed_url="https://example.org/unrelated",
+                    active_spec_version=None,
+                    graduation_state="exploring",
+                    created_at=now_ts - timedelta(hours=2),
+                    updated_at=now_ts - timedelta(hours=2),
+                ),
+            )
             RecordRepository.insert(
                 conn,
                 approved_src.source_id,
@@ -558,7 +575,7 @@ async def test_explore_service_concurrency_sync_validation_approve_reset_and_shu
                     data={"id": "ITEM-1", "title": "Old Item", "amount": 100},
                     status="active",
                     first_seen=now_ts - timedelta(hours=2),
-                    last_seen=now_ts - timedelta(hours=1),
+                    last_seen=hist_run_ts,
                 ),
             )
             # Insert a dummy run so change_events FK is satisfied.
@@ -571,8 +588,8 @@ async def test_explore_service_concurrency_sync_validation_approve_reset_and_shu
                     source_id=approved_src.source_id,
                     spec_version=1,
                     status="ok",
-                    started_at=now_ts - timedelta(hours=1),
-                    finished_at=now_ts - timedelta(hours=1),
+                    started_at=hist_run_ts,
+                    finished_at=hist_run_ts,
                     duration_ms=10.0,
                     records_extracted=1,
                     changes_detected=1,
@@ -590,7 +607,32 @@ async def test_explore_service_concurrency_sync_validation_approve_reset_and_shu
                     before=None,
                     after={"id": "ITEM-1", "title": "Old Item", "amount": 100},
                     quarantined=False,
-                    created_at=now_ts - timedelta(hours=1),
+                    created_at=hist_run_ts,
+                ),
+            )
+            FeedbackRepository.upsert(
+                conn,
+                FeedbackRow(
+                    feedback_id="fb_reset_target",
+                    source_id=approved_src.source_id,
+                    record_key="ITEM-1",
+                    event_id="evt_hist_1",
+                    vote="up",
+                    note="Old schema feedback",
+                    created_at=hist_run_ts,
+                    updated_at=hist_run_ts,
+                ),
+            )
+            FeedbackRepository.upsert(
+                conn,
+                FeedbackRow(
+                    feedback_id="fb_unrelated_keep",
+                    source_id="src_unrelated_fb",
+                    record_key="OTHER-1",
+                    vote="down",
+                    note="Must survive reset of another source",
+                    created_at=hist_run_ts,
+                    updated_at=hist_run_ts,
                 ),
             )
             SourceRepository.update(
@@ -600,7 +642,8 @@ async def test_explore_service_concurrency_sync_validation_approve_reset_and_shu
                         "baseline_established": True,
                         "consecutive_suspect_runs": 2,
                         "health_state": "suspect",
-                        "last_healthy_at": now_ts - timedelta(hours=1),
+                        "last_run_at": hist_run_ts,
+                        "last_healthy_at": hist_run_ts,
                         "last_healthy_bundle_id": awaiting_sess.snapshot_bundle_id,
                         "updated_at": max(now_ts, approved_src.updated_at),
                     }
@@ -667,9 +710,18 @@ async def test_explore_service_concurrency_sync_validation_approve_reset_and_shu
         assert label_approved_sess.state == "approved"
         assert label_saved.version == 2
         assert label_src.active_spec_version == 2
-        # Existing record was preserved (confirm_schema_reset=False).
+        # Existing record, last_run_at, and feedback preserved (confirm_schema_reset=False).
         assert (
             len(await db.run(lambda conn: RecordRepository.list_all(conn, label_src.source_id)))
+            == 1
+        )
+        assert label_src.last_run_at == hist_run_ts
+        assert (
+            len(
+                await db.run(
+                    lambda conn: FeedbackRepository.list_for_source(conn, label_src.source_id)
+                )
+            )
             == 1
         )
 
@@ -742,10 +794,26 @@ async def test_explore_service_concurrency_sync_validation_approve_reset_and_shu
         assert reset_src.baseline_established is False
         assert reset_src.consecutive_suspect_runs == 0
         assert reset_src.health_state == "healthy"
+        assert reset_src.last_run_at is None  # m10: clears stale "Son kontrolde" summary
         assert reset_src.last_healthy_at is None
         assert reset_src.last_healthy_bundle_id is None
-        # Records cleared, change_events history preserved!
+        assert (
+            await db.run(
+                lambda conn: ChangeEventRepository.latest_run_summary(
+                    conn, reset_src.source_id, last_run_at=reset_src.last_run_at
+                )
+            )
+            is None
+        )
+        # Records and stale feedback cleared (D5), unrelated feedback & change_events preserved!
         assert await db.run(lambda conn: RecordRepository.list_all(conn, reset_src.source_id)) == []
+        assert (
+            await db.run(lambda conn: FeedbackRepository.list_for_source(conn, reset_src.source_id))
+            == []
+        )
+        assert (
+            await db.run(lambda conn: FeedbackRepository.get(conn, "fb_unrelated_keep")) is not None
+        )
         assert (
             await db.run(
                 lambda conn: ChangeEventRepository.count_by_source(conn, reset_src.source_id)
