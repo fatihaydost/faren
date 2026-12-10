@@ -34,6 +34,7 @@ from faren.api.sources_router import (
     build_probation_verification_dto,
     build_source_detail_dto,
 )
+from faren.sandbox.base import SandboxConfigurationError
 from faren.sources.orchestrator import (
     RunAlreadyInProgressError,
     SnapshotNotFoundError,
@@ -307,6 +308,11 @@ def create_explore_router() -> APIRouter:
                     "Source is not in 'probation' state or another operation is in progress."
                 )
             },
+            503: {
+                "description": (
+                    "Sandbox runner is misconfigured or unavailable for this extractor."
+                )
+            },
         },
     )
     async def replay_source_verification(
@@ -322,6 +328,9 @@ def create_explore_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (SourceNotReadyError, RunAlreadyInProgressError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SandboxConfigurationError as exc:
+            detail = str(exc).strip() or "Sandbox runner is not configured for this extractor"
+            raise HTTPException(status_code=503, detail=detail) from exc
 
         return ReplayVerificationResponse(
             source_id=result.source_id,

@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, get_args
 
+import httpx
 import pytest
 from bs4 import BeautifulSoup
 from pydantic import BaseModel, ValidationError
@@ -24,6 +25,7 @@ from faren.agent.canary import (
     CanaryExtractionResponse,
     CanaryVerificationResult,
 )
+from faren.api.app import create_app
 from faren.events import (
     DiffComputedEvent,
     ExtractCompletedEvent,
@@ -47,7 +49,12 @@ from faren.llm.models import (
 )
 from faren.radar.models import ChangeEvent, GraduationState, HealthState
 from faren.records.models import Record, RecordSchema
-from faren.sandbox.base import SandboxRequest, SandboxRunResult, SnapshotReader
+from faren.sandbox.base import (
+    SandboxConfigurationError,
+    SandboxRequest,
+    SandboxRunResult,
+    SnapshotReader,
+)
 from faren.sandbox.builtin_runner import BuiltinExtractorRunner
 from faren.sandbox.docker_config import build_container_name
 from faren.sources import (
@@ -1655,3 +1662,60 @@ def test_replay_model_validation_api_events_models_reexports_and_zero_circular_i
             check=False,
         )
         assert proc.returncode == 0, f"Import failed for {stmt!r}: {proc.stderr}"
+
+
+async def test_replay_endpoint_maps_sandbox_configuration_error_to_503(tmp_path: Path) -> None:
+    """m7: POST /api/sources/{id}/replay maps SandboxConfigurationError cleanly to HTTP 503."""
+
+    class _MisconfiguredSandboxRunner:
+        async def run(self, request: SandboxRequest) -> SandboxRunResult:
+            raise SandboxConfigurationError(
+                f"Sandbox runner does not accept extractor kind={request.extractor.kind!r}"
+            )
+
+    db_path = tmp_path / "replay_503.db"
+    snapshot_dir = tmp_path / "snapshots"
+    app = create_app(
+        db_path=db_path,
+        snapshot_dir=snapshot_dir,
+        sandbox_runner=_MisconfiguredSandboxRunner(),
+        llm=ForbiddenLLM(),
+    )
+    async with app.router.lifespan_context(app):
+        db: Database = app.state.db
+        store: SnapshotStore = app.state.snapshot_store
+        await _seed_source_with_history(
+            db,
+            "src_replay_cfg",
+            graduation_state="probation",
+            probation_verified_runs=0,
+            probation_required_runs=2,
+            seed_history=False,
+        )
+        await _save_html_snapshot(
+            db,
+            store,
+            "src_replay_cfg",
+            "bnd_cfg_1",
+            render_fixture_html("v1"),
+            fetched_at=_T0,
+        )
+
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://127.0.0.1:8000",
+        ) as client:
+            resp = await client.post(
+                "/api/sources/src_replay_cfg/replay",
+                headers={
+                    "Origin": "http://127.0.0.1:8000",
+                    "Content-Type": "application/json",
+                },
+                json={"bundle_id": "bnd_cfg_1"},
+            )
+
+        assert resp.status_code == 503
+        body = resp.json()
+        assert "detail" in body
+        assert "extractor kind='builtin'" in body["detail"]
