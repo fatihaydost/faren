@@ -1,284 +1,512 @@
-import { useEffect, useState } from "react";
-
-import type { components } from "./api/generated";
 import {
-  createSSEConnection,
-  parseHealthResponse,
-  type ConnectionStatus,
-  type EventSourceFactory,
-  type HeartbeatPayload,
-} from "./api/sseClient";
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 
-type HealthResponse = components["schemas"]["HealthResponse"];
+import { AppShell } from "./components/AppShell";
+import { ChangeFeed } from "./components/ChangeFeed";
+import {
+  AlertOctagonIcon,
+  InboxIcon,
+  RefreshIcon,
+  WifiOffIcon,
+} from "./components/Icons";
+import { RecordsTable } from "./components/RecordsTable";
+import {
+  RecordsToolbar,
+  deriveRecordsFilterCounts,
+} from "./components/RecordsToolbar";
+import { SourceHeader } from "./components/SourceHeader";
+import { StateBanner } from "./components/StateBanner";
+import {
+  useSourceMonitor,
+  type UseSourceMonitorOptions,
+} from "./hooks/useSourceMonitor";
+import {
+  deriveLatestRunDiffs,
+  deriveSourceOperationalState,
+  filterRecords,
+  type RecordsFilterMode,
+} from "./lib/recordView";
 
-export interface AppProps {
-  eventsUrl?: string;
-  healthUrl?: string;
-  eventSourceFactory?: EventSourceFactory;
-  reconnectDelayMs?: number;
+type WorkspaceTab = "records" | "changes";
+
+export interface AppProps extends UseSourceMonitorOptions {
+  readonly now?: Date;
 }
 
-interface StatusPresentation {
-  label: string;
-  colorVar: string;
-  bgVar: string;
+const MAX_FALLBACK_ERROR_LENGTH = 240;
+
+const TR_COUNT_FORMATTER = new Intl.NumberFormat("tr-TR", {
+  maximumFractionDigits: 0,
+});
+
+function formatTabCountTr(count: number): string {
+  return TR_COUNT_FORMATTER.format(count);
 }
 
-const STATUS_PRESENTATION: Record<ConnectionStatus, StatusPresentation> = {
-  connecting: {
-    label: "Connecting",
-    colorVar: "var(--color-status-warn)",
-    bgVar: "var(--color-status-warn-bg)",
-  },
-  connected: {
-    label: "Connected",
-    colorVar: "var(--color-status-ok)",
-    bgVar: "var(--color-status-ok-bg)",
-  },
-  disconnected: {
-    label: "Disconnected",
-    colorVar: "var(--color-status-err)",
-    bgVar: "var(--color-status-err-bg)",
-  },
-};
-
-function isAbortError(error: unknown, signal: AbortSignal): boolean {
-  if (signal.aborted) {
-    return true;
+function sanitizeSingleLineError(message: string | null): string | null {
+  if (typeof message !== "string") {
+    return null;
   }
-  return (
-    (error instanceof DOMException || error instanceof Error) &&
-    error.name === "AbortError"
-  );
+
+  const normalized = message
+    .replace(/[\r\n\t\u000B\u000C\u0085\u2028\u2029]+/g, " ")
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (normalized.length === 0) {
+    return null;
+  }
+
+  const codePoints = Array.from(normalized);
+  if (codePoints.length <= MAX_FALLBACK_ERROR_LENGTH) {
+    return normalized;
+  }
+
+  return `${codePoints.slice(0, MAX_FALLBACK_ERROR_LENGTH - 1).join("")}…`;
 }
 
-export function App({
-  eventsUrl = "/api/events",
-  healthUrl = "/api/health",
-  eventSourceFactory,
-  reconnectDelayMs,
-}: AppProps = {}) {
-  const [status, setStatus] = useState<ConnectionStatus>("connecting");
-  const [heartbeatCount, setHeartbeatCount] = useState(0);
-  const [lastHeartbeat, setLastHeartbeat] = useState<HeartbeatPayload | null>(null);
-  const [lastEventId, setLastEventId] = useState<string | null>(null);
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
+export function App({ now, ...monitorOptions }: AppProps = {}) {
+  const {
+    sources,
+    selectedSourceId,
+    detail,
+    records,
+    recordsTotalCount,
+    recordsNextCursor,
+    recordsIsStale,
+    changeEvents,
+    eventsTotalCount,
+    eventsNextCursor,
+    sseStatus,
+    isInitialLoading,
+    isSourceLoading,
+    isLoadingMoreRecords,
+    isLoadingMoreEvents,
+    isRunning,
+    error,
+    runNotice,
+    selectSource,
+    refresh,
+    triggerRun,
+    loadMoreRecords,
+    loadMoreEvents,
+    clearRunNotice,
+  } = useSourceMonitor(monitorOptions);
+
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("records");
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<RecordsFilterMode>("all");
+
+  const prevSelectedSourceIdRef = useRef<string | null>(selectedSourceId);
+  const recordsTabRef = useRef<HTMLButtonElement | null>(null);
+  const changesTabRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    let active = true;
-    let wasDisconnected = false;
-    let currentController: AbortController | null = null;
-    let requestSeq = 0;
+    const previousId = prevSelectedSourceIdRef.current;
+    prevSelectedSourceIdRef.current = selectedSourceId;
+    if (previousId !== null && selectedSourceId !== previousId) {
+      setQuery("");
+      setFilter("all");
+      setActiveTab("records");
+    }
+  }, [selectedSourceId]);
 
-    const refreshHealth = async (): Promise<void> => {
-      currentController?.abort();
-      const controller = new AbortController();
-      currentController = controller;
-      const seq = ++requestSeq;
-
-      try {
-        const response = await fetch(healthUrl, {
-          cache: "no-store",
-          headers: { Accept: "application/json" },
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          throw new Error(`Health check failed (HTTP ${response.status})`);
-        }
-        const payload: unknown = await response.json();
-        const parsed = parseHealthResponse(payload);
-        if (parsed === null) {
-          throw new Error("Invalid health check response payload");
-        }
-        if (!active || seq !== requestSeq) {
-          return;
-        }
-        setHealth(parsed);
-        setHealthError(null);
-      } catch (error: unknown) {
-        if (!active || seq !== requestSeq || isAbortError(error, controller.signal)) {
-          return;
-        }
-        setHealthError(
-          error instanceof Error ? error.message : "Unable to load backend health",
-        );
+  const handleSelectSource = useCallback(
+    (sourceId: string): void => {
+      const trimmed = sourceId.trim();
+      if (trimmed.length > 0 && trimmed !== selectedSourceId) {
+        setQuery("");
+        setFilter("all");
+        setActiveTab("records");
       }
-    };
+      selectSource(sourceId);
+    },
+    [selectSource, selectedSourceId],
+  );
 
-    void refreshHealth();
+  const handleTriggerRun = useCallback((): void => {
+    void triggerRun();
+  }, [triggerRun]);
 
-    const connection = createSSEConnection(
-      eventsUrl,
-      {
-        onStatusChange: (nextStatus) => {
-          if (!active) {
-            return;
-          }
-          setStatus(nextStatus);
-          if (nextStatus === "disconnected") {
-            wasDisconnected = true;
-          } else if (nextStatus === "connected" && wasDisconnected) {
-            wasDisconnected = false;
-            void refreshHealth();
-          }
-        },
-        onHeartbeat: (payload, event) => {
-          if (!active) {
-            return;
-          }
-          setHeartbeatCount((prev) => prev + 1);
-          setLastHeartbeat(payload);
-          setLastEventId(event.event_id);
-        },
-      },
-      eventSourceFactory,
-      reconnectDelayMs === undefined ? undefined : { reconnectDelayMs },
-    );
+  const handleRefresh = useCallback((): void => {
+    void refresh();
+  }, [refresh]);
 
-    return () => {
-      active = false;
-      currentController?.abort();
-      connection.close();
-    };
-  }, [eventsUrl, healthUrl, eventSourceFactory, reconnectDelayMs]);
+  const handleLoadMoreRecords = useCallback((): void => {
+    void loadMoreRecords();
+  }, [loadMoreRecords]);
 
-  const statusMeta = STATUS_PRESENTATION[status];
+  const handleLoadMoreEvents = useCallback((): void => {
+    void loadMoreEvents();
+  }, [loadMoreEvents]);
 
-  return (
-    <main className="min-h-screen bg-[var(--color-bg)] p-6 text-[var(--color-text)]">
-      <div className="mx-auto max-w-2xl space-y-6">
-        <header className="flex flex-wrap items-center justify-between gap-4 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-6">
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight">
-              Faren — M0 Walking Skeleton
-            </h1>
-            <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-              Localhost typed SSE stream and SQLite WAL health monitor.
-            </p>
-          </div>
+  const handleOpenChanges = useCallback((): void => {
+    setActiveTab("changes");
+  }, []);
+
+  const handleOpenRecords = useCallback((): void => {
+    setActiveTab("records");
+  }, []);
+
+  const handleClearFilters = useCallback((): void => {
+    setQuery("");
+    setFilter("all");
+  }, []);
+
+  const activateTabWithFocus = useCallback((nextTab: WorkspaceTab): void => {
+    setActiveTab(nextTab);
+    if (nextTab === "records") {
+      recordsTabRef.current?.focus();
+    } else {
+      changesTabRef.current?.focus();
+    }
+  }, []);
+
+  const handleJumpToChanges = useCallback((): void => {
+    activateTabWithFocus("changes");
+  }, [activateTabWithFocus]);
+
+  const handleJumpToRecords = useCallback((): void => {
+    activateTabWithFocus("records");
+  }, [activateTabWithFocus]);
+
+  const handleTabKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>): void => {
+      switch (event.key) {
+        case "ArrowLeft":
+        case "ArrowRight": {
+          event.preventDefault();
+          activateTabWithFocus(
+            activeTab === "records" ? "changes" : "records",
+          );
+          break;
+        }
+        case "Home": {
+          event.preventDefault();
+          activateTabWithFocus("records");
+          break;
+        }
+        case "End": {
+          event.preventDefault();
+          activateTabWithFocus("changes");
+          break;
+        }
+      }
+    },
+    [activeTab, activateTabWithFocus],
+  );
+
+  const latestRunDiffs = useMemo(
+    () => deriveLatestRunDiffs(changeEvents, detail?.last_run_at),
+    [changeEvents, detail?.last_run_at],
+  );
+
+  const operationalState = useMemo(
+    () =>
+      detail !== null
+        ? deriveSourceOperationalState(detail, changeEvents, sseStatus)
+        : null,
+    [detail, changeEvents, sseStatus],
+  );
+
+  const filterCounts = useMemo(
+    () => deriveRecordsFilterCounts(records, latestRunDiffs),
+    [records, latestRunDiffs],
+  );
+
+  const filteredRecords = useMemo(
+    () =>
+      filterRecords(records, {
+        query,
+        filter,
+        latestRunDiffs,
+        schema: detail?.record_schema,
+      }),
+    [records, query, filter, latestRunDiffs, detail?.record_schema],
+  );
+
+  const hasActiveFilter = query.trim().length > 0 || filter !== "all";
+
+  const normalizedApiError = useMemo(
+    () => sanitizeSingleLineError(error),
+    [error],
+  );
+
+  const renderFallbackBanners = () => {
+    const showSseDisconnected = sseStatus === "disconnected";
+    const showApiError = normalizedApiError !== null;
+    if (!showSseDisconnected && !showApiError) {
+      return null;
+    }
+
+    return (
+      <div className="state-banners">
+        {showSseDisconnected ? (
           <div
+            className="state-banner state-banner--warn"
             role="status"
             aria-live="polite"
-            data-status={status}
-            className="inline-flex items-center gap-2 rounded-[var(--radius-pill)] border border-[var(--color-border-strong)] px-3 py-1 text-xs font-medium"
-            style={{
-              backgroundColor: statusMeta.bgVar,
-              color: statusMeta.colorVar,
-            }}
+            data-banner="sse-disconnected"
           >
-            <span
-              aria-hidden="true"
-              className="inline-block h-2 w-2 rounded-[var(--radius-pill)]"
-              style={{ backgroundColor: statusMeta.colorVar }}
-            />
-            <span>{statusMeta.label}</span>
+            <WifiOffIcon />
+            <div className="state-banner-body">
+              <p>
+                <strong>Canlı güncelleme durdu.</strong> Tablo son kontrol
+                itibarıyla doğru. Bağlantı geri gelince liste baştan yüklenir,
+                arada kaçan değişiklik kaybolmaz.
+              </p>
+            </div>
           </div>
-        </header>
+        ) : null}
 
-        <section
-          aria-labelledby="heartbeat-heading"
-          className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-6"
-        >
-          <h2
-            id="heartbeat-heading"
-            className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]"
+        {showApiError ? (
+          <div
+            className="state-banner state-banner--danger"
+            role="alert"
+            data-banner="api-error"
           >
-            SSE Heartbeat Stream
-          </h2>
-          <dl className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3">
-              <dt className="text-xs text-[var(--color-text-muted)]">Heartbeat Seq</dt>
-              <dd className="mt-1 text-lg font-semibold">
-                <code data-testid="heartbeat-seq">
-                  {lastHeartbeat === null ? 0 : lastHeartbeat.seq}
-                </code>
-              </dd>
+            <AlertOctagonIcon />
+            <div className="state-banner-body">
+              <p>{normalizedApiError}</p>
             </div>
-            <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3">
-              <dt className="text-xs text-[var(--color-text-muted)]">
-                Heartbeats Received
-              </dt>
-              <dd className="mt-1 text-lg font-semibold">
-                <code data-testid="heartbeat-count">{heartbeatCount}</code>
-              </dd>
+            <div className="state-banner-actions">
+              <button
+                type="button"
+                className="btn quiet"
+                onClick={handleRefresh}
+              >
+                <RefreshIcon />
+                <span>Tekrar dene</span>
+              </button>
             </div>
-            <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3">
-              <dt className="text-xs text-[var(--color-text-muted)]">
-                Last Server Time
-              </dt>
-              <dd className="mt-1 break-all text-sm">
-                <code data-testid="heartbeat-server-time">
-                  {lastHeartbeat?.server_time ?? "—"}
-                </code>
-              </dd>
-            </div>
-            <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3">
-              <dt className="text-xs text-[var(--color-text-muted)]">Last Event ID</dt>
-              <dd className="mt-1 break-all text-sm">
-                <code data-testid="last-event-id">{lastEventId ?? "—"}</code>
-              </dd>
-            </div>
-          </dl>
-        </section>
-
-        <section
-          aria-labelledby="health-heading"
-          className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-6"
-        >
-          <h2
-            id="health-heading"
-            className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-muted)]"
-          >
-            Backend Health
-          </h2>
-          {healthError !== null ? (
-            <p
-              role="alert"
-              className="mt-3 rounded-[var(--radius-sm)] border border-[var(--color-border-strong)] bg-[var(--color-status-err-bg)] px-3 py-2 text-xs text-[var(--color-status-err)]"
-            >
-              {healthError}
-            </p>
-          ) : null}
-          <dl className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3">
-              <dt className="text-xs text-[var(--color-text-muted)]">Status</dt>
-              <dd className="mt-1 text-sm font-medium">
-                <code data-testid="health-status">
-                  {health?.status ?? (healthError === null ? "loading" : "unavailable")}
-                </code>
-              </dd>
-            </div>
-            <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3">
-              <dt className="text-xs text-[var(--color-text-muted)]">
-                SQLite Journal Mode
-              </dt>
-              <dd className="mt-1 text-sm font-medium">
-                <code data-testid="health-journal-mode">
-                  {health?.db_journal_mode ?? "—"}
-                </code>
-              </dd>
-            </div>
-            <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3">
-              <dt className="text-xs text-[var(--color-text-muted)]">
-                Schema Version
-              </dt>
-              <dd className="mt-1 text-sm font-medium">
-                <code data-testid="health-schema-version">
-                  {health === null ? "—" : (health.schema_version ?? "none")}
-                </code>
-              </dd>
-            </div>
-            <div className="rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] p-3">
-              <dt className="text-xs text-[var(--color-text-muted)]">API Version</dt>
-              <dd className="mt-1 text-sm font-medium">
-                <code data-testid="health-version">{health?.version ?? "—"}</code>
-              </dd>
-            </div>
-          </dl>
-        </section>
+          </div>
+        ) : null}
       </div>
-    </main>
+    );
+  };
+
+  const renderWorkspaceContent = () => {
+    if (detail !== null && operationalState !== null) {
+      const effectiveIsStale = recordsIsStale || detail.is_stale;
+      const showToolbar =
+        !operationalState.isPreFirstRun ||
+        records.length > 0 ||
+        hasActiveFilter;
+
+      return (
+        <>
+          <SourceHeader
+            detail={detail}
+            operationalState={operationalState}
+            isRunning={isRunning}
+            onTriggerRun={handleTriggerRun}
+            now={now}
+          />
+
+          <StateBanner
+            detail={detail}
+            operationalState={operationalState}
+            runNotice={runNotice}
+            apiError={error}
+            onRetry={handleRefresh}
+            onDismissNotice={clearRunNotice}
+          />
+
+          <div
+            className="tabs"
+            role="tablist"
+            aria-label="Kaynak görünümleri"
+          >
+            <button
+              ref={recordsTabRef}
+              id="tab-records"
+              type="button"
+              role="tab"
+              className="tab"
+              aria-selected={activeTab === "records"}
+              aria-controls="panel-records"
+              tabIndex={activeTab === "records" ? 0 : -1}
+              onClick={handleOpenRecords}
+              onKeyDown={handleTabKeyDown}
+            >
+              <span>Kayıtlar</span>
+              <span className="tab-count num">
+                {formatTabCountTr(recordsTotalCount)}
+              </span>
+            </button>
+
+            <button
+              ref={changesTabRef}
+              id="tab-changes"
+              type="button"
+              role="tab"
+              className="tab"
+              aria-selected={activeTab === "changes"}
+              aria-controls="panel-changes"
+              tabIndex={activeTab === "changes" ? 0 : -1}
+              onClick={handleOpenChanges}
+              onKeyDown={handleTabKeyDown}
+            >
+              <span>Değişiklikler</span>
+              <span className="tab-count num">
+                {formatTabCountTr(eventsTotalCount)}
+              </span>
+            </button>
+          </div>
+
+          <div
+            id="panel-records"
+            role="tabpanel"
+            aria-labelledby="tab-records"
+            className="tabpanel"
+            hidden={activeTab !== "records"}
+          >
+            {activeTab === "records" ? (
+              <>
+                {showToolbar ? (
+                  <RecordsToolbar
+                    query={query}
+                    onQueryChange={setQuery}
+                    filter={filter}
+                    onFilterChange={setFilter}
+                    counts={filterCounts}
+                    latestRunDiffs={latestRunDiffs}
+                    onOpenChanges={handleJumpToChanges}
+                    hasMoreRecords={recordsNextCursor !== null}
+                    loadedCount={records.length}
+                    totalCount={recordsTotalCount}
+                    now={now}
+                  />
+                ) : null}
+
+                <RecordsTable
+                  detail={detail}
+                  records={filteredRecords}
+                  latestRunDiffs={latestRunDiffs}
+                  operationalState={operationalState}
+                  isStale={effectiveIsStale}
+                  hasActiveFilter={hasActiveFilter}
+                  filterMode={filter}
+                  searchQuery={query}
+                  onClearFilters={handleClearFilters}
+                  hasMore={recordsNextCursor !== null}
+                  isLoadingMore={isLoadingMoreRecords}
+                  onLoadMore={handleLoadMoreRecords}
+                  isRunning={isRunning}
+                  onTriggerRun={handleTriggerRun}
+                  now={now}
+                />
+              </>
+            ) : null}
+          </div>
+
+          <div
+            id="panel-changes"
+            role="tabpanel"
+            aria-labelledby="tab-changes"
+            className="tabpanel"
+            hidden={activeTab !== "changes"}
+          >
+            {activeTab === "changes" ? (
+              <ChangeFeed
+                detail={detail}
+                events={changeEvents}
+                records={records}
+                onOpenRecords={handleJumpToRecords}
+                hasMore={eventsNextCursor !== null}
+                isLoadingMore={isLoadingMoreEvents}
+                onLoadMore={handleLoadMoreEvents}
+                now={now}
+              />
+            ) : null}
+          </div>
+        </>
+      );
+    }
+
+    if (isInitialLoading || isSourceLoading) {
+      return (
+        <>
+          {renderFallbackBanners()}
+          <div className="workspace-status" role="status" aria-busy="true">
+            <RefreshIcon className="spin" />
+            <span>
+              {isInitialLoading
+                ? "Veriler yükleniyor…"
+                : "Kaynak yükleniyor…"}
+            </span>
+          </div>
+        </>
+      );
+    }
+
+    if (sources.length === 0) {
+      return (
+        <>
+          <div className="page-head">
+            <div className="grow">
+              <h1>Kaynaklar</h1>
+            </div>
+          </div>
+
+          {renderFallbackBanners()}
+
+          {normalizedApiError === null ? (
+            <div className="empty-state" data-empty="workspace">
+              <span className="empty-state-icon">
+                <InboxIcon />
+              </span>
+              <p className="empty-state-body">
+                <strong>Henüz izlenen kaynak yok.</strong> Bir kaynak
+                eklendiğinde kayıtlar ve değişiklik akışı burada görünür.
+              </p>
+              <button
+                type="button"
+                className="btn quiet"
+                onClick={handleRefresh}
+              >
+                <RefreshIcon />
+                <span>Yenile</span>
+              </button>
+            </div>
+          ) : null}
+        </>
+      );
+    }
+
+    const activeSourceSummary =
+      selectedSourceId !== null
+        ? (sources.find((item) => item.source_id === selectedSourceId) ?? null)
+        : null;
+
+    return (
+      <>
+        <div className="page-head">
+          <div className="grow">
+            <h1>{activeSourceSummary?.name ?? "Kaynaklar"}</h1>
+          </div>
+        </div>
+        {renderFallbackBanners()}
+      </>
+    );
+  };
+
+  return (
+    <AppShell
+      sources={sources}
+      selectedSourceId={selectedSourceId}
+      onSelectSource={handleSelectSource}
+      sseStatus={sseStatus}
+    >
+      {renderWorkspaceContent()}
+    </AppShell>
   );
 }
 

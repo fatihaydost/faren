@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -918,17 +918,13 @@ describe("createSSEConnection", () => {
   });
 });
 
-describe("App walking skeleton", () => {
-  it("renders live heartbeats, Disconnected indicator on error, and refreshes /api/health on reconnect (C7)", async () => {
+describe("App SSE lifecycle integration", () => {
+  it("renders connecting/connected/disconnected SSE indicators and refreshes REST state on reconnect (C7)", async () => {
     const sources: MockEventSource[] = [];
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        makeJsonResponse(makeHealthResponse({ schema_version: "0001_initial" })),
-      )
-      .mockResolvedValueOnce(
-        makeJsonResponse(makeHealthResponse({ schema_version: "0002_refreshed" })),
-      );
+      .mockResolvedValueOnce(makeJsonResponse([]))
+      .mockResolvedValueOnce(makeJsonResponse([]));
     vi.stubGlobal("fetch", fetchMock);
 
     class StubEventSource extends MockEventSource {
@@ -941,25 +937,21 @@ describe("App walking skeleton", () => {
 
     render(createElement(App));
 
-    expect(
-      screen.getByRole("heading", { level: 1, name: "Faren — M0 Walking Skeleton" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("Connecting");
+    const topbar = screen.getByRole("banner");
+    expect(within(topbar).getByRole("status")).toHaveTextContent("Bağlanıyor");
 
     await waitFor(() => {
-      expect(screen.getByTestId("health-journal-mode")).toHaveTextContent("wal");
-      expect(screen.getByTestId("health-schema-version")).toHaveTextContent("0001_initial");
-      expect(screen.getByTestId("health-status")).toHaveTextContent("ok");
+      expect(screen.getByText(/Henüz izlenen kaynak yok/i)).toBeInTheDocument();
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/health",
+      "/api/sources",
       expect.objectContaining({ cache: "no-store" }),
     );
     expect(sources).toHaveLength(1);
     expect(sources[0]?.url).toBe("/api/events");
 
-    // Stream opens and emits two live heartbeats
+    // Stream opens and emits heartbeats -> Canlı without redundant REST refetch
     act(() => {
       sources[0]?.emitOpen();
       sources[0]?.emitEvent(
@@ -972,15 +964,7 @@ describe("App walking skeleton", () => {
       );
     });
 
-    expect(screen.getByRole("status")).toHaveTextContent("Connected");
-    expect(screen.getByTestId("heartbeat-seq")).toHaveTextContent("1");
-    expect(screen.getByTestId("heartbeat-server-time")).toHaveTextContent(
-      "2026-12-09T20:15:00Z",
-    );
-    expect(screen.getByTestId("last-event-id")).toHaveTextContent(
-      "01JFA000000000000000000101",
-    );
-    // Initial connecting -> connected must NOT trigger a redundant health fetch
+    expect(within(topbar).getByRole("status")).toHaveTextContent("Canlı");
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -993,32 +977,28 @@ describe("App walking skeleton", () => {
         ),
       );
     });
-    expect(screen.getByTestId("heartbeat-seq")).toHaveTextContent("2");
-    expect(screen.getByTestId("last-event-id")).toHaveTextContent(
-      "01JFA000000000000000000102",
-    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Stream errors out -> Disconnected state rendered
+    // Stream errors out -> Bağlantı kesildi indicator + disconnect banner rendered
     act(() => {
       sources[0]?.emitError(EVENT_SOURCE_CONNECTING);
     });
-    expect(screen.getByRole("status")).toHaveTextContent("Disconnected");
+    expect(within(topbar).getByRole("status")).toHaveTextContent("Bağlantı kesildi");
+    expect(screen.getByText(/Canlı güncelleme durdu\./)).toBeInTheDocument();
 
-    // Stream reconnects -> Connected state restored AND C7 REST /api/health refresh runs
+    // Stream reconnects -> Canlı restored AND C7 full REST refresh runs
     act(() => {
       sources[0]?.emitOpen();
     });
-    expect(screen.getByRole("status")).toHaveTextContent("Connected");
+    expect(within(topbar).getByRole("status")).toHaveTextContent("Canlı");
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(screen.getByTestId("health-schema-version")).toHaveTextContent(
-        "0002_refreshed",
-      );
+      expect(screen.queryByText(/Canlı güncelleme durdu\./)).not.toBeInTheDocument();
     });
   });
 
-  it("closes EventSource and aborts in-flight health fetch on unmount", () => {
+  it("closes EventSource and aborts in-flight fetch on unmount", () => {
     const sources: MockEventSource[] = [];
     let capturedSignal: AbortSignal | null | undefined;
     const fetchMock = vi.fn<typeof fetch>((_input, init) => {
@@ -1048,17 +1028,13 @@ describe("App walking skeleton", () => {
     expect(capturedSignal?.aborted).toBe(true);
   });
 
-  it("recovers automatically and refreshes /api/health when EventSource closes during backend restart", async () => {
+  it("recovers automatically and refreshes REST state when EventSource closes during backend restart", async () => {
     vi.useFakeTimers();
     const sources: MockEventSource[] = [];
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        makeJsonResponse(makeHealthResponse({ schema_version: "0001_initial" })),
-      )
-      .mockResolvedValueOnce(
-        makeJsonResponse(makeHealthResponse({ schema_version: "0001_after_restart" })),
-      );
+      .mockResolvedValueOnce(makeJsonResponse([]))
+      .mockResolvedValueOnce(makeJsonResponse([]));
     vi.stubGlobal("fetch", fetchMock);
 
     class StubEventSource extends MockEventSource {
@@ -1076,11 +1052,12 @@ describe("App walking skeleton", () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
+    const topbar = screen.getByRole("banner");
     act(() => {
       sources[0]?.emitOpen();
       sources[0]?.emitError(EVENT_SOURCE_CLOSED);
     });
-    expect(screen.getByRole("status")).toHaveTextContent("Disconnected");
+    expect(within(topbar).getByRole("status")).toHaveTextContent("Bağlantı kesildi");
     expect(sources[0]?.closed).toBe(true);
 
     // Advance past default 1500ms reconnect delay so App opens a fresh EventSource
@@ -1102,20 +1079,16 @@ describe("App walking skeleton", () => {
       await Promise.resolve();
     });
 
-    expect(screen.getByRole("status")).toHaveTextContent("Connected");
-    expect(screen.getByTestId("heartbeat-seq")).toHaveTextContent("1");
+    expect(within(topbar).getByRole("status")).toHaveTextContent("Canlı");
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(screen.getByTestId("health-schema-version")).toHaveTextContent(
-      "0001_after_restart",
-    );
   });
 
-  it("displays a health error alert on failed /api/health and clears it after reconnect refresh", async () => {
+  it("displays an error alert on failed /api/sources and clears it after reconnect refresh", async () => {
     const sources: MockEventSource[] = [];
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(makeJsonResponse({ detail: "Database is not initialized" }, 503))
-      .mockResolvedValueOnce(makeJsonResponse(makeHealthResponse()));
+      .mockResolvedValueOnce(makeJsonResponse([]));
     vi.stubGlobal("fetch", fetchMock);
 
     class StubEventSource extends MockEventSource {
@@ -1129,8 +1102,7 @@ describe("App walking skeleton", () => {
     render(createElement(App));
 
     await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent("HTTP 503");
-      expect(screen.getByTestId("health-status")).toHaveTextContent("unavailable");
+      expect(screen.getByRole("alert")).toHaveTextContent("Database is not initialized");
     });
 
     act(() => {
@@ -1140,8 +1112,7 @@ describe("App walking skeleton", () => {
 
     await waitFor(() => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-      expect(screen.getByTestId("health-status")).toHaveTextContent("ok");
-      expect(screen.getByTestId("health-journal-mode")).toHaveTextContent("wal");
+      expect(screen.getByText(/Henüz izlenen kaynak yok/i)).toBeInTheDocument();
     });
   });
 });

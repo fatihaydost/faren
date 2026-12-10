@@ -1,0 +1,625 @@
+import "@testing-library/jest-dom/vitest";
+
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { components } from "../api/generated";
+import type { ConnectionStatus } from "../api/sseClient";
+import { AppShell } from "./AppShell";
+import {
+  AlertOctagonIcon,
+  AlertTriangleIcon,
+  ArrowRightIcon,
+  CheckCircleIcon,
+  ChevronDownIcon,
+  ClockIcon,
+  ExternalLinkIcon,
+  FlagIcon,
+  InboxIcon,
+  LayersIcon,
+  MinusCircleIcon,
+  RefreshIcon,
+  SearchIcon,
+  WifiOffIcon,
+} from "./Icons";
+
+type SourceSummaryDTO = components["schemas"]["SourceSummaryDTO"];
+
+function makeSource(overrides: Partial<SourceSummaryDTO> = {}): SourceSummaryDTO {
+  return {
+    source_id: "src_burs",
+    name: "Burs duyuruları",
+    seed_url: "http://127.0.0.1:8765/announcements",
+    active_spec_version: 1,
+    graduation_state: "scripted",
+    health_state: "healthy",
+    is_stale: false,
+    baseline_established: true,
+    consecutive_suspect_runs: 0,
+    active_record_count: 6,
+    last_run_at: "2026-12-10T09:42:00Z",
+    last_healthy_at: "2026-12-10T09:42:00Z",
+    last_run_status: "ok",
+    ...overrides,
+  };
+}
+
+const MULTI_SOURCES: readonly SourceSummaryDTO[] = [
+  makeSource({
+    source_id: "src_burs",
+    name: "Burs duyuruları",
+    health_state: "healthy",
+    active_record_count: 6,
+    baseline_established: true,
+    last_run_at: "2026-12-10T09:42:00Z",
+    last_run_status: "ok",
+  }),
+  makeSource({
+    source_id: "src_proje",
+    name: "Proje çağrıları",
+    health_state: "suspect",
+    is_stale: true,
+    consecutive_suspect_runs: 1,
+    active_record_count: 4,
+    baseline_established: true,
+    last_run_at: "2026-12-10T09:30:00Z",
+    last_run_status: "quarantined",
+  }),
+  makeSource({
+    source_id: "src_drift",
+    name: "Kongre takvimi",
+    health_state: "needs_attention",
+    is_stale: true,
+    consecutive_suspect_runs: 3,
+    active_record_count: 12,
+    baseline_established: true,
+    last_run_at: "2026-12-10T09:20:00Z",
+    last_run_status: "needs_attention",
+  }),
+  makeSource({
+    source_id: "src_fetch_err",
+    name: "Araştırma fonları",
+    health_state: "healthy",
+    is_stale: false,
+    active_record_count: 4,
+    baseline_established: true,
+    last_run_at: "2026-12-10T09:15:00Z",
+    last_run_status: "fetch_error",
+  }),
+  makeSource({
+    source_id: "src_idle",
+    name: "Bölüm ilanları",
+    health_state: "healthy",
+    is_stale: false,
+    active_record_count: 0,
+    baseline_established: false,
+    last_run_at: null,
+    last_healthy_at: null,
+    last_run_status: null,
+  }),
+];
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("Icons", () => {
+  const ALL_ICONS = [
+    ["CheckCircleIcon", CheckCircleIcon],
+    ["AlertTriangleIcon", AlertTriangleIcon],
+    ["AlertOctagonIcon", AlertOctagonIcon],
+    ["ClockIcon", ClockIcon],
+    ["RefreshIcon", RefreshIcon],
+    ["SearchIcon", SearchIcon],
+    ["ExternalLinkIcon", ExternalLinkIcon],
+    ["ChevronDownIcon", ChevronDownIcon],
+    ["ArrowRightIcon", ArrowRightIcon],
+    ["MinusCircleIcon", MinusCircleIcon],
+    ["LayersIcon", LayersIcon],
+    ["FlagIcon", FlagIcon],
+    ["InboxIcon", InboxIcon],
+    ["WifiOffIcon", WifiOffIcon],
+  ] as const;
+
+  it("renders all 14 crisp 16x16 inline SVG icons with semantic stroke defaults and aria-hidden", () => {
+    for (const [name, IconComponent] of ALL_ICONS) {
+      const { container, unmount } = render(<IconComponent />);
+      const svg = container.querySelector("svg");
+      expect(svg, `${name} should render an <svg>`).not.toBeNull();
+      expect(svg).toHaveClass("i");
+      expect(svg).toHaveAttribute("width", "16");
+      expect(svg).toHaveAttribute("height", "16");
+      expect(svg).toHaveAttribute("viewBox", "0 0 24 24");
+      expect(svg).toHaveAttribute("fill", "none");
+      expect(svg).toHaveAttribute("stroke", "currentColor");
+      expect(svg).toHaveAttribute("stroke-width", "1.75");
+      expect(svg).toHaveAttribute("aria-hidden", "true");
+      expect(
+        svg?.querySelectorAll("path, circle, polygon, line, polyline, rect").length,
+        `${name} should contain vector geometry`,
+      ).toBeGreaterThan(0);
+      unmount();
+    }
+  });
+
+  it("preserves base 'i' class when merging a custom className", () => {
+    const { container } = render(<RefreshIcon className="spin" />);
+    const svg = container.querySelector("svg");
+    expect(svg).toHaveClass("i", "spin");
+  });
+});
+
+describe("AppShell", () => {
+  it("renders skip link targeting #main-content and wraps children inside main.content", () => {
+    render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+      >
+        <div data-testid="workspace-body">İçerik alanı</div>
+      </AppShell>,
+    );
+
+    const skipLink = screen.getByRole("link", { name: "İçeriğe geç" });
+    expect(skipLink).toHaveClass("skip-link");
+    expect(skipLink).toHaveAttribute("href", "#main-content");
+
+    const main = screen.getByRole("main");
+    expect(main).toHaveAttribute("id", "main-content");
+    expect(main).toHaveClass("content");
+    expect(within(main).getByTestId("workspace-body")).toHaveTextContent("İçerik alanı");
+  });
+
+  it("uses theme-aware <picture> Set A brand logos in sidebar and mobile bar with zero manual theme toggle", () => {
+    const { container } = render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+      >
+        <div>Body</div>
+      </AppShell>,
+    );
+
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const brandDiv = sidebar.querySelector(".brand");
+    expect(brandDiv).not.toBeNull();
+    const sidebarPicture = brandDiv?.querySelector("picture");
+    expect(sidebarPicture).not.toBeNull();
+    const sidebarDarkSource = sidebarPicture?.querySelector("source");
+    const sidebarImg = sidebarPicture?.querySelector("img");
+    expect(sidebarDarkSource).toHaveAttribute("media", "(prefers-color-scheme: dark)");
+    expect(sidebarDarkSource).toHaveAttribute("srcset", "/brand/logo-dark.svg");
+    expect(sidebarImg).toHaveAttribute("src", "/brand/logo-light.svg");
+    expect(sidebarImg).toHaveAttribute("alt", "Faren");
+
+    const mobileBar = container.querySelector(".mbar");
+    expect(mobileBar).not.toBeNull();
+    const mobilePicture = mobileBar?.querySelector("picture");
+    expect(mobilePicture).not.toBeNull();
+    const mobileDarkSource = mobilePicture?.querySelector("source");
+    const mobileImg = mobilePicture?.querySelector("img");
+    expect(mobileDarkSource).toHaveAttribute("media", "(prefers-color-scheme: dark)");
+    expect(mobileDarkSource).toHaveAttribute("srcset", "/brand/symbol-dark.svg");
+    expect(mobileImg).toHaveAttribute("src", "/brand/symbol-light.svg");
+    expect(mobileImg).toHaveAttribute("alt", "Faren");
+
+    // Verify NO manual theme toggle exists anywhere in the shell
+    const allButtons = screen.getAllByRole("button");
+    for (const btn of allButtons) {
+      const label = `${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""}`;
+      expect(label).not.toMatch(/tema|theme|karanlık|aydınlık|dark|light|modu/i);
+    }
+    expect(container.querySelector("[data-theme-toggle]")).toBeNull();
+  });
+
+  it("renders multi-source sidebar with status icons, Turkish sublabels, active aria-current='page', and click switching", () => {
+    const onSelectSource = vi.fn();
+
+    render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={onSelectSource}
+        sseStatus="connected"
+      >
+        <div>Body</div>
+      </AppShell>,
+    );
+
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    expect(within(sidebar).getByText("Kaynaklar")).toBeInTheDocument();
+
+    const nav = within(sidebar).getByRole("navigation", { name: "İzlenen kaynaklar" });
+    const buttons = within(nav).getAllByRole("button");
+    expect(buttons).toHaveLength(5);
+
+    const [healthyBtn, suspectBtn, attentionBtn, fetchErrBtn, idleBtn] = buttons;
+    expect(healthyBtn).toBeDefined();
+    expect(suspectBtn).toBeDefined();
+    expect(attentionBtn).toBeDefined();
+    expect(fetchErrBtn).toBeDefined();
+    expect(idleBtn).toBeDefined();
+
+    // Active source marked with aria-current="page"
+    expect(healthyBtn).toHaveAttribute("aria-current", "page");
+    expect(healthyBtn?.querySelector(".ok svg.i")).not.toBeNull();
+    expect(healthyBtn?.querySelector(".nm")).toHaveTextContent("Burs duyuruları");
+    expect(healthyBtn?.querySelector(".mt")).toHaveTextContent("Sağlıklı · 6 kayıt");
+
+    // Suspect + stale source
+    expect(suspectBtn).not.toHaveAttribute("aria-current");
+    expect(suspectBtn?.querySelector(".warn svg.i")).not.toBeNull();
+    expect(suspectBtn?.querySelector(".nm")).toHaveTextContent("Proje çağrıları");
+    expect(suspectBtn?.querySelector(".mt")).toHaveTextContent("Şüpheli · bayat");
+
+    // Needs attention source (distinct octagon icon + bad tone)
+    expect(attentionBtn).not.toHaveAttribute("aria-current");
+    expect(attentionBtn?.querySelector(".bad svg.i")).not.toBeNull();
+    expect(attentionBtn?.querySelector(".bad svg.i polygon")).not.toBeNull();
+    expect(attentionBtn?.querySelector(".nm")).toHaveTextContent("Kongre takvimi");
+    expect(attentionBtn?.querySelector(".mt")).toHaveTextContent("İlgilenmeniz gerekiyor");
+
+    // Fetch error on healthy source
+    expect(fetchErrBtn).not.toHaveAttribute("aria-current");
+    expect(fetchErrBtn?.querySelector(".warn svg.i")).not.toBeNull();
+    expect(fetchErrBtn?.querySelector(".nm")).toHaveTextContent("Araştırma fonları");
+    expect(fetchErrBtn?.querySelector(".mt")).toHaveTextContent("Kontrol başarısız · 4 kayıt");
+
+    // Pre-first-run idle source
+    expect(idleBtn).not.toHaveAttribute("aria-current");
+    expect(idleBtn?.querySelector(".idle svg.i")).not.toBeNull();
+    expect(idleBtn?.querySelector(".nm")).toHaveTextContent("Bölüm ilanları");
+    expect(idleBtn?.querySelector(".mt")).toHaveTextContent("Henüz kontrol edilmedi");
+
+    // Clicking another source triggers callback with its source_id
+    if (suspectBtn !== undefined) {
+      fireEvent.click(suspectBtn);
+    }
+    expect(onSelectSource).toHaveBeenCalledTimes(1);
+    expect(onSelectSource).toHaveBeenCalledWith("src_proje");
+  });
+
+  it("shows warning icon and failure sublabel for interrupted runs too", () => {
+    const interruptedSource = makeSource({
+      source_id: "src_interrupted",
+      name: "Staj ilanları",
+      health_state: "healthy",
+      baseline_established: false,
+      active_record_count: 0,
+      last_run_at: "2026-12-10T09:00:00Z",
+      last_run_status: "interrupted",
+    });
+
+    render(
+      <AppShell
+        sources={[interruptedSource]}
+        selectedSourceId="src_interrupted"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+      >
+        <div>Body</div>
+      </AppShell>,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "İzlenen kaynaklar" });
+    const btn = within(nav).getByRole("button");
+    expect(btn.querySelector(".warn svg.i")).not.toBeNull();
+    expect(btn.querySelector(".mt")).toHaveTextContent("Kontrol başarısız");
+  });
+
+  it("renders quiet empty-sidebar note and fallback labels when sources list is empty", () => {
+    const { container } = render(
+      <AppShell
+        sources={[]}
+        selectedSourceId={null}
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+      >
+        <div>Boş çalışma alanı</div>
+      </AppShell>,
+    );
+
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    expect(within(sidebar).getByText("Henüz kaynak yok")).toBeInTheDocument();
+
+    const mobileBar = container.querySelector(".mbar");
+    expect(mobileBar).not.toBeNull();
+    const switchBtn = mobileBar?.querySelector("button.switch");
+    expect(switchBtn).toHaveTextContent("Kaynaklar");
+
+    const topbar = container.querySelector("header.topbar");
+    expect(topbar?.querySelector(".crumb")).toHaveTextContent("Kaynaklar");
+    expect(topbar?.querySelector(".crumb b")).toBeNull();
+  });
+
+  it("renders desktop topbar breadcrumb and all 3 SSE connection indicator states", () => {
+    const cases: ReadonlyArray<{
+      readonly status: ConnectionStatus;
+      readonly expectedLabel: string;
+      readonly expectDot: boolean;
+      readonly expectSvg: boolean;
+      readonly expectOffClass: boolean;
+    }> = [
+      {
+        status: "connected",
+        expectedLabel: "Canlı",
+        expectDot: true,
+        expectSvg: false,
+        expectOffClass: false,
+      },
+      {
+        status: "connecting",
+        expectedLabel: "Bağlanıyor",
+        expectDot: false,
+        expectSvg: true,
+        expectOffClass: false,
+      },
+      {
+        status: "disconnected",
+        expectedLabel: "Bağlantı kesildi",
+        expectDot: false,
+        expectSvg: true,
+        expectOffClass: true,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const { container, unmount } = render(
+        <AppShell
+          sources={MULTI_SOURCES}
+          selectedSourceId="src_proje"
+          onSelectSource={vi.fn()}
+          sseStatus={testCase.status}
+        >
+          <div>Body</div>
+        </AppShell>,
+      );
+
+      const topbar = container.querySelector<HTMLElement>("header.topbar");
+      expect(topbar).not.toBeNull();
+
+      // Breadcrumb displays active source name in <b>
+      const crumb = topbar?.querySelector(".crumb");
+      expect(crumb).toHaveTextContent("Kaynaklar");
+      expect(crumb?.querySelector("b")).toHaveTextContent("Proje çağrıları");
+
+      // Desktop live status indicator
+      const desktopStatus = topbar !== null ? within(topbar).getByRole("status") : null;
+      expect(desktopStatus).not.toBeNull();
+      expect(desktopStatus).toHaveAttribute("aria-live", "polite");
+      expect(desktopStatus).toHaveAttribute("data-status", testCase.status);
+      expect(desktopStatus).toHaveTextContent(testCase.expectedLabel);
+      if (testCase.expectDot) {
+        const dot = desktopStatus?.querySelector("i");
+        expect(dot).not.toBeNull();
+        expect(dot).toHaveAttribute("aria-hidden", "true");
+      } else {
+        expect(desktopStatus?.querySelector("i")).toBeNull();
+      }
+      if (testCase.expectSvg) {
+        expect(desktopStatus?.querySelector("svg.i")).not.toBeNull();
+      } else {
+        expect(desktopStatus?.querySelector("svg.i")).toBeNull();
+      }
+      if (testCase.expectOffClass) {
+        expect(desktopStatus).toHaveClass("off");
+      } else {
+        expect(desktopStatus).not.toHaveClass("off");
+      }
+
+      // Mobile live status indicator
+      const mobileBar = container.querySelector<HTMLElement>(".mbar");
+      const mobileStatus = mobileBar !== null ? within(mobileBar).getByRole("status") : null;
+      expect(mobileStatus).not.toBeNull();
+      expect(mobileStatus).toHaveAttribute("aria-label", testCase.expectedLabel);
+      expect(mobileStatus).toHaveAttribute("data-status", testCase.status);
+      if (testCase.expectDot) {
+        expect(mobileStatus?.querySelector("i")).not.toBeNull();
+      }
+      if (testCase.expectSvg) {
+        expect(mobileStatus?.querySelector("svg.i")).not.toBeNull();
+      }
+
+      unmount();
+    }
+  });
+
+  it("opens mobile source switcher listbox, switches source on selection, and closes on select, Escape, or outside click", () => {
+    const onSelectSource = vi.fn();
+
+    const { container } = render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={onSelectSource}
+        sseStatus="connected"
+      >
+        <div>İçerik</div>
+      </AppShell>,
+    );
+
+    const mobileBar = container.querySelector<HTMLElement>(".mbar");
+    expect(mobileBar).not.toBeNull();
+    const switchBtn = mobileBar?.querySelector<HTMLButtonElement>("button.switch") ?? null;
+    expect(switchBtn).not.toBeNull();
+    if (switchBtn === null) {
+      throw new Error("Expected mobile switch button");
+    }
+    expect(switchBtn).toHaveAttribute("aria-haspopup", "listbox");
+    expect(switchBtn).toHaveAttribute("aria-expanded", "false");
+    expect(switchBtn).toHaveTextContent("Burs duyuruları");
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    // Open switcher
+    fireEvent.click(switchBtn);
+    expect(switchBtn).toHaveAttribute("aria-expanded", "true");
+    const listbox = screen.getByRole("listbox", { name: "İzlenen kaynaklar" });
+    expect(switchBtn).toHaveAttribute("aria-controls", listbox.id);
+
+    const options = within(listbox).getAllByRole("option");
+    expect(options).toHaveLength(5);
+    expect(options[0]).toHaveAttribute("aria-selected", "true");
+    expect(options[1]).toHaveAttribute("aria-selected", "false");
+    expect(options[1]).toHaveTextContent("Proje çağrıları");
+    expect(options[1]).toHaveTextContent("Şüpheli · bayat");
+
+    // Select an option -> invokes onSelectSource, closes menu, restores focus
+    if (options[1] !== undefined) {
+      fireEvent.click(options[1]);
+    }
+    expect(onSelectSource).toHaveBeenCalledTimes(1);
+    expect(onSelectSource).toHaveBeenCalledWith("src_proje");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(switchBtn).toHaveAttribute("aria-expanded", "false");
+    expect(document.activeElement).toBe(switchBtn);
+
+    // Toggle closed on second click of switch button
+    fireEvent.click(switchBtn);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    fireEvent.click(switchBtn);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(switchBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Re-open and close with Escape -> restores focus to trigger
+    fireEvent.click(switchBtn);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(switchBtn).toHaveAttribute("aria-expanded", "false");
+    expect(document.activeElement).toBe(switchBtn);
+
+    // Re-open and close with outside mousedown
+    fireEvent.click(switchBtn);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole("main"));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(switchBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Re-open and close with outside click
+    fireEvent.click(switchBtn);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("main"));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(switchBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Re-open and close when keyboard focus moves outside switcher
+    fireEvent.click(switchBtn);
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    fireEvent.focusIn(screen.getByRole("main"));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(switchBtn).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("formats Turkish thousands in record counts, omits 'bayat' on non-stale suspect, and emits zero inline styles", () => {
+    const sources: readonly SourceSummaryDTO[] = [
+      makeSource({
+        source_id: "src_large",
+        name: "Büyük arşiv",
+        health_state: "healthy",
+        active_record_count: 1250,
+      }),
+      makeSource({
+        source_id: "src_suspect_fresh",
+        name: "Yeni şüpheli",
+        health_state: "suspect",
+        is_stale: false,
+        active_record_count: 3,
+      }),
+    ];
+
+    const { container } = render(
+      <AppShell
+        sources={sources}
+        selectedSourceId="src_large"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+      >
+        <div>Body</div>
+      </AppShell>,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "İzlenen kaynaklar" });
+    const [largeBtn, suspectBtn] = within(nav).getAllByRole("button");
+    expect(largeBtn?.querySelector(".mt")).toHaveTextContent("Sağlıklı · 1.250 kayıt");
+    expect(suspectBtn?.querySelector(".mt")).toHaveTextContent("Şüpheli");
+    expect(suspectBtn?.querySelector(".mt")?.textContent).toBe("Şüpheli");
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
+  });
+
+  it("supports keyboard navigation inside the mobile source switcher listbox", () => {
+    const onSelectSource = vi.fn();
+
+    const { container } = render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={onSelectSource}
+        sseStatus="connected"
+      >
+        <div>İçerik</div>
+      </AppShell>,
+    );
+
+    const switchBtn = container.querySelector<HTMLButtonElement>(".mbar button.switch");
+    expect(switchBtn).not.toBeNull();
+
+    // Opening via ArrowDown opens listbox
+    if (switchBtn !== null) {
+      fireEvent.keyDown(switchBtn, { key: "ArrowDown" });
+    }
+    const listbox = screen.getByRole("listbox", { name: "İzlenen kaynaklar" });
+    const options = within(listbox).getAllByRole("option");
+
+    expect(options[0]).toBeDefined();
+    expect(options[1]).toBeDefined();
+    expect(options[4]).toBeDefined();
+
+    options[0]?.focus();
+    fireEvent.keyDown(listbox, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(options[1]);
+
+    fireEvent.keyDown(listbox, { key: "End" });
+    expect(document.activeElement).toBe(options[4]);
+
+    fireEvent.keyDown(listbox, { key: "Home" });
+    expect(document.activeElement).toBe(options[0]);
+
+    fireEvent.keyDown(listbox, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(options[4]);
+
+    // ArrowDown on trigger while already open steps focus back into listbox
+    switchBtn?.focus();
+    if (switchBtn !== null) {
+      fireEvent.keyDown(switchBtn, { key: "ArrowDown" });
+    }
+    expect(document.activeElement).toBe(options[0]);
+  });
+
+  it("renders empty mobile switcher menu without invalid empty listbox role", () => {
+    const { container } = render(
+      <AppShell
+        sources={[]}
+        selectedSourceId={null}
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+      >
+        <div>İçerik</div>
+      </AppShell>,
+    );
+
+    const switchBtn = container.querySelector<HTMLButtonElement>(".mbar button.switch");
+    expect(switchBtn).not.toBeNull();
+    if (switchBtn !== null) {
+      fireEvent.click(switchBtn);
+    }
+
+    expect(screen.queryByRole("listbox")).toBeNull();
+    const emptyRegion = screen.getByRole("region", { name: "İzlenen kaynaklar" });
+    expect(within(emptyRegion).getByText("Henüz kaynak yok")).toBeInTheDocument();
+  });
+});

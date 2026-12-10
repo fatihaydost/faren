@@ -1,0 +1,402 @@
+import type { components } from "../api/generated";
+
+type FieldDef = components["schemas"]["FieldDef"];
+
+const CONTROL_OR_WHITESPACE_RE = /[\s\u0000-\u001F\u007F]/;
+const HTTP_SCHEME_PREFIX_RE = /^https?:\/\//i;
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_UTC_OR_OFFSET_TS_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})$/i;
+const ISO_NAIVE_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
+
+const TR_DATE_UTC_FORMATTER = new Intl.DateTimeFormat("tr-TR", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+const TR_DATE_LOCAL_FORMATTER = new Intl.DateTimeFormat("tr-TR", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+const TR_DAY_MONTH_LOCAL_FORMATTER = new Intl.DateTimeFormat("tr-TR", {
+  day: "numeric",
+  month: "short",
+});
+
+const TR_TIME_LOCAL_FORMATTER = new Intl.DateTimeFormat("tr-TR", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+const TR_INT_FORMATTER = new Intl.NumberFormat("tr-TR", {
+  maximumFractionDigits: 0,
+});
+
+const TR_FLOAT_FORMATTER = new Intl.NumberFormat("tr-TR", {
+  maximumFractionDigits: 4,
+});
+
+const MS_PER_DAY = 86_400_000;
+
+export interface ParsedTimestampParts {
+  readonly epochMs: number;
+  readonly subMs: string;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const candidate = new Date(Date.UTC(year, month - 1, day));
+  return (
+    candidate.getUTCFullYear() === year &&
+    candidate.getUTCMonth() === month - 1 &&
+    candidate.getUTCDate() === day
+  );
+}
+
+function parseIsoDateOnlyUtc(value: string): Date | null {
+  const match = ISO_DATE_ONLY_RE.exec(value);
+  if (match === null) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!isValidCalendarDate(year, month, day)) {
+    return null;
+  }
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+export function parseUtcTimestampParts(value: string): ParsedTimestampParts | null {
+  const match = ISO_UTC_OR_OFFSET_TS_RE.exec(value.trim());
+  if (match === null) {
+    return null;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const frac = match[7] ?? "";
+  const tz = match[8];
+
+  if (
+    tz === undefined ||
+    !isValidCalendarDate(year, month, day) ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59
+  ) {
+    return null;
+  }
+
+  let offsetMinutes = 0;
+  if (tz.toUpperCase() !== "Z") {
+    const sign = tz.startsWith("-") ? -1 : 1;
+    const digits = tz.slice(1).replace(":", "");
+    const tzHours = Number(digits.slice(0, 2));
+    const tzMinutes = Number(digits.slice(2, 4));
+    if (tzHours > 23 || tzMinutes > 59) {
+      return null;
+    }
+    offsetMinutes = sign * (tzHours * 60 + tzMinutes);
+  }
+
+  const ms = Number(frac.slice(0, 3).padEnd(3, "0"));
+  const subMs = frac.slice(3).replace(/0+$/, "");
+  const epochMs =
+    Date.UTC(year, month - 1, day, hour, minute, second, ms) -
+    offsetMinutes * 60_000;
+
+  if (!Number.isFinite(epochMs)) {
+    return null;
+  }
+
+  return { epochMs, subMs };
+}
+
+function parseTimestampDate(value: string): Date | null {
+  const trimmed = value.trim();
+  const utcParts = parseUtcTimestampParts(trimmed);
+  if (utcParts !== null) {
+    return new Date(utcParts.epochMs);
+  }
+
+  const naiveMatch = ISO_NAIVE_DATETIME_RE.exec(trimmed);
+  if (naiveMatch !== null) {
+    const year = Number(naiveMatch[1]);
+    const month = Number(naiveMatch[2]);
+    const day = Number(naiveMatch[3]);
+    const hour = Number(naiveMatch[4]);
+    const minute = Number(naiveMatch[5]);
+    const second = naiveMatch[6] !== undefined ? Number(naiveMatch[6]) : 0;
+    const frac = naiveMatch[7] ?? "";
+    if (
+      !isValidCalendarDate(year, month, day) ||
+      hour > 23 ||
+      minute > 59 ||
+      second > 59
+    ) {
+      return null;
+    }
+    const ms = Number(frac.slice(0, 3).padEnd(3, "0"));
+    return new Date(year, month - 1, day, hour, minute, second, ms);
+  }
+
+  return null;
+}
+
+/**
+ * Strictly validates that a value is an absolute http:// or https:// URL safe for href rendering.
+ */
+export function isSafeHttpUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0) {
+    return false;
+  }
+  if (CONTROL_OR_WHITESPACE_RE.test(value)) {
+    return false;
+  }
+  if (!HTTP_SCHEME_PREFIX_RE.test(value)) {
+    return false;
+  }
+
+  try {
+    const parsed = new URL(value);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Formats an http(s) URL into a compact host + path (+ query) display string without scheme.
+ */
+export function formatDisplayUrl(url: string): string {
+  const trimmed = url.trim();
+  if (trimmed.length === 0) {
+    return "";
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return trimmed;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.host}${cleanPath}${parsed.search}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+/**
+ * Formats an ISO date (YYYY-MM-DD) or ISO timestamp into a Turkish short date (e.g., "15 Ara 2026").
+ */
+export function formatDateTr(isoDateOrTimestamp: string): string {
+  const trimmed = isoDateOrTimestamp.trim();
+  if (trimmed.length === 0) {
+    return "—";
+  }
+
+  const dateOnly = parseIsoDateOnlyUtc(trimmed);
+  if (dateOnly !== null) {
+    return TR_DATE_UTC_FORMATTER.format(dateOnly);
+  }
+
+  const timestampDate = parseTimestampDate(trimmed);
+  if (timestampDate !== null) {
+    return TR_DATE_LOCAL_FORMATTER.format(timestampDate);
+  }
+
+  return trimmed;
+}
+
+/**
+ * Formats an ISO timestamp into a calm Turkish relative/clock label
+ * (e.g., "bugün 09:42", "dün 14:15", "1 Eki 08:15", or "1 Eki 2025 08:15").
+ */
+export function formatTimestampTr(isoTimestamp: string, now?: Date): string {
+  const trimmed = isoTimestamp.trim();
+  if (trimmed.length === 0) {
+    return "—";
+  }
+
+  const target = parseTimestampDate(trimmed);
+  if (target === null) {
+    return trimmed;
+  }
+
+  const reference = now ?? new Date();
+  const targetDayUtc = Date.UTC(
+    target.getFullYear(),
+    target.getMonth(),
+    target.getDate(),
+  );
+  const referenceDayUtc = Date.UTC(
+    reference.getFullYear(),
+    reference.getMonth(),
+    reference.getDate(),
+  );
+  const dayDiff = Math.round((referenceDayUtc - targetDayUtc) / MS_PER_DAY);
+  const timeText = TR_TIME_LOCAL_FORMATTER.format(target);
+
+  if (dayDiff === 0) {
+    return `bugün ${timeText}`;
+  }
+  if (dayDiff === 1) {
+    return `dün ${timeText}`;
+  }
+  if (target.getFullYear() === reference.getFullYear()) {
+    return `${TR_DAY_MONTH_LOCAL_FORMATTER.format(target)} ${timeText}`;
+  }
+  return `${TR_DATE_LOCAL_FORMATTER.format(target)} ${timeText}`;
+}
+
+/**
+ * Formats a schema-typed record field value for Turkish display without inventing units or currency.
+ */
+export function formatFieldValue(value: unknown, field: FieldDef): string {
+  if (value === null || value === undefined) {
+    return "—";
+  }
+
+  switch (field.type) {
+    case "int": {
+      if (typeof value === "number") {
+        return Number.isFinite(value) ? TR_INT_FORMATTER.format(value) : "—";
+      }
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        return trimmed.length === 0 ? "—" : trimmed;
+      }
+      return String(value);
+    }
+    case "float": {
+      if (typeof value === "number") {
+        return Number.isFinite(value) ? TR_FLOAT_FORMATTER.format(value) : "—";
+      }
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        return trimmed.length === 0 ? "—" : trimmed;
+      }
+      return String(value);
+    }
+    case "date": {
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        return trimmed.length === 0 ? "—" : formatDateTr(trimmed);
+      }
+      return String(value);
+    }
+    case "bool": {
+      if (typeof value === "boolean") {
+        return value ? "Evet" : "Hayır";
+      }
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        return trimmed.length === 0 ? "—" : trimmed;
+      }
+      return String(value);
+    }
+    case "url": {
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed.length === 0) {
+          return "—";
+        }
+        return isSafeHttpUrl(trimmed) ? formatDisplayUrl(trimmed) : trimmed;
+      }
+      return String(value);
+    }
+    case "str": {
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        return trimmed.length === 0 ? "—" : trimmed;
+      }
+      if (typeof value === "number") {
+        return Number.isFinite(value) ? String(value) : "—";
+      }
+      if (typeof value === "boolean") {
+        return String(value);
+      }
+      return JSON.stringify(value);
+    }
+  }
+}
+
+/**
+ * Compares two persisted run/event timestamps with sub-millisecond precision so
+ * ChangeEvent.created_at matches Source.last_run_at across formatting variants
+ * (.000000Z vs Z, +00:00 vs Z) while distinguishing runs even 1 microsecond apart.
+ */
+export function areTimestampsSameRun(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  if (typeof a !== "string" || typeof b !== "string") {
+    return false;
+  }
+  const left = a.trim();
+  const right = b.trim();
+  if (left.length === 0 || right.length === 0) {
+    return false;
+  }
+  if (left === right) {
+    return true;
+  }
+
+  const parsedLeft = parseUtcTimestampParts(left);
+  const parsedRight = parseUtcTimestampParts(right);
+  if (parsedLeft === null || parsedRight === null) {
+    return false;
+  }
+
+  return (
+    parsedLeft.epochMs === parsedRight.epochMs &&
+    parsedLeft.subMs === parsedRight.subMs
+  );
+}
+
+/**
+ * Compares two ISO timestamps in descending (newest-first) order.
+ */
+export function compareTimestampsDesc(a: string, b: string): number {
+  const parsedA = parseUtcTimestampParts(a);
+  const parsedB = parseUtcTimestampParts(b);
+
+  if (parsedA !== null && parsedB !== null) {
+    if (parsedA.epochMs !== parsedB.epochMs) {
+      return parsedB.epochMs - parsedA.epochMs;
+    }
+    if (parsedA.subMs !== parsedB.subMs) {
+      const maxLen = Math.max(parsedA.subMs.length, parsedB.subMs.length);
+      const normA = parsedA.subMs.padEnd(maxLen, "0");
+      const normB = parsedB.subMs.padEnd(maxLen, "0");
+      if (normA !== normB) {
+        return normB > normA ? 1 : -1;
+      }
+    }
+    return 0;
+  }
+
+  if (a === b) {
+    return 0;
+  }
+  return b > a ? 1 : -1;
+}

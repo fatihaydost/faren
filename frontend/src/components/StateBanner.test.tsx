@@ -1,0 +1,785 @@
+import "@testing-library/jest-dom/vitest";
+
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ConnectionStatus } from "../api/sseClient";
+import { formatTimestampTr } from "../lib/format";
+import {
+  deriveSourceOperationalState,
+  type ChangeEventDTO,
+  type RecordSchema,
+  type SourceDetailDTO,
+} from "../lib/recordView";
+import { SourceHeader } from "./SourceHeader";
+import { StateBanner } from "./StateBanner";
+
+const FIXTURE_SCHEMA: RecordSchema = {
+  fields: [
+    { name: "id", type: "str", required: true, track_changes: true },
+    { name: "title", type: "str", required: true, track_changes: true },
+    { name: "deadline", type: "date", required: false, track_changes: true },
+    { name: "stipend", type: "int", required: false, track_changes: true },
+    { name: "url", type: "url", required: false, track_changes: true },
+  ],
+};
+
+const FIXED_NOW = new Date("2026-12-10T11:00:00Z");
+
+function makeSourceDetail(
+  overrides: Partial<SourceDetailDTO> = {},
+): SourceDetailDTO {
+  return {
+    source_id: "src_burs",
+    name: "Burs duyuruları",
+    seed_url: "http://127.0.0.1:8765/announcements",
+    active_spec_version: 1,
+    graduation_state: "scripted",
+    health_state: "healthy",
+    is_stale: false,
+    baseline_established: true,
+    consecutive_suspect_runs: 0,
+    active_record_count: 6,
+    last_run_at: "2026-12-10T09:42:00Z",
+    last_healthy_at: "2026-12-10T09:42:00Z",
+    last_run_status: "ok",
+    last_error_message: null,
+    record_key: ["id"],
+    record_schema: FIXTURE_SCHEMA,
+    ...overrides,
+  };
+}
+
+function makeChangeEvent(
+  overrides: Partial<ChangeEventDTO> = {},
+): ChangeEventDTO {
+  return {
+    event_id: "evt_01",
+    source_id: "src_burs",
+    run_id: "run_01",
+    record_key: null,
+    kind: "incident",
+    changed_fields: [],
+    before: null,
+    after: { reason: "key_drift" },
+    quarantined: true,
+    created_at: "2026-12-10T10:15:00Z",
+    ...overrides,
+  };
+}
+
+function deriveState(
+  detail: SourceDetailDTO,
+  events: readonly ChangeEventDTO[] = [],
+  sseStatus: ConnectionStatus = "connected",
+) {
+  return deriveSourceOperationalState(detail, events, sseStatus);
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("SourceHeader", () => {
+  it("renders source heading, safe clickable seed_url, formatted last_run_at, healthy indicator, and primary CTA", () => {
+    const detail = makeSourceDetail();
+    const state = deriveState(detail);
+    const onTriggerRun = vi.fn();
+
+    const { container } = render(
+      <SourceHeader
+        detail={detail}
+        operationalState={state}
+        isRunning={false}
+        onTriggerRun={onTriggerRun}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const head = container.querySelector(".page-head");
+    expect(head).not.toBeNull();
+    expect(head?.querySelector(".grow")).not.toBeNull();
+
+    const heading = screen.getByRole("heading", { level: 1, name: "Burs duyuruları" });
+    expect(heading).toBeInTheDocument();
+
+    const seedLink = screen.getByRole("link", { name: "127.0.0.1:8765/announcements" });
+    expect(seedLink).toHaveAttribute("href", "http://127.0.0.1:8765/announcements");
+    expect(seedLink).toHaveAttribute("target", "_blank");
+    expect(seedLink).toHaveAttribute("rel", "noopener noreferrer");
+
+    const timeEl = container.querySelector("time");
+    expect(timeEl).not.toBeNull();
+    expect(timeEl).toHaveAttribute("datetime", "2026-12-10T09:42:00Z");
+    expect(timeEl).toHaveTextContent(formatTimestampTr("2026-12-10T09:42:00Z", FIXED_NOW));
+    expect(container.querySelector(".meta")).toHaveTextContent("Son kontrol");
+
+    const okBadge = container.querySelector(".st.ok");
+    expect(okBadge).not.toBeNull();
+    expect(okBadge?.querySelector("svg.i")).not.toBeNull();
+    expect(okBadge).toHaveTextContent("Sağlıklı");
+    expect(container.querySelector(".st.warn")).toBeNull();
+    expect(container.querySelector(".st.bad")).toBeNull();
+
+    const cta = screen.getByRole("button", { name: "Şimdi kontrol et" });
+    expect(cta).toHaveClass("btn", "primary");
+    expect(cta).toHaveAttribute("type", "button");
+    expect(cta).not.toBeDisabled();
+    expect(cta).toHaveAttribute("aria-busy", "false");
+    expect(cta.querySelector("svg.i")).not.toBeNull();
+    expect(cta.querySelector("svg.i")).not.toHaveClass("spin");
+
+    fireEvent.click(cta);
+    expect(onTriggerRun).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
+  });
+
+  it("falls back to plain text span when seed_url uses a non-http(s) scheme", () => {
+    for (const unsafeUrl of [
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "ftp://example.com/list",
+    ]) {
+      const detail = makeSourceDetail({ seed_url: unsafeUrl });
+      const { container, unmount } = render(
+        <SourceHeader
+          detail={detail}
+          operationalState={deriveState(detail)}
+          isRunning={false}
+          onTriggerRun={vi.fn()}
+          now={FIXED_NOW}
+        />,
+      );
+
+      expect(screen.queryByRole("link")).toBeNull();
+      const meta = container.querySelector(".meta");
+      expect(meta).not.toBeNull();
+      expect(meta?.querySelector("a")).toBeNull();
+      expect(meta).toHaveTextContent(unsafeUrl);
+      unmount();
+    }
+  });
+
+  it("shows busy disabled CTA with spinning icon while a run is in flight", () => {
+    const detail = makeSourceDetail();
+    const onTriggerRun = vi.fn();
+
+    render(
+      <SourceHeader
+        detail={detail}
+        operationalState={deriveState(detail)}
+        isRunning={true}
+        onTriggerRun={onTriggerRun}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const cta = screen.getByRole("button", { name: "Kontrol ediliyor…" });
+    expect(cta).toBeDisabled();
+    expect(cta).toHaveAttribute("aria-busy", "true");
+    expect(cta.querySelector("svg.i")).toHaveClass("spin");
+
+    fireEvent.click(cta);
+    expect(onTriggerRun).not.toHaveBeenCalled();
+  });
+
+  it("renders pre-first-run metadata ('Henüz kontrol edilmedi') without a premature health badge", () => {
+    const detail = makeSourceDetail({
+      baseline_established: false,
+      active_record_count: 0,
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+      health_state: "healthy",
+    });
+
+    const { container } = render(
+      <SourceHeader
+        detail={detail}
+        operationalState={deriveState(detail)}
+        isRunning={false}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(container.querySelector(".meta")).toHaveTextContent("Henüz kontrol edilmedi");
+    expect(container.querySelector("time")).toBeNull();
+    expect(container.querySelector(".st")).toBeNull();
+  });
+
+  it("preserves Sağlıklı beside Kontrol başarısız for both fetch_error and interrupted runs (n2)", () => {
+    for (const runStatus of ["fetch_error", "interrupted"] as const) {
+      const detail = makeSourceDetail({
+        health_state: "healthy",
+        is_stale: false,
+        last_run_status: runStatus,
+        last_error_message:
+          runStatus === "fetch_error"
+            ? "HTTP 503 Service Unavailable"
+            : "sandbox_unavailable: Docker daemon offline",
+      });
+
+      const { container, unmount } = render(
+        <SourceHeader
+          detail={detail}
+          operationalState={deriveState(detail)}
+          isRunning={false}
+          onTriggerRun={vi.fn()}
+          now={FIXED_NOW}
+        />,
+      );
+
+      const warnBadge = container.querySelector(".st.warn");
+      const okBadge = container.querySelector(".st.ok");
+
+      expect(warnBadge).not.toBeNull();
+      expect(warnBadge?.querySelector("svg.i")).not.toBeNull();
+      expect(warnBadge).toHaveTextContent("Kontrol başarısız");
+
+      expect(okBadge).not.toBeNull();
+      expect(okBadge?.querySelector("svg.i")).not.toBeNull();
+      expect(okBadge).toHaveTextContent("Sağlıklı");
+
+      unmount();
+    }
+  });
+
+  it("shows Şüpheli + Bayat when suspect and stale, and omits Bayat when not stale", () => {
+    const staleDetail = makeSourceDetail({
+      health_state: "suspect",
+      is_stale: true,
+      consecutive_suspect_runs: 2,
+      last_run_status: "quarantined",
+    });
+
+    const { container, rerender } = render(
+      <SourceHeader
+        detail={staleDetail}
+        operationalState={deriveState(staleDetail)}
+        isRunning={false}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const warnBadges = Array.from(container.querySelectorAll(".st.warn"));
+    expect(warnBadges).toHaveLength(2);
+    expect(warnBadges[0]).toHaveTextContent("Şüpheli");
+    expect(warnBadges[0]?.querySelector("svg.i")).not.toBeNull();
+    expect(warnBadges[1]).toHaveTextContent("Bayat");
+    expect(warnBadges[1]?.querySelector("svg.i")).not.toBeNull();
+
+    const freshSuspect = makeSourceDetail({
+      health_state: "suspect",
+      is_stale: false,
+      consecutive_suspect_runs: 1,
+      last_run_status: "quarantined",
+    });
+    rerender(
+      <SourceHeader
+        detail={freshSuspect}
+        operationalState={deriveState(freshSuspect)}
+        isRunning={false}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const freshBadges = Array.from(container.querySelectorAll(".st.warn"));
+    expect(freshBadges).toHaveLength(1);
+    expect(freshBadges[0]).toHaveTextContent("Şüpheli");
+  });
+
+  it("shows İlgilenmeniz gerekiyor with octagon icon and Bayat only when needs_attention is stale", () => {
+    const staleDetail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 3,
+      last_run_status: "needs_attention",
+    });
+
+    const { container, rerender } = render(
+      <SourceHeader
+        detail={staleDetail}
+        operationalState={deriveState(staleDetail)}
+        isRunning={false}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const badBadge = container.querySelector(".st.bad");
+    expect(badBadge).not.toBeNull();
+    expect(badBadge?.querySelector("svg.i polygon")).not.toBeNull();
+    expect(badBadge).toHaveTextContent("İlgilenmeniz gerekiyor");
+
+    const staleBadge = container.querySelector(".st.warn");
+    expect(staleBadge).not.toBeNull();
+    expect(staleBadge).toHaveTextContent("Bayat");
+
+    const nonStaleDetail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: false,
+      consecutive_suspect_runs: 3,
+      last_run_status: "needs_attention",
+    });
+    rerender(
+      <SourceHeader
+        detail={nonStaleDetail}
+        operationalState={deriveState(nonStaleDetail)}
+        isRunning={false}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(container.querySelector(".st.bad")).toHaveTextContent("İlgilenmeniz gerekiyor");
+    expect(container.querySelector(".st.warn")).toBeNull();
+  });
+
+  it("renders future health states (confirmed_drift, repairing, probation) with AlertTriangleIcon and Turkish labels", () => {
+    const cases = [
+      ["confirmed_drift", "Kayma doğrulandı"],
+      ["repairing", "Onarılıyor"],
+      ["probation", "İzlemede"],
+    ] as const;
+
+    for (const [healthState, expectedLabel] of cases) {
+      const detail = makeSourceDetail({
+        health_state: healthState,
+        is_stale: false,
+      });
+
+      const { container, unmount } = render(
+        <SourceHeader
+          detail={detail}
+          operationalState={deriveState(detail)}
+          isRunning={false}
+          onTriggerRun={vi.fn()}
+          now={FIXED_NOW}
+        />,
+      );
+
+      const warnBadge = container.querySelector(".st.warn");
+      expect(warnBadge).not.toBeNull();
+      expect(warnBadge?.querySelector("svg.i")).not.toBeNull();
+      expect(warnBadge).toHaveTextContent(expectedLabel);
+      unmount();
+    }
+  });
+});
+
+describe("StateBanner", () => {
+  it("renders null when healthy, connected (or connecting), and free of failures or notices", () => {
+    const healthyDetail = makeSourceDetail();
+    const silentBaselineDetail = makeSourceDetail({
+      baseline_established: true,
+      active_record_count: 6,
+    });
+    const preFirstRunDetail = makeSourceDetail({
+      baseline_established: false,
+      active_record_count: 0,
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+    });
+    const bulkTs = "2026-12-10T10:30:00Z";
+    const bulkDetail = makeSourceDetail({
+      last_run_at: bulkTs,
+      last_healthy_at: bulkTs,
+    });
+    const bulkEvent = makeChangeEvent({
+      kind: "bulk_summary",
+      quarantined: false,
+      created_at: bulkTs,
+      after: { reason: "bulk_rotation", new_count: 6, gone_count: 6, changed_count: 0 },
+    });
+
+    const quietCases = [
+      deriveState(healthyDetail, [], "connected"),
+      deriveState(healthyDetail, [], "connecting"),
+      deriveState(silentBaselineDetail, [], "connected"),
+      deriveState(preFirstRunDetail, [], "connected"),
+      deriveState(bulkDetail, [bulkEvent], "connected"),
+    ];
+
+    for (const opState of quietCases) {
+      const { container, unmount } = render(
+        <StateBanner
+          detail={healthyDetail}
+          operationalState={opState}
+          runNotice={null}
+          apiError={null}
+        />,
+      );
+      expect(container.firstChild).toBeNull();
+      unmount();
+    }
+  });
+
+  it("1. renders calm SSE disconnected notice with role='status' and WifiOffIcon", () => {
+    const detail = makeSourceDetail();
+    const state = deriveState(detail, [], "disconnected");
+
+    const { container } = render(
+      <StateBanner detail={detail} operationalState={state} />,
+    );
+
+    const statusNotice = screen.getByRole("status");
+    expect(statusNotice).toHaveClass("state-banner", "state-banner--warn");
+    expect(statusNotice.querySelector("svg.i")).not.toBeNull();
+    expect(statusNotice).toHaveTextContent(
+      "Canlı güncelleme durdu. Tablo son kontrol itibarıyla doğru. Bağlantı geri gelince liste baştan yüklenir, arada kaçan değişiklik kaybolmaz.",
+    );
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
+  });
+
+  it("2. renders M1 key_drift alert with explicit recovery & M4 rebaseline copy", () => {
+    const kdTs = "2026-12-10T10:15:00Z";
+    const detail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 1,
+      last_run_at: kdTs,
+      last_run_status: "needs_attention",
+      last_error_message: "key_drift: churn_ratio=1.000",
+    });
+    const kdEvent = makeChangeEvent({
+      kind: "incident",
+      after: { reason: "key_drift", churn_ratio: 1.0 },
+      created_at: kdTs,
+    });
+
+    render(
+      <StateBanner
+        detail={detail}
+        operationalState={deriveState(detail, [kdEvent], "connected")}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveClass("state-banner", "state-banner--danger");
+    expect(alert.querySelector("svg.i polygon")).not.toBeNull();
+    expect(alert).toHaveTextContent(
+      "Sitedeki tüm kayıt kimlikleri birden değişti. İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık; değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar gösteriliyor. Bu sürümde Faren kendiliğinden onaramaz: site eski kimliklere döndüğünde bir sonraki kontrol kaynağı yeniden sağlıklı yapar (elle yeniden temel alma M4'te eklenir).",
+    );
+  });
+
+  it("3a. renders suspect/stale notice with consecutive N/3 count and optional sanitized detail", () => {
+    const detail = makeSourceDetail({
+      health_state: "suspect",
+      is_stale: true,
+      consecutive_suspect_runs: 2,
+      last_run_status: "quarantined",
+      last_error_message: "zero_records_not_allowed\nextractor returned 0 rows",
+    });
+
+    render(
+      <StateBanner
+        detail={detail}
+        operationalState={deriveState(detail, [], "connected")}
+      />,
+    );
+
+    const statusNotice = screen.getByRole("status");
+    expect(statusNotice).toHaveClass("state-banner", "state-banner--warn");
+    expect(statusNotice.querySelector("svg.i")).not.toBeNull();
+    expect(statusNotice).toHaveTextContent(
+      'Son kontrolde sayfadan beklenen kayıtlar alınamadı. Sayfa düzeni değişmiş veya liste geçici olarak boş gelmiş olabilir. Emin olana kadar hiçbir kaydı kalktı saymıyoruz; önceki kayıtlar gösteriliyor. Üst üste 3 kontrol böyle geçerse "İlgilenmeniz gerekiyor" olur; bu 2.\'si.',
+    );
+
+    const detailCode = statusNotice.querySelector("code.state-banner-detail");
+    expect(detailCode).not.toBeNull();
+    expect(detailCode).toHaveTextContent(
+      "zero_records_not_allowed extractor returned 0 rows",
+    );
+    expect(detailCode?.textContent).not.toContain("\n");
+  });
+
+  it("3b. renders consecutive_suspect_escalation alert with failure count, recovery path, and detail block", () => {
+    const escTs = "2026-12-10T10:30:00Z";
+    const detail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 3,
+      last_run_at: escTs,
+      last_run_status: "needs_attention",
+      last_error_message: "zero_records_not_allowed",
+    });
+    const escEvent = makeChangeEvent({
+      kind: "incident",
+      after: {
+        reason: "consecutive_suspect_escalation",
+        consecutive_suspect_runs: 3,
+      },
+      created_at: escTs,
+    });
+
+    render(
+      <StateBanner
+        detail={detail}
+        operationalState={deriveState(detail, [escEvent], "connected")}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveClass("state-banner", "state-banner--danger");
+    expect(alert.querySelector("svg.i polygon")).not.toBeNull();
+    expect(alert).toHaveTextContent(/Üst üste 3 kontrolde/);
+    expect(alert).toHaveTextContent(/Sağlıklı/);
+
+    const detailCode = alert.querySelector("code.state-banner-detail");
+    expect(detailCode).not.toBeNull();
+    expect(detailCode).toHaveTextContent("zero_records_not_allowed");
+  });
+
+  it("renders other needs_attention (unknown incident reason) with calm explanation and optional error detail", () => {
+    const incTs = "2026-12-10T10:30:00Z";
+    const detail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 1,
+      last_run_at: incTs,
+      last_run_status: "needs_attention",
+      last_error_message: "schema_mismatch: unexpected field type",
+    });
+    const otherIncident = makeChangeEvent({
+      kind: "incident",
+      after: { reason: "custom_unknown_reason" },
+      created_at: incTs,
+    });
+
+    render(
+      <StateBanner
+        detail={detail}
+        operationalState={deriveState(detail, [otherIncident], "connected")}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveClass("state-banner", "state-banner--danger");
+    expect(alert.querySelector("svg.i polygon")).not.toBeNull();
+    expect(alert).toHaveTextContent(/ilgilenmenizi gerektiriyor/i);
+    expect(alert.querySelector("code.state-banner-detail")).toHaveTextContent(
+      "schema_mismatch: unexpected field type",
+    );
+  });
+
+  it("7a. renders fetch_error banner with sanitized single-line errorMessage and no-drift assurance (n2)", () => {
+    const detail = makeSourceDetail({
+      health_state: "healthy",
+      is_stale: false,
+      last_run_status: "fetch_error",
+      last_error_message: "ConnectTimeout:\r\n\t127.0.0.1:8765  10 sn içinde yanıt vermedi\u0007",
+    });
+
+    render(
+      <StateBanner
+        detail={detail}
+        operationalState={deriveState(detail, [], "connected")}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveClass("state-banner", "state-banner--warn");
+    expect(alert.querySelector("svg.i")).not.toBeNull();
+    expect(alert).toHaveTextContent(
+      "Son kontrolde siteye ulaşılamadı. Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz. Sonraki kontrolde yeniden denenir.",
+    );
+
+    const detailCode = alert.querySelector("code.state-banner-detail");
+    expect(detailCode).not.toBeNull();
+    expect(detailCode?.textContent).toBe(
+      "ConnectTimeout: 127.0.0.1:8765 10 sn içinde yanıt vermedi",
+    );
+  });
+
+  it("7b. renders interrupted run failure banner and omits detail code block when errorMessage is blank", () => {
+    const detailWithErr = makeSourceDetail({
+      health_state: "healthy",
+      is_stale: false,
+      last_run_status: "interrupted",
+      last_error_message: "sandbox_unavailable: Docker sandbox is unavailable",
+    });
+
+    const { rerender } = render(
+      <StateBanner
+        detail={detailWithErr}
+        operationalState={deriveState(detailWithErr, [], "connected")}
+      />,
+    );
+
+    let alert = screen.getByRole("alert");
+    expect(alert).toHaveClass("state-banner", "state-banner--warn");
+    expect(alert).toHaveTextContent(
+      "Son kontrol teknik bir aksaklık nedeniyle tamamlanamadı. Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz.",
+    );
+    expect(alert.querySelector("code.state-banner-detail")).toHaveTextContent(
+      "sandbox_unavailable: Docker sandbox is unavailable",
+    );
+
+    const detailBlankErr = makeSourceDetail({
+      health_state: "healthy",
+      is_stale: false,
+      last_run_status: "interrupted",
+      last_error_message: "   \n  ",
+    });
+
+    rerender(
+      <StateBanner
+        detail={detailBlankErr}
+        operationalState={deriveState(detailBlankErr, [], "connected")}
+      />,
+    );
+
+    alert = screen.getByRole("alert");
+    expect(alert.querySelector("code.state-banner-detail")).toBeNull();
+  });
+
+  it("stacks orthogonal SSE disconnect, needs_attention, and fetch_error without duplicating fetch_error detail", () => {
+    const kdTs = "2026-12-10T10:00:00Z";
+    const detail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      last_run_at: "2026-12-10T10:20:00Z",
+      last_run_status: "fetch_error",
+      last_error_message: "Connection refused",
+    });
+    const kdEvent = makeChangeEvent({
+      kind: "incident",
+      after: { reason: "key_drift" },
+      created_at: kdTs,
+    });
+
+    render(
+      <StateBanner
+        detail={detail}
+        operationalState={deriveState(detail, [kdEvent], "disconnected")}
+      />,
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent("Canlı güncelleme durdu.");
+
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(2);
+    expect(alerts[0]).toHaveTextContent(/Sitedeki tüm kayıt kimlikleri birden değişti/);
+    expect(alerts[0]?.querySelector("code.state-banner-detail")).toBeNull();
+
+    expect(alerts[1]).toHaveTextContent(/Son kontrolde siteye ulaşılamadı/);
+    expect(alerts[1]?.querySelector("code.state-banner-detail")).toHaveTextContent(
+      "Connection refused",
+    );
+  });
+
+  it("renders quiet info runNotice (409 Conflict) with role='status' and optional dismiss handler", () => {
+    const detail = makeSourceDetail();
+    const state = deriveState(detail, [], "connected");
+    const onDismissNotice = vi.fn();
+
+    render(
+      <StateBanner
+        detail={detail}
+        operationalState={state}
+        runNotice="Kontrol zaten sürüyor"
+        onDismissNotice={onDismissNotice}
+      />,
+    );
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    const statusNotice = screen.getByRole("status");
+    expect(statusNotice).toHaveClass("state-banner", "state-banner--info");
+    expect(statusNotice).toHaveTextContent("Kontrol zaten sürüyor");
+
+    const dismissBtn = within(statusNotice).getByRole("button", { name: "Kapat" });
+    fireEvent.click(dismissBtn);
+    expect(onDismissNotice).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders apiError alert with optional Tekrar dene retry button", () => {
+    const detail = makeSourceDetail();
+    const state = deriveState(detail, [], "connected");
+    const onRetry = vi.fn();
+
+    const { rerender } = render(
+      <StateBanner
+        detail={detail}
+        operationalState={state}
+        apiError="Veriler yüklenirken bir hata oluştu"
+        onRetry={onRetry}
+      />,
+    );
+
+    let alert = screen.getByRole("alert");
+    expect(alert).toHaveClass("state-banner", "state-banner--danger");
+    expect(alert).toHaveTextContent("Veriler yüklenirken bir hata oluştu");
+
+    const retryBtn = within(alert).getByRole("button", { name: "Tekrar dene" });
+    expect(retryBtn).toHaveClass("btn", "quiet");
+    fireEvent.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <StateBanner
+        detail={detail}
+        operationalState={state}
+        apiError="Veriler yüklenirken bir hata oluştu"
+      />,
+    );
+
+    alert = screen.getByRole("alert");
+    expect(within(alert).queryByRole("button", { name: "Tekrar dene" })).toBeNull();
+  });
+
+  it("renders future health transition states calmly and truncates/escapes overlong error messages safely", () => {
+    const longUntrustedErr = `${"<img src=x onerror=alert(1)>"} ${"x".repeat(300)}`;
+    const detail = makeSourceDetail({
+      health_state: "repairing",
+      is_stale: true,
+      last_error_message: longUntrustedErr,
+    });
+
+    const { container } = render(
+      <StateBanner
+        detail={detail}
+        operationalState={deriveState(detail, [], "connected")}
+        runNotice={"   "}
+        apiError={"\t\n"}
+      />,
+    );
+
+    const statusNotice = screen.getByRole("status");
+    expect(statusNotice).toHaveClass("state-banner", "state-banner--warn");
+    expect(statusNotice).toHaveTextContent("Kaynak durumu: Onarılıyor.");
+    expect(container.querySelector("img")).toBeNull();
+
+    const code = statusNotice.querySelector("code.state-banner-detail");
+    expect(code).not.toBeNull();
+    expect(code?.textContent?.length).toBeLessThanOrEqual(240);
+    expect(code?.textContent?.endsWith("…")).toBe(true);
+    expect(code?.textContent).toContain("<img src=x onerror=alert(1)>");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("collapses vertical-tab/form-feed/NEL control separators cleanly without splitting surrogate pairs", () => {
+    const detail = makeSourceDetail({
+      health_state: "healthy",
+      last_run_status: "fetch_error",
+      last_error_message: `alpha\u000Bbeta\u000Cgamma\u0085delta ${"🚀".repeat(250)}`,
+    });
+
+    render(
+      <StateBanner
+        detail={detail}
+        operationalState={deriveState(detail, [], "connected")}
+      />,
+    );
+
+    const code = screen.getByRole("alert").querySelector("code.state-banner-detail");
+    expect(code?.textContent).toContain("alpha beta gamma delta");
+    expect(code?.textContent?.endsWith("…")).toBe(true);
+    // Must not contain unpaired UTF-16 surrogates
+    expect(/[\uD800-\uDFFF]/.test((code?.textContent ?? "").replace(/🚀/g, ""))).toBe(false);
+  });
+});
