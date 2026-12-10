@@ -1,38 +1,397 @@
 @import "tailwindcss";
 
+/* Self-hosted Atkinson Hyperlegible Next (OFL-1.1), EN+TR glyphs + tabular figures */
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  src: url("/fonts/atkinson-hyperlegible-next-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  src: url("/fonts/atkinson-hyperlegible-next-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  src: url("/fonts/atkinson-hyperlegible-next-700.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Set A (Offset) — Offset Stone (light default) */
 :root {
-  --color-bg: #f5f5f5;
-  --color-surface: #ffffff;
-  --color-surface-subtle: #fafafa;
-  --color-border: #d4d4d4;
-  --color-border-strong: #a3a3a3;
-  --color-text: #171717;
-  --color-text-muted: #525252;
-  --color-status-ok: #262626;
-  --color-status-ok-bg: #f0f0f0;
-  --color-status-warn: #525252;
-  --color-status-warn-bg: #f5f5f5;
-  --color-status-err: #171717;
-  --color-status-err-bg: #e5e5e5;
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color-scheme: light;
+
+  /* Brand Identity Set A Palette Scale */
+  --bi-brand-1: #1d4b43;
+  --bi-brand-2: #e0304e;
+  --bi-primary-50: #eefbf8;
+  --bi-primary-100: #d9f6ef;
+  --bi-primary-200: #b3ecdf;
+  --bi-primary-300: #9cd4c8;
+  --bi-primary-400: #80b7ac;
+  --bi-primary-500: #6da499;
+  --bi-primary-600: #50867c;
+  --bi-primary-700: #396f65;
+  --bi-primary-800: #265b52;
+  --bi-primary-900: #1d4b43;
+  --bi-primary-950: #1d2c29;
+  --bi-neutral-50: #f8fbfa;
+  --bi-neutral-100: #f1f4f3;
+  --bi-neutral-200: #e4e7e6;
+  --bi-neutral-300: #d2d5d4;
+  --bi-neutral-400: #9ea3a1;
+  --bi-neutral-500: #6e7573;
+  --bi-neutral-600: #505755;
+  --bi-neutral-700: #3c4341;
+  --bi-neutral-800: #262d2b;
+  --bi-neutral-900: #171d1c;
+  --bi-neutral-950: #0b1110;
+  --bi-accent-50: #fff5f5;
+  --bi-accent-100: #ffe9e9;
+  --bi-accent-200: #fed2d3;
+  --bi-accent-300: #feb1b3;
+  --bi-accent-400: #fe838a;
+  --bi-accent-500: #f8606f;
+  --bi-accent-600: #e0304e;
+  --bi-accent-700: #be1a3c;
+  --bi-accent-800: #9e1230;
+  --bi-accent-900: #841128;
+  --bi-accent-950: #4a1219;
+  --bi-success-50: #ecfcf5;
+  --bi-success-100: #d6f8eb;
+  --bi-success-200: #98f4d5;
+  --bi-success-300: #66e2bc;
+  --bi-success-400: #3fc6a0;
+  --bi-success-500: #2bb28e;
+  --bi-success-600: #0d9373;
+  --bi-success-700: #08795e;
+  --bi-success-800: #06644d;
+  --bi-success-900: #045440;
+  --bi-success-950: #073025;
+  --bi-warning-50: #fff6ec;
+  --bi-warning-100: #ffebd6;
+  --bi-warning-200: #f9d9b4;
+  --bi-warning-300: #f3bd7f;
+  --bi-warning-400: #e59b37;
+  --bi-warning-500: #cf8925;
+  --bi-warning-600: #ad6e0a;
+  --bi-warning-700: #8f5a06;
+  --bi-warning-800: #764a04;
+  --bi-warning-900: #633d03;
+  --bi-warning-950: #3a2305;
+  --bi-danger-50: #fff5f3;
+  --bi-danger-100: #ffe9e5;
+  --bi-danger-200: #fed3ca;
+  --bi-danger-300: #feb2a3;
+  --bi-danger-400: #fe846e;
+  --bi-danger-500: #f86248;
+  --bi-danger-600: #d93e25;
+  --bi-danger-700: #af3925;
+  --bi-danger-800: #922d1c;
+  --bi-danger-900: #7a2517;
+  --bi-danger-950: #47170f;
+  --bi-info-50: #f2f8ff;
+  --bi-info-100: #e3f0ff;
+  --bi-info-200: #c7e2fe;
+  --bi-info-300: #9ecdfe;
+  --bi-info-400: #66b2fd;
+  --bi-info-500: #3e9ef7;
+  --bi-info-600: #2681d2;
+  --bi-info-700: #196aaf;
+  --bi-info-800: #125792;
+  --bi-info-900: #0f487a;
+  --bi-info-950: #0c2a46;
+
+  /* Brand Identity Semantic Tokens (Light) */
+  --bi-background: #f4f6f5;
+  --bi-surface: #ffffff;
+  --bi-surface-alt: #eaeceb;
+  --bi-border: #d1d6d3;
+  --bi-text: #171d1c;
+  --bi-text-muted: #505755;
+  --bi-primary: #1d4b43;
+  --bi-on-primary: #ffffff;
+  --bi-accent: #be1a3c;
+  --bi-on-accent: #ffffff;
+  --bi-link: #1d4b43;
+  --bi-focus: #1d4b43;
+  --bi-success: #08795e;
+  --bi-warning: #8f5a06;
+  --bi-danger: #af3925;
+  --bi-info: #196aaf;
+
+  /* Application Semantic Tokens (Light — Offset Stone) */
+  --bg: var(--bi-background);
+  --surface: var(--bi-surface);
+  --surface-alt: var(--bi-surface-alt);
+  --border: var(--bi-border);
+  --hair: var(--bi-neutral-200);
+  --text: var(--bi-text);
+  --muted: var(--bi-text-muted);
+  --faint: var(--bi-neutral-500);
+  --primary: var(--bi-primary);
+  --on-primary: var(--bi-on-primary);
+  --accent: var(--bi-accent);
+  --on-accent: var(--bi-on-accent);
+  --link: var(--bi-link);
+  --focus: var(--bi-focus);
+  --mark: var(--bi-brand-2); /* non-text only: 2px row bar, 7px dot, small icons */
+  --accent-text: var(--bi-accent); /* accessible crimson text >= 5.8:1 on white */
+  --change-bg: var(--bi-accent-50);
+  --success: var(--bi-success);
+  --warning: var(--bi-warning);
+  --danger: var(--bi-danger);
+  --info: var(--bi-info);
+  --nav-active: var(--bi-surface-alt);
+  --sidebar: var(--bi-background);
+  --status-ok-bg: var(--bi-success-50);
+  --banner-warn-bg: var(--bi-warning-50);
+  --banner-warn-border: var(--bi-warning-200);
+  --banner-danger-bg: var(--bi-danger-50);
+  --banner-danger-border: var(--bi-danger-200);
+  --banner-info-bg: var(--bi-info-50);
+  --banner-info-border: var(--bi-info-200);
+
+  /* Typography & Radii */
+  --font-display: "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-text: "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans: var(--font-text);
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --radius-sm: 0.25rem;
   --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
   --radius-pill: 9999px;
+
+  /* M0 Compatibility Aliases (mapped to Set A semantic tokens) */
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-subtle: var(--surface-alt);
+  --color-border: var(--border);
+  --color-border-strong: var(--border);
+  --color-text: var(--text);
+  --color-text-muted: var(--muted);
+  --color-status-ok: var(--success);
+  --color-status-ok-bg: var(--status-ok-bg);
+  --color-status-warn: var(--warning);
+  --color-status-warn-bg: var(--banner-warn-bg);
+  --color-status-err: var(--danger);
+  --color-status-err-bg: var(--banner-danger-bg);
+}
+
+/* Set A (Offset) — Offset Night (explicit dark hook for tests / future M5 toggle) */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bi-background: #0b1110;
+  --bi-surface: #171d1c;
+  --bi-surface-alt: #262d2b;
+  --bi-border: #3c4341;
+  --bi-text: #f1f4f3;
+  --bi-text-muted: #9ea3a1;
+  --bi-primary: #6da499;
+  --bi-on-primary: #0b1110;
+  --bi-accent: #f8606f;
+  --bi-on-accent: #0b1110;
+  --bi-link: #6da499;
+  --bi-focus: #6da499;
+  --bi-success: #3fc6a0;
+  --bi-warning: #e59b37;
+  --bi-danger: #fe846e;
+  --bi-info: #66b2fd;
+
+  --bg: var(--bi-background);
+  --surface: var(--bi-surface);
+  --surface-alt: var(--bi-surface-alt);
+  --border: var(--bi-border);
+  --hair: var(--bi-neutral-800);
+  --text: var(--bi-text);
+  --muted: var(--bi-text-muted);
+  --faint: var(--bi-neutral-400);
+  --primary: var(--bi-primary);
+  --on-primary: var(--bi-on-primary);
+  --accent: var(--bi-accent);
+  --on-accent: var(--bi-on-accent);
+  --link: var(--bi-link);
+  --focus: var(--bi-focus);
+  --mark: var(--bi-accent);
+  --accent-text: var(--bi-accent);
+  --change-bg: rgba(248, 96, 111, 0.14);
+  --success: var(--bi-success);
+  --warning: var(--bi-warning);
+  --danger: var(--bi-danger);
+  --info: var(--bi-info);
+  --nav-active: var(--bi-surface);
+  --sidebar: var(--bi-background);
+  --status-ok-bg: var(--bi-success-950);
+  --banner-warn-bg: var(--bi-warning-950);
+  --banner-warn-border: var(--bi-warning-800);
+  --banner-danger-bg: var(--bi-danger-950);
+  --banner-danger-border: var(--bi-danger-800);
+  --banner-info-bg: var(--bi-info-950);
+  --banner-info-border: var(--bi-info-800);
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-subtle: var(--surface-alt);
+  --color-border: var(--border);
+  --color-border-strong: var(--border);
+  --color-text: var(--text);
+  --color-text-muted: var(--muted);
+  --color-status-ok: var(--success);
+  --color-status-ok-bg: var(--status-ok-bg);
+  --color-status-warn: var(--warning);
+  --color-status-warn-bg: var(--banner-warn-bg);
+  --color-status-err: var(--danger);
+  --color-status-err-bg: var(--banner-danger-bg);
+}
+
+/* Automatic OS Dark Theme Selection (Offset Night) */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bi-background: #0b1110;
+    --bi-surface: #171d1c;
+    --bi-surface-alt: #262d2b;
+    --bi-border: #3c4341;
+    --bi-text: #f1f4f3;
+    --bi-text-muted: #9ea3a1;
+    --bi-primary: #6da499;
+    --bi-on-primary: #0b1110;
+    --bi-accent: #f8606f;
+    --bi-on-accent: #0b1110;
+    --bi-link: #6da499;
+    --bi-focus: #6da499;
+    --bi-success: #3fc6a0;
+    --bi-warning: #e59b37;
+    --bi-danger: #fe846e;
+    --bi-info: #66b2fd;
+
+    --bg: var(--bi-background);
+    --surface: var(--bi-surface);
+    --surface-alt: var(--bi-surface-alt);
+    --border: var(--bi-border);
+    --hair: var(--bi-neutral-800);
+    --text: var(--bi-text);
+    --muted: var(--bi-text-muted);
+    --faint: var(--bi-neutral-400);
+    --primary: var(--bi-primary);
+    --on-primary: var(--bi-on-primary);
+    --accent: var(--bi-accent);
+    --on-accent: var(--bi-on-accent);
+    --link: var(--bi-link);
+    --focus: var(--bi-focus);
+    --mark: var(--bi-accent);
+    --accent-text: var(--bi-accent);
+    --change-bg: rgba(248, 96, 111, 0.14);
+    --success: var(--bi-success);
+    --warning: var(--bi-warning);
+    --danger: var(--bi-danger);
+    --info: var(--bi-info);
+    --nav-active: var(--bi-surface);
+    --sidebar: var(--bi-background);
+    --status-ok-bg: var(--bi-success-950);
+    --banner-warn-bg: var(--bi-warning-950);
+    --banner-warn-border: var(--bi-warning-800);
+    --banner-danger-bg: var(--bi-danger-950);
+    --banner-danger-border: var(--bi-danger-800);
+    --banner-info-bg: var(--bi-info-950);
+    --banner-info-border: var(--bi-info-800);
+
+    --color-bg: var(--bg);
+    --color-surface: var(--surface);
+    --color-surface-subtle: var(--surface-alt);
+    --color-border: var(--border);
+    --color-border-strong: var(--border);
+    --color-text: var(--text);
+    --color-text-muted: var(--muted);
+    --color-status-ok: var(--success);
+    --color-status-ok-bg: var(--status-ok-bg);
+    --color-status-warn: var(--warning);
+    --color-status-warn-bg: var(--banner-warn-bg);
+    --color-status-err: var(--danger);
+    --color-status-err-bg: var(--banner-danger-bg);
+  }
 }
 
 @layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
   html,
   body {
     margin: 0;
     padding: 0;
-    background-color: var(--color-bg);
-    color: var(--color-text);
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--text);
     font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
   }
 
   code,
   pre {
     font-family: var(--font-mono);
+  }
+
+  time,
+  .num,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  a {
+    color: var(--link);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+
+  .skip-link {
+    position: absolute;
+    left: -9999px;
+    top: 0;
+    z-index: 100;
+    padding: 0.75rem 1rem;
+    background-color: var(--primary);
+    color: var(--on-primary);
+    font-weight: 600;
+    text-decoration: none;
+    border-radius: var(--radius-md);
+  }
+
+  .skip-link:focus-visible {
+    left: 0.75rem;
+    top: 0.75rem;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
