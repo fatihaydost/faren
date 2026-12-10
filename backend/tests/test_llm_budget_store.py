@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import shutil
 import sqlite3
 from datetime import UTC, date, datetime
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, ConfigDict
 
+from faren.api.app import create_app
 from faren.llm.budget_store import (
     GLOBAL_BUDGET_KEY,
     InMemoryTokenBudgetStore,
@@ -1071,3 +1073,168 @@ async def test_sqlite_budget_store_validation_and_global_router_cap_rejection(
         assert await store.daily_total("global", GLOBAL_BUDGET_KEY) == 0
     finally:
         await db.close()
+
+
+async def test_app_startup_expires_stale_llm_budget_reservations(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FastAPI lifespan expires stranded 'reserved' rows to 'expired' counting toward daily cap."""
+    tmp_db = tmp_path / "app_startup_budget.db"
+
+    # Seed DB with a stranded 'reserved' reservation (simulating a prior process crash),
+    # a normally 'settled' reservation, and an old (>30d) terminal row to confirm pruning.
+    seed_db = Database(tmp_db)
+    try:
+        await seed_db.initialize()
+        seed_store = SqliteTokenBudgetStore(seed_db)
+
+        crashed_res_id = await seed_store.reserve(
+            "source:startup_crashed",
+            750,
+            source_daily_limit=1000,
+            global_daily_limit=2000,
+        )
+        settled_res_id = await seed_store.reserve(
+            "source:startup_settled",
+            200,
+            source_daily_limit=1000,
+            global_daily_limit=2000,
+        )
+        assert await seed_store.settle(settled_res_id, 120) == 120
+
+        def _seed_old_row_and_read_day(conn: sqlite3.Connection) -> str:
+            old_ts = format_sqlite_utc(datetime(2020, 1, 1, 12, 0, 0, tzinfo=UTC))
+            conn.execute(
+                """
+                INSERT INTO llm_budget_ledger (
+                    reservation_id, scope, budget_key, reserved_tokens,
+                    settled_tokens, state, day_utc, created_at, settled_at
+                ) VALUES (
+                    'res_ancient_settled', 'source', 'source:ancient',
+                    500, 300, 'settled', '2020-01-01', ?, ?
+                )
+                """,
+                (old_ts, old_ts),
+            )
+            day_row = conn.execute(
+                "SELECT day_utc FROM llm_budget_ledger WHERE reservation_id = ? LIMIT 1",
+                (crashed_res_id,),
+            ).fetchone()
+            assert day_row is not None
+            return str(day_row["day_utc"])
+
+        reserved_day_utc = await seed_db.run(_seed_old_row_and_read_day)
+    finally:
+        await seed_db.close()
+
+    app = create_app(db_path=tmp_db)
+    with caplog.at_level(logging.WARNING, logger="faren.api.app"):
+        async with app.router.lifespan_context(app):
+
+            def _inspect_ledger(
+                conn: sqlite3.Connection,
+            ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int]:
+                crashed_rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        """
+                        SELECT scope, budget_key, state, reserved_tokens,
+                               settled_tokens, settled_at, day_utc
+                        FROM llm_budget_ledger
+                        WHERE reservation_id = ?
+                        ORDER BY scope
+                        """,
+                        (crashed_res_id,),
+                    ).fetchall()
+                ]
+                settled_rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        """
+                        SELECT scope, state, reserved_tokens, settled_tokens
+                        FROM llm_budget_ledger
+                        WHERE reservation_id = ?
+                        ORDER BY scope
+                        """,
+                        (settled_res_id,),
+                    ).fetchall()
+                ]
+                reserved_cnt_row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM llm_budget_ledger WHERE state = 'reserved'"
+                ).fetchone()
+                ancient_cnt_row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM llm_budget_ledger "
+                    "WHERE reservation_id = 'res_ancient_settled'"
+                ).fetchone()
+                assert reserved_cnt_row is not None and ancient_cnt_row is not None
+                return (
+                    crashed_rows,
+                    settled_rows,
+                    int(reserved_cnt_row["cnt"]),
+                    int(ancient_cnt_row["cnt"]),
+                )
+
+            (
+                crashed_rows,
+                settled_rows,
+                reserved_remaining,
+                ancient_remaining,
+            ) = await app.state.db.run(_inspect_ledger)
+            assert len(crashed_rows) == 2
+            for row in crashed_rows:
+                assert row["state"] == "expired"
+                assert row["reserved_tokens"] == 750
+                assert row["settled_tokens"] == row["reserved_tokens"]
+                assert row["settled_at"] is not None
+                assert row["day_utc"] == reserved_day_utc
+
+            assert reserved_remaining == 0
+            assert ancient_remaining == 0
+
+            assert len(settled_rows) == 2
+            for row in settled_rows:
+                assert row["state"] == "settled"
+                assert row["settled_tokens"] == 120
+
+            # Startup attaches SqliteTokenBudgetStore on app.state bound to the live Database.
+            budget_store = app.state.llm_budget_store
+            assert isinstance(budget_store, SqliteTokenBudgetStore)
+            assert budget_store.db is app.state.db
+
+            # Expired rows count toward both source and global daily totals and enforce daily caps.
+            assert (
+                await budget_store.daily_total(
+                    "source", "source:startup_crashed", day_utc=reserved_day_utc
+                )
+                == 750
+            )
+            assert (
+                await budget_store.daily_total(
+                    "global", GLOBAL_BUDGET_KEY, day_utc=reserved_day_utc
+                )
+                == 870
+            )
+            assert await budget_store.daily_total("source", "source:startup_crashed") == 750
+            assert await budget_store.daily_total("global", GLOBAL_BUDGET_KEY) == 870
+
+            with pytest.raises(BudgetExceededError) as exc_info:
+                await budget_store.reserve(
+                    "source:startup_crashed",
+                    300,
+                    source_daily_limit=1000,
+                    global_daily_limit=2000,
+                )
+            assert exc_info.value.budget_key == "source:startup_crashed"
+            assert exc_info.value.used == 750
+            assert exc_info.value.reserved == 0
+            assert exc_info.value.daily_limit == 1000
+
+    assert app.state.llm_budget_store is None
+    assert any("llm_budget_ledger" in rec.message for rec in caplog.records)
+
+    # create_app() initializes app.state.llm_budget_store=None without touching disk pre-lifespan.
+    unstarted_db = tmp_path / "unstarted.db"
+    unstarted_app = create_app(db_path=unstarted_db)
+    assert unstarted_app.state.llm_budget_store is None
+    assert not unstarted_db.exists()
