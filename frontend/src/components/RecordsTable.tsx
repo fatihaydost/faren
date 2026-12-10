@@ -407,6 +407,8 @@ export function RecordsTable({
 
   if (records.length === 0) {
     if (operationalState.isPreFirstRun) {
+      const canTriggerRun =
+        onTriggerRun !== undefined && detail.graduation_state !== "exploring";
       return (
         <section className="records-section" aria-label="Kayıt listesi">
           <div className="empty-state" data-empty="pre-first-run">
@@ -417,7 +419,7 @@ export function RecordsTable({
               <strong>Bu kaynakta henüz kayıt yok.</strong> İlk kontrol
               sayfadaki listeyi başlangıç olarak kaydeder, bildirim göndermez.
             </p>
-            {onTriggerRun !== undefined ? (
+            {canTriggerRun ? (
               <button
                 type="button"
                 className="btn primary"

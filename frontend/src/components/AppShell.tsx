@@ -10,13 +10,20 @@ import {
 
 import type { components } from "../api/generated";
 import type { ConnectionStatus } from "../api/sseClient";
-import { getConnectionStatusLabelTr, getHealthLabelTr } from "../lib/recordView";
+import {
+  getConnectionStatusLabelTr,
+  getGraduationBadgeLabelTr,
+  getHealthLabelTr,
+} from "../lib/recordView";
 import {
   AlertOctagonIcon,
   AlertTriangleIcon,
   CheckCircleIcon,
   ChevronDownIcon,
   ClockIcon,
+  CompassIcon,
+  PlusIcon,
+  ShieldCheckIcon,
   WifiOffIcon,
 } from "./Icons";
 
@@ -27,11 +34,20 @@ export interface AppShellProps {
   readonly selectedSourceId: string | null;
   readonly onSelectSource: (sourceId: string) => void;
   readonly sseStatus: ConnectionStatus;
+  readonly isCreatingSource?: boolean;
+  readonly onStartCreate?: () => void;
   readonly children: ReactNode;
 }
 
-type SourceStatusTone = "ok" | "warn" | "bad" | "idle";
-type SourceStatusIconKind = "check" | "triangle" | "octagon" | "clock";
+type SourceStatusTone = "ok" | "warn" | "bad" | "idle" | "info" | "attention";
+type SourceStatusIconKind =
+  | "check"
+  | "triangle"
+  | "octagon"
+  | "clock"
+  | "compass"
+  | "shield"
+  | "mark-dot";
 
 interface SourceSidebarMeta {
   readonly tone: SourceStatusTone;
@@ -48,6 +64,43 @@ function formatRecordCountTr(count: number): string {
 }
 
 function getSourceSidebarMeta(source: SourceSummaryDTO): SourceSidebarMeta {
+  if (source.graduation_state === "exploring") {
+    const label = getGraduationBadgeLabelTr(source) ?? "İnceleme bekleniyor";
+    if (source.latest_explore_state === "awaiting_approval") {
+      return {
+        tone: "attention",
+        iconKind: "mark-dot",
+        sublabel: label,
+      };
+    }
+    if (source.latest_explore_state === "running") {
+      return {
+        tone: "info",
+        iconKind: "compass",
+        sublabel: label,
+      };
+    }
+    if (source.latest_explore_state === "failed") {
+      return {
+        tone: "bad",
+        iconKind: "octagon",
+        sublabel: label,
+      };
+    }
+    if (label === "Yeniden inceleme gerekli") {
+      return {
+        tone: "warn",
+        iconKind: "triangle",
+        sublabel: label,
+      };
+    }
+    return {
+      tone: "idle",
+      iconKind: "compass",
+      sublabel: label,
+    };
+  }
+
   if (source.health_state === "needs_attention") {
     return {
       tone: "bad",
@@ -74,6 +127,18 @@ function getSourceSidebarMeta(source: SourceSummaryDTO): SourceSidebarMeta {
     };
   }
 
+  if (source.last_run_status === "sandbox_unavailable") {
+    const hasKnownRecords =
+      source.baseline_established || source.active_record_count > 0;
+    return {
+      tone: "warn",
+      iconKind: "triangle",
+      sublabel: hasKnownRecords
+        ? `Sandbox erişilemiyor · ${formatRecordCountTr(source.active_record_count)}`
+        : "Sandbox erişilemiyor",
+    };
+  }
+
   if (
     source.last_run_status === "fetch_error" ||
     source.last_run_status === "interrupted"
@@ -86,6 +151,23 @@ function getSourceSidebarMeta(source: SourceSummaryDTO): SourceSidebarMeta {
       sublabel: hasKnownRecords
         ? `Kontrol başarısız · ${formatRecordCountTr(source.active_record_count)}`
         : "Kontrol başarısız",
+    };
+  }
+
+  if (source.graduation_state === "probation") {
+    const probLabel =
+      getGraduationBadgeLabelTr(source) ??
+      `Doğrulama ${source.probation_verified_runs}/${source.probation_required_runs}`;
+    const isPreFirstRunProbation =
+      !source.baseline_established &&
+      (source.last_run_at === null || source.last_run_at === undefined) &&
+      source.active_record_count === 0;
+    return {
+      tone: "info",
+      iconKind: "shield",
+      sublabel: isPreFirstRunProbation
+        ? probLabel
+        : `${probLabel} · ${formatRecordCountTr(source.active_record_count)}`,
     };
   }
 
@@ -117,6 +199,12 @@ function renderStatusIcon(iconKind: SourceStatusIconKind): ReactNode {
       return <AlertOctagonIcon />;
     case "clock":
       return <ClockIcon />;
+    case "compass":
+      return <CompassIcon />;
+    case "shield":
+      return <ShieldCheckIcon />;
+    case "mark-dot":
+      return <span className="grad-dot" aria-hidden="true" />;
   }
 }
 
@@ -147,6 +235,8 @@ export function AppShell({
   selectedSourceId,
   onSelectSource,
   sseStatus,
+  isCreatingSource = false,
+  onStartCreate,
   children,
 }: AppShellProps) {
   const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
@@ -221,6 +311,11 @@ export function AppShell({
     },
     [onSelectSource, closeSwitcher],
   );
+
+  const handleMobileStartCreate = useCallback((): void => {
+    onStartCreate?.();
+    closeSwitcher(false);
+  }, [onStartCreate, closeSwitcher]);
 
   const handleSwitchKeyDown = useCallback(
     (event: KeyboardEvent<HTMLButtonElement>): void => {
@@ -324,12 +419,25 @@ export function AppShell({
 
           <p className="nav-label">Kaynaklar</p>
 
+          {onStartCreate !== undefined ? (
+            <button
+              type="button"
+              className={isCreatingSource ? "nav-add is-active" : "nav-add"}
+              aria-current={isCreatingSource ? "page" : undefined}
+              onClick={onStartCreate}
+            >
+              <PlusIcon />
+              <span>Kaynak ekle</span>
+            </button>
+          ) : null}
+
           <nav className="nav" aria-label="İzlenen kaynaklar">
             {sources.length === 0 ? (
               <p className="nav-empty">Henüz kaynak yok</p>
             ) : (
               sources.map((source) => {
-                const isSelected = source.source_id === selectedSourceId;
+                const isSelected =
+                  !isCreatingSource && source.source_id === selectedSourceId;
                 const meta = getSourceSidebarMeta(source);
 
                 return (
@@ -345,7 +453,15 @@ export function AppShell({
                     </span>
                     <span className="nav-item-text">
                       <span className="nm">{source.name}</span>
-                      <span className="mt">{meta.sublabel}</span>
+                      <span
+                        className={
+                          meta.tone === "attention"
+                            ? "mt mt--attention num"
+                            : "mt num"
+                        }
+                      >
+                        {meta.sublabel}
+                      </span>
                     </span>
                   </button>
                 );
@@ -381,56 +497,86 @@ export function AppShell({
                 onClick={() => setIsSwitcherOpen((open) => !open)}
                 onKeyDown={handleSwitchKeyDown}
               >
-                <span>{activeSource?.name ?? "Kaynaklar"}</span>
+                <span>
+                  {isCreatingSource
+                    ? "Yeni kaynak ekle"
+                    : (activeSource?.name ?? "Kaynaklar")}
+                </span>
                 <ChevronDownIcon />
               </button>
 
               {isSwitcherOpen ? (
-                sources.length === 0 ? (
-                  <div
-                    id={listboxId}
-                    role="region"
-                    aria-label="İzlenen kaynaklar"
-                    className="mbar-menu"
-                  >
-                    <p className="mbar-menu-empty">Henüz kaynak yok</p>
-                  </div>
-                ) : (
-                  <div
-                    id={listboxId}
-                    role="listbox"
-                    aria-label="İzlenen kaynaklar"
-                    className="mbar-menu"
-                    onKeyDown={handleListboxKeyDown}
-                  >
-                    {sources.map((source, index) => {
-                      const isSelected = source.source_id === selectedSourceId;
-                      const meta = getSourceSidebarMeta(source);
+                <div className="mbar-menu">
+                  {sources.length === 0 ? (
+                    <div
+                      id={listboxId}
+                      role="region"
+                      aria-label="İzlenen kaynaklar"
+                    >
+                      <p className="mbar-menu-empty">Henüz kaynak yok</p>
+                    </div>
+                  ) : (
+                    <div
+                      id={listboxId}
+                      role="listbox"
+                      aria-label="İzlenen kaynaklar"
+                      className="mbar-listbox"
+                      onKeyDown={handleListboxKeyDown}
+                    >
+                      {sources.map((source, index) => {
+                        const isSelected =
+                          !isCreatingSource &&
+                          source.source_id === selectedSourceId;
+                        const meta = getSourceSidebarMeta(source);
 
-                      return (
-                        <button
-                          key={source.source_id}
-                          ref={(node) => {
-                            optionRefs.current[index] = node;
-                          }}
-                          type="button"
-                          role="option"
-                          aria-selected={isSelected}
-                          className="mbar-option"
-                          onClick={() => handleMobileSelect(source.source_id)}
-                        >
-                          <span className={meta.tone}>
-                            {renderStatusIcon(meta.iconKind)}
-                          </span>
-                          <span className="mbar-option-text">
-                            <span className="nm">{source.name}</span>
-                            <span className="mt">{meta.sublabel}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )
+                        return (
+                          <button
+                            key={source.source_id}
+                            ref={(node) => {
+                              optionRefs.current[index] = node;
+                            }}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            className="mbar-option"
+                            onClick={() => handleMobileSelect(source.source_id)}
+                          >
+                            <span className={meta.tone}>
+                              {renderStatusIcon(meta.iconKind)}
+                            </span>
+                            <span className="mbar-option-text">
+                              <span className="nm">{source.name}</span>
+                              <span
+                                className={
+                                  meta.tone === "attention"
+                                    ? "mt mt--attention num"
+                                    : "mt num"
+                                }
+                              >
+                                {meta.sublabel}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {onStartCreate !== undefined ? (
+                    <div className="mbar-add-wrap">
+                      <button
+                        type="button"
+                        className={
+                          isCreatingSource ? "mbar-add is-active" : "mbar-add"
+                        }
+                        onClick={handleMobileStartCreate}
+                      >
+                        <PlusIcon />
+                        <span>Kaynak ekle</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               ) : null}
             </div>
 
@@ -447,7 +593,12 @@ export function AppShell({
           <header className="topbar">
             <div className="crumb">
               <span>Kaynaklar</span>
-              {activeSource !== null ? (
+              {isCreatingSource ? (
+                <>
+                  <span aria-hidden="true">/</span>
+                  <b>Yeni kaynak ekle</b>
+                </>
+              ) : activeSource !== null ? (
                 <>
                   <span aria-hidden="true">/</span>
                   <b>{activeSource.name}</b>

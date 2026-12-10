@@ -376,6 +376,218 @@ describe("SourceHeader", () => {
       unmount();
     }
   });
+
+  it("renders orthogonal graduation badge for probation (including pre-first-run) and keeps Şimdi kontrol et visible", () => {
+    const preRunProbation = makeSourceDetail({
+      extractor_kind: "code",
+      graduation_state: "probation",
+      probation_verified_runs: 0,
+      probation_required_runs: 2,
+      baseline_established: false,
+      active_record_count: 0,
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+    });
+
+    const { container, rerender } = render(
+      <SourceHeader
+        detail={preRunProbation}
+        operationalState={deriveState(preRunProbation)}
+        isRunning={false}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const preBadge = container.querySelector('[data-graduation-badge="probation"]');
+    expect(preBadge).not.toBeNull();
+    expect(preBadge).toHaveClass("num");
+    expect(preBadge?.querySelector("svg.i")).not.toBeNull();
+    expect(preBadge).toHaveTextContent("Doğrulama 0/2");
+    expect(
+      screen.getByRole("button", { name: "Şimdi kontrol et" }),
+    ).toBeInTheDocument();
+
+    const activeProbation = makeSourceDetail({
+      extractor_kind: "code",
+      graduation_state: "probation",
+      probation_verified_runs: 1,
+      probation_required_runs: 2,
+    });
+    rerender(
+      <SourceHeader
+        detail={activeProbation}
+        operationalState={deriveState(activeProbation)}
+        isRunning={false}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(
+      container.querySelector('[data-graduation-badge="probation"]'),
+    ).toHaveTextContent("Doğrulama 1/2");
+    expect(container.querySelector(".st.ok")).toHaveTextContent("Sağlıklı");
+  });
+
+  it("renders Otomatik ($0) strictly when scripted AND extractor_kind === 'code' (D2)", () => {
+    const codeScripted = makeSourceDetail({
+      extractor_kind: "code",
+      graduation_state: "scripted",
+    });
+
+    const { container, rerender } = render(
+      <SourceHeader
+        detail={codeScripted}
+        operationalState={deriveState(codeScripted)}
+        isRunning={false}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const badge = container.querySelector('[data-graduation-badge="scripted"]');
+    expect(badge).not.toBeNull();
+    expect(badge?.querySelector("svg.i")).not.toBeNull();
+    expect(badge).toHaveTextContent("Otomatik ($0)");
+    expect(container.querySelector(".st.ok")).toHaveTextContent("Sağlıklı");
+
+    const builtinScripted = makeSourceDetail({
+      extractor_kind: "builtin",
+      graduation_state: "scripted",
+    });
+    rerender(
+      <SourceHeader
+        detail={builtinScripted}
+        operationalState={deriveState(builtinScripted)}
+        isRunning={false}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(container.querySelector("[data-graduation-badge]")).toBeNull();
+    expect(container.textContent).not.toContain("Otomatik ($0)");
+  });
+
+  it("hides Şimdi kontrol et across ALL exploring sub-states (C5) and shows localized graduation badges", () => {
+    const cases: ReadonlyArray<{
+      readonly detail: SourceDetailDTO;
+      readonly expectedLabel: string;
+      readonly expectDot?: boolean;
+    }> = [
+      {
+        detail: makeSourceDetail({
+          active_spec_version: null,
+          extractor_kind: null,
+          graduation_state: "exploring",
+          latest_explore_state: "running",
+          schema_locked: false,
+          baseline_established: false,
+          active_record_count: 0,
+          last_run_at: null,
+          last_healthy_at: null,
+          last_run_status: null,
+        }),
+        expectedLabel: "Sayfa inceleniyor…",
+      },
+      {
+        detail: makeSourceDetail({
+          active_spec_version: null,
+          extractor_kind: null,
+          graduation_state: "exploring",
+          latest_explore_state: "awaiting_approval",
+          schema_locked: false,
+          baseline_established: false,
+          active_record_count: 0,
+          last_run_at: null,
+          last_healthy_at: null,
+          last_run_status: null,
+        }),
+        expectedLabel: "Onay bekliyor",
+        expectDot: true,
+      },
+      {
+        detail: makeSourceDetail({
+          active_spec_version: null,
+          extractor_kind: null,
+          graduation_state: "exploring",
+          latest_explore_state: "failed",
+          schema_locked: false,
+          baseline_established: false,
+          active_record_count: 0,
+          last_run_at: null,
+          last_healthy_at: null,
+          last_run_status: null,
+        }),
+        expectedLabel: "İnceleme başarısız",
+      },
+      {
+        detail: makeSourceDetail({
+          active_spec_version: 1,
+          extractor_kind: "code",
+          graduation_state: "exploring",
+          latest_explore_state: null,
+          schema_locked: true,
+        }),
+        expectedLabel: "Yeniden inceleme gerekli",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const { container, unmount } = render(
+        <SourceHeader
+          detail={testCase.detail}
+          operationalState={deriveState(testCase.detail)}
+          isRunning={false}
+          onTriggerRun={vi.fn()}
+          now={FIXED_NOW}
+        />,
+      );
+
+      expect(
+        screen.queryByRole("button", { name: /Şimdi kontrol et|Kontrol ediliyor/ }),
+      ).toBeNull();
+      const gradBadge = container.querySelector("[data-graduation-badge]");
+      expect(gradBadge).not.toBeNull();
+      expect(gradBadge).toHaveTextContent(testCase.expectedLabel);
+      if (testCase.expectDot) {
+        expect(gradBadge?.querySelector(".grad-dot")).not.toBeNull();
+      } else {
+        expect(gradBadge?.querySelector("svg.i")).not.toBeNull();
+      }
+      unmount();
+    }
+  });
+
+  it("renders Sandbox erişilemiyor badge alongside preserved Sağlıklı on sandbox_unavailable", () => {
+    const detail = makeSourceDetail({
+      extractor_kind: "code",
+      graduation_state: "scripted",
+      health_state: "healthy",
+      is_stale: false,
+      last_run_status: "sandbox_unavailable",
+      last_error_message: "Docker daemon socket not reachable",
+    });
+
+    const { container } = render(
+      <SourceHeader
+        detail={detail}
+        operationalState={deriveState(detail)}
+        isRunning={false}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const warnBadge = container.querySelector(".st.warn");
+    expect(warnBadge).not.toBeNull();
+    expect(warnBadge?.querySelector("svg.i")).not.toBeNull();
+    expect(warnBadge).toHaveTextContent("Sandbox erişilemiyor");
+    expect(warnBadge).not.toHaveTextContent("Kontrol başarısız");
+    expect(container.querySelector(".st.ok")).toHaveTextContent("Sağlıklı");
+  });
 });
 
 describe("StateBanner", () => {
@@ -788,5 +1000,102 @@ describe("StateBanner", () => {
     expect(code?.textContent?.endsWith("…")).toBe(true);
     // Must not contain unpaired UTF-16 surrogates
     expect(/[\uD800-\uDFFF]/.test((code?.textContent ?? "").replace(/🚀/g, ""))).toBe(false);
+  });
+
+  it("renders calm Doğrulama k/N info banner during probation and hides it for scripted or exploring", () => {
+    const probationDetail = makeSourceDetail({
+      extractor_kind: "code",
+      graduation_state: "probation",
+      probation_verified_runs: 1,
+      probation_required_runs: 2,
+    });
+
+    const { container, rerender } = render(
+      <StateBanner
+        detail={probationDetail}
+        operationalState={deriveState(probationDetail, [], "connected")}
+      />,
+    );
+
+    const banner = container.querySelector('[data-banner="probation"]');
+    expect(banner).not.toBeNull();
+    expect(banner).toHaveClass("state-banner", "state-banner--info");
+    expect(banner).toHaveAttribute("role", "status");
+    expect(banner).toHaveAttribute("aria-live", "polite");
+    expect(banner?.querySelector("svg.i")).not.toBeNull();
+    expect(banner).toHaveTextContent(
+      "Doğrulama 1/2: Bağımsız doğrulama aşamasında. İki farklı kayıt kümesi doğrulandığında kaynak sıfır LLM maliyetiyle otomatik ($0) moda geçer; değişiklik olmayan kontrollerde LLM çağrılmaz.",
+    );
+
+    const scriptedDetail = makeSourceDetail({
+      extractor_kind: "code",
+      graduation_state: "scripted",
+      probation_verified_runs: 2,
+      probation_required_runs: 2,
+    });
+    rerender(
+      <StateBanner
+        detail={scriptedDetail}
+        operationalState={deriveState(scriptedDetail, [], "connected")}
+      />,
+    );
+    expect(container.querySelector('[data-banner="probation"]')).toBeNull();
+
+    const exploringDetail = makeSourceDetail({
+      extractor_kind: null,
+      active_spec_version: null,
+      graduation_state: "exploring",
+      latest_explore_state: "running",
+      schema_locked: false,
+      baseline_established: false,
+      active_record_count: 0,
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+    });
+    rerender(
+      <StateBanner
+        detail={exploringDetail}
+        operationalState={deriveState(exploringDetail, [], "connected")}
+      />,
+    );
+    expect(container.querySelector('[data-banner="probation"]')).toBeNull();
+  });
+
+  it("renders dedicated sandbox_unavailable banner with sanitized detail while preserving Sağlıklı", () => {
+    const detail = makeSourceDetail({
+      extractor_kind: "code",
+      graduation_state: "probation",
+      probation_verified_runs: 1,
+      probation_required_runs: 2,
+      health_state: "healthy",
+      is_stale: false,
+      last_run_status: "sandbox_unavailable",
+      last_error_message: "Docker daemon\noffline at /var/run/docker.sock",
+    });
+
+    const { container } = render(
+      <StateBanner
+        detail={detail}
+        operationalState={deriveState(detail, [], "connected")}
+      />,
+    );
+
+    const sandboxBanner = container.querySelector(
+      '[data-banner="sandbox-unavailable"]',
+    );
+    expect(sandboxBanner).not.toBeNull();
+    expect(sandboxBanner).toHaveClass("state-banner", "state-banner--warn");
+    expect(sandboxBanner).toHaveAttribute("role", "alert");
+    expect(sandboxBanner?.querySelector("svg.i")).not.toBeNull();
+    expect(sandboxBanner).toHaveTextContent(
+      "Docker sandbox ortamına ulaşılamadı. Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz. Docker çalışır duruma geldiğinde yeniden deneyebilirsiniz.",
+    );
+    expect(
+      sandboxBanner?.querySelector("code.state-banner-detail"),
+    ).toHaveTextContent("Docker daemon offline at /var/run/docker.sock");
+
+    // Probation info banner still stacks calmly below
+    expect(container.querySelector('[data-banner="probation"]')).not.toBeNull();
   });
 });

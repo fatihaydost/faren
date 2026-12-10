@@ -13,13 +13,16 @@ import {
   CheckCircleIcon,
   ChevronDownIcon,
   ClockIcon,
+  CompassIcon,
   ExternalLinkIcon,
   FlagIcon,
   InboxIcon,
   LayersIcon,
   MinusCircleIcon,
+  PlusIcon,
   RefreshIcon,
   SearchIcon,
+  ShieldCheckIcon,
   WifiOffIcon,
 } from "./Icons";
 
@@ -625,5 +628,301 @@ describe("AppShell", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     const emptyRegion = screen.getByRole("region", { name: "İzlenen kaynaklar" });
     expect(within(emptyRegion).getByText("Henüz kaynak yok")).toBeInTheDocument();
+  });
+
+  it("renders M2c icons (PlusIcon, CompassIcon, ShieldCheckIcon) cleanly with aria-hidden", () => {
+    for (const IconComponent of [PlusIcon, CompassIcon, ShieldCheckIcon]) {
+      const { container, unmount } = render(<IconComponent />);
+      const svg = container.querySelector("svg");
+      expect(svg).not.toBeNull();
+      expect(svg).toHaveClass("i");
+      expect(svg).toHaveAttribute("aria-hidden", "true");
+      unmount();
+    }
+  });
+
+  it("renders + Kaynak ekle in sidebar below Kaynaklar header, reflects active create mode, and updates topbar/mobile labels", () => {
+    const onStartCreate = vi.fn();
+    const onSelectSource = vi.fn();
+
+    const { container, rerender } = render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={onSelectSource}
+        sseStatus="connected"
+        isCreatingSource={false}
+        onStartCreate={onStartCreate}
+      >
+        <div>Body</div>
+      </AppShell>,
+    );
+
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const addBtn = sidebar.querySelector<HTMLButtonElement>("button.nav-add");
+    expect(addBtn).not.toBeNull();
+    expect(addBtn).toHaveTextContent("Kaynak ekle");
+    expect(addBtn?.querySelector("svg.i")).not.toBeNull();
+    expect(addBtn).not.toHaveAttribute("aria-current");
+
+    // Directly below .nav-label
+    const navLabel = sidebar.querySelector("p.nav-label");
+    expect(navLabel?.nextElementSibling).toBe(addBtn);
+
+    // Click triggers onStartCreate
+    if (addBtn !== null) {
+      fireEvent.click(addBtn);
+    }
+    expect(onStartCreate).toHaveBeenCalledTimes(1);
+
+    // Active create mode: addBtn claims aria-current="page", source items do NOT
+    rerender(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={onSelectSource}
+        sseStatus="connected"
+        isCreatingSource={true}
+        onStartCreate={onStartCreate}
+      >
+        <div>Create form</div>
+      </AppShell>,
+    );
+
+    const activeAddBtn = sidebar.querySelector<HTMLButtonElement>("button.nav-add");
+    expect(activeAddBtn).toHaveAttribute("aria-current", "page");
+
+    const nav = within(sidebar).getByRole("navigation", { name: "İzlenen kaynaklar" });
+    for (const btn of within(nav).getAllByRole("button")) {
+      expect(btn).not.toHaveAttribute("aria-current");
+    }
+
+    // Topbar breadcrumb & mobile switch reflect create mode
+    const topbar = container.querySelector<HTMLElement>("header.topbar");
+    expect(topbar?.querySelector(".crumb")).toHaveTextContent("Kaynaklar");
+    expect(topbar?.querySelector(".crumb b")).toHaveTextContent("Yeni kaynak ekle");
+
+    const switchBtn = container.querySelector<HTMLButtonElement>(".mbar button.switch");
+    expect(switchBtn).toHaveTextContent("Yeni kaynak ekle");
+  });
+
+  it("renders + Kaynak ekle as a valid sibling outside role='listbox' inside .mbar-menu and closes switcher on click", () => {
+    const onStartCreate = vi.fn();
+
+    const { container, rerender } = render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+        isCreatingSource={false}
+        onStartCreate={onStartCreate}
+      >
+        <div>Body</div>
+      </AppShell>,
+    );
+
+    const switchBtn = container.querySelector<HTMLButtonElement>(".mbar button.switch");
+    expect(switchBtn).not.toBeNull();
+    fireEvent.click(switchBtn!);
+
+    const listbox = screen.getByRole("listbox", { name: "İzlenen kaynaklar" });
+    expect(switchBtn).toHaveAttribute("aria-controls", listbox.id);
+    // Every direct child of role="listbox" must remain role="option"
+    for (const child of Array.from(listbox.children)) {
+      expect(child).toHaveAttribute("role", "option");
+    }
+
+    const menu = container.querySelector(".mbar-menu");
+    expect(menu).not.toBeNull();
+    const addWrap = menu?.querySelector(".mbar-add-wrap");
+    expect(addWrap).not.toBeNull();
+    expect(listbox.contains(addWrap!)).toBe(false);
+
+    const mobileAddBtn = addWrap?.querySelector<HTMLButtonElement>("button.mbar-add");
+    expect(mobileAddBtn).not.toBeNull();
+    expect(mobileAddBtn).toHaveTextContent("Kaynak ekle");
+    expect(mobileAddBtn?.querySelector("svg.i")).not.toBeNull();
+
+    fireEvent.click(mobileAddBtn!);
+    expect(onStartCreate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(switchBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Empty sources still renders .mbar-add-wrap cleanly alongside empty region
+    rerender(
+      <AppShell
+        sources={[]}
+        selectedSourceId={null}
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+        isCreatingSource={false}
+        onStartCreate={onStartCreate}
+      >
+        <div>Empty</div>
+      </AppShell>,
+    );
+    fireEvent.click(container.querySelector<HTMLButtonElement>(".mbar button.switch")!);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("region", { name: "İzlenen kaynaklar" })).toHaveTextContent(
+      "Henüz kaynak yok",
+    );
+    const emptyMobileAdd = container.querySelector<HTMLButtonElement>(".mbar-add-wrap button.mbar-add");
+    expect(emptyMobileAdd).not.toBeNull();
+    fireEvent.click(emptyMobileAdd!);
+    expect(onStartCreate).toHaveBeenCalledTimes(2);
+  });
+
+  it("displays M2c graduation and sandbox_unavailable secondary line priorities in sidebar and mobile switcher", () => {
+    const m2cSources: readonly SourceSummaryDTO[] = [
+      makeSource({
+        source_id: "src_running",
+        name: "Çalışan inceleme",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "running",
+        baseline_established: false,
+        active_record_count: 0,
+        last_run_at: null,
+        last_healthy_at: null,
+        last_run_status: null,
+      }),
+      makeSource({
+        source_id: "src_approval",
+        name: "Onay bekleyen",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "awaiting_approval",
+        baseline_established: false,
+        active_record_count: 0,
+        last_run_at: null,
+        last_healthy_at: null,
+        last_run_status: null,
+      }),
+      makeSource({
+        source_id: "src_failed",
+        name: "Başarısız inceleme",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "failed",
+        baseline_established: false,
+        active_record_count: 0,
+        last_run_at: null,
+        last_healthy_at: null,
+        last_run_status: null,
+      }),
+      makeSource({
+        source_id: "src_canary_ret",
+        name: "Canary dönüşü",
+        active_spec_version: 1,
+        extractor_kind: "code",
+        graduation_state: "exploring",
+        latest_explore_state: null,
+        active_record_count: 5,
+      }),
+      makeSource({
+        source_id: "src_prob_new",
+        name: "Yeni doğrulama",
+        active_spec_version: 1,
+        extractor_kind: "code",
+        graduation_state: "probation",
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        baseline_established: false,
+        active_record_count: 0,
+        last_run_at: null,
+        last_healthy_at: null,
+        last_run_status: null,
+      }),
+      makeSource({
+        source_id: "src_prob_active",
+        name: "Aktif doğrulama",
+        active_spec_version: 1,
+        extractor_kind: "code",
+        graduation_state: "probation",
+        probation_verified_runs: 1,
+        probation_required_runs: 2,
+        baseline_established: true,
+        active_record_count: 6,
+      }),
+      makeSource({
+        source_id: "src_prob_warn",
+        name: "Şüpheli doğrulama",
+        active_spec_version: 1,
+        extractor_kind: "code",
+        graduation_state: "probation",
+        health_state: "suspect",
+        is_stale: true,
+        probation_verified_runs: 1,
+        probation_required_runs: 2,
+        active_record_count: 6,
+      }),
+      makeSource({
+        source_id: "src_sandbox_down",
+        name: "Sandbox kapalı",
+        active_spec_version: 1,
+        extractor_kind: "code",
+        graduation_state: "scripted",
+        health_state: "healthy",
+        active_record_count: 8,
+        last_run_status: "sandbox_unavailable",
+      }),
+      makeSource({
+        source_id: "src_sandbox_empty",
+        name: "Sandbox boş",
+        active_spec_version: 1,
+        extractor_kind: "code",
+        graduation_state: "probation",
+        health_state: "healthy",
+        baseline_established: false,
+        active_record_count: 0,
+        last_run_status: "sandbox_unavailable",
+      }),
+    ];
+
+    render(
+      <AppShell
+        sources={m2cSources}
+        selectedSourceId="src_running"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+      >
+        <div>Body</div>
+      </AppShell>,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "İzlenen kaynaklar" });
+    const btns = within(nav).getAllByRole("button");
+    expect(btns).toHaveLength(9);
+
+    expect(btns[0]?.querySelector(".mt")).toHaveTextContent("Sayfa inceleniyor…");
+    expect(btns[0]?.querySelector("svg.i")).not.toBeNull();
+
+    expect(btns[1]?.querySelector(".mt")).toHaveTextContent("Onay bekliyor");
+    expect(btns[1]?.querySelector(".grad-dot")).not.toBeNull();
+
+    expect(btns[2]?.querySelector(".mt")).toHaveTextContent("İnceleme başarısız");
+    expect(btns[2]?.querySelector(".bad svg.i")).not.toBeNull();
+
+    expect(btns[3]?.querySelector(".mt")).toHaveTextContent("Yeniden inceleme gerekli");
+    expect(btns[3]?.querySelector(".warn svg.i")).not.toBeNull();
+
+    expect(btns[4]?.querySelector(".mt")).toHaveTextContent(/^Doğrulama 0\/2$/);
+    expect(btns[4]?.querySelector("svg.i")).not.toBeNull();
+
+    expect(btns[5]?.querySelector(".mt")).toHaveTextContent("Doğrulama 1/2 · 6 kayıt");
+    expect(btns[5]?.querySelector("svg.i")).not.toBeNull();
+
+    expect(btns[6]?.querySelector(".mt")).toHaveTextContent("Şüpheli · bayat");
+    expect(btns[6]?.querySelector(".warn svg.i")).not.toBeNull();
+
+    expect(btns[7]?.querySelector(".mt")).toHaveTextContent("Sandbox erişilemiyor · 8 kayıt");
+    expect(btns[7]?.querySelector(".warn svg.i")).not.toBeNull();
+
+    expect(btns[8]?.querySelector(".mt")).toHaveTextContent(/^Sandbox erişilemiyor$/);
+    expect(btns[8]?.querySelector(".warn svg.i")).not.toBeNull();
   });
 });

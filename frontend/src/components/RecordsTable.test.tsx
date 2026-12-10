@@ -1153,4 +1153,38 @@ describe("RecordsToolbar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Filtreyi temizle" }));
     expect(getRowKeys()).toHaveLength(5);
   });
+
+  it("hides Şimdi kontrol et in pre-first-run empty state when graduation_state === 'exploring' (C5)", () => {
+    const detail = makeSourceDetail({
+      graduation_state: "exploring",
+      active_spec_version: null,
+      extractor_kind: null,
+      latest_explore_state: "running",
+      baseline_established: false,
+      active_record_count: 0,
+      last_run_at: null,
+      last_healthy_at: null,
+      last_run_status: null,
+    });
+    const diffs = deriveLatestRunDiffs([], detail.last_run_at, null);
+    const opState = deriveSourceOperationalState(detail, [], "connected");
+
+    render(
+      <RecordsTable
+        detail={detail}
+        records={[]}
+        latestRunDiffs={diffs}
+        operationalState={opState}
+        onTriggerRun={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(
+      screen.getByText(/Bu kaynakta henüz kayıt yok\./),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Şimdi kontrol et|Kontrol ediliyor/ }),
+    ).toBeNull();
+  });
 });

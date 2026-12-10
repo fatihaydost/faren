@@ -6,6 +6,7 @@ import {
   isSafeHttpUrl,
 } from "../lib/format";
 import {
+  getGraduationBadgeLabelTr,
   getHealthLabelTr,
   type HealthState,
   type SourceDetailDTO,
@@ -16,7 +17,9 @@ import {
   AlertTriangleIcon,
   CheckCircleIcon,
   ClockIcon,
+  CompassIcon,
   RefreshIcon,
+  ShieldCheckIcon,
 } from "./Icons";
 
 export interface SourceHeaderProps {
@@ -58,6 +61,86 @@ function renderHealthIndicator(healthState: HealthState): ReactNode {
   }
 }
 
+function renderGraduationIndicator(detail: SourceDetailDTO): ReactNode | null {
+  const label = getGraduationBadgeLabelTr(detail);
+  if (label === null) {
+    return null;
+  }
+
+  if (detail.graduation_state === "probation") {
+    return (
+      <span
+        className="st grad grad--probation num"
+        data-graduation-badge="probation"
+      >
+        <ShieldCheckIcon />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  if (detail.graduation_state === "scripted") {
+    return (
+      <span
+        className="st grad grad--scripted"
+        data-graduation-badge="scripted"
+      >
+        <ShieldCheckIcon />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  if (detail.latest_explore_state === "awaiting_approval") {
+    return (
+      <span
+        className="st grad grad--attention"
+        data-graduation-badge="awaiting_approval"
+      >
+        <span className="grad-dot" aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  if (detail.latest_explore_state === "running") {
+    return (
+      <span className="st grad grad--running" data-graduation-badge="running">
+        <CompassIcon />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  if (detail.latest_explore_state === "failed") {
+    return (
+      <span className="st grad grad--bad" data-graduation-badge="failed">
+        <AlertOctagonIcon />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  if (label === "Yeniden inceleme gerekli") {
+    return (
+      <span
+        className="st grad grad--warn"
+        data-graduation-badge="reexplore_required"
+      >
+        <AlertTriangleIcon />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  return (
+    <span className="st grad grad--idle" data-graduation-badge="exploring">
+      <CompassIcon />
+      <span>{label}</span>
+    </span>
+  );
+}
+
 export function SourceHeader({
   detail,
   operationalState,
@@ -82,6 +165,13 @@ export function SourceHeader({
 
   const displayUrl =
     formatDisplayUrl(detail.seed_url) || detail.seed_url.trim();
+
+  const graduationIndicator = renderGraduationIndicator(detail);
+  const runFailureLabel =
+    operationalState.runFailure?.status === "sandbox_unavailable"
+      ? "Sandbox erişilemiyor"
+      : "Kontrol başarısız";
+  const showRunButton = detail.graduation_state !== "exploring";
 
   return (
     <div className="page-head">
@@ -129,7 +219,7 @@ export function SourceHeader({
                   </span>
                   <span className="st warn">
                     <AlertTriangleIcon />
-                    <span>Kontrol başarısız</span>
+                    <span>{runFailureLabel}</span>
                   </span>
                 </>
               ) : null}
@@ -152,19 +242,30 @@ export function SourceHeader({
               ) : null}
             </>
           ) : null}
+
+          {graduationIndicator !== null ? (
+            <>
+              <span className="sep" aria-hidden="true">
+                ·
+              </span>
+              {graduationIndicator}
+            </>
+          ) : null}
         </div>
       </div>
 
-      <button
-        type="button"
-        className="btn primary"
-        onClick={onTriggerRun}
-        disabled={isRunning}
-        aria-busy={isRunning}
-      >
-        <RefreshIcon className={isRunning ? "spin" : undefined} />
-        <span>{isRunning ? "Kontrol ediliyor…" : "Şimdi kontrol et"}</span>
-      </button>
+      {showRunButton ? (
+        <button
+          type="button"
+          className="btn primary"
+          onClick={onTriggerRun}
+          disabled={isRunning}
+          aria-busy={isRunning}
+        >
+          <RefreshIcon className={isRunning ? "spin" : undefined} />
+          <span>{isRunning ? "Kontrol ediliyor…" : "Şimdi kontrol et"}</span>
+        </button>
+      ) : null}
     </div>
   );
 }

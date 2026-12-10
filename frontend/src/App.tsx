@@ -7,11 +7,19 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import type {
+  ExploreRejectRequest,
+  ExploreStartRequest,
+  ReExploreRequest,
+} from "./api/sourcesClient";
 import { AppShell } from "./components/AppShell";
 import { ChangeFeed } from "./components/ChangeFeed";
+import { ExploreCreatePanel } from "./components/ExploreCreatePanel";
+import { ExploreWorkspace } from "./components/ExploreWorkspace";
 import {
   AlertOctagonIcon,
   InboxIcon,
+  PlusIcon,
   RefreshIcon,
   WifiOffIcon,
 } from "./components/Icons";
@@ -77,6 +85,8 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
     sources,
     selectedSourceId,
     detail,
+    exploreSession,
+    probation,
     records,
     recordsTotalCount,
     recordsNextCursor,
@@ -90,16 +100,23 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
     isLoadingMoreRecords,
     isLoadingMoreEvents,
     isRunning,
+    isMutatingExplore,
     error,
     runNotice,
     selectSource,
     refresh,
     triggerRun,
+    startExplore,
+    approveSession,
+    rejectSession,
+    reExplore,
+    deleteSource,
     loadMoreRecords,
     loadMoreEvents,
     clearRunNotice,
   } = useSourceMonitor(monitorOptions);
 
+  const [isCreatingSource, setIsCreatingSource] = useState(false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("records");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<RecordsFilterMode>("all");
@@ -121,6 +138,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   const handleSelectSource = useCallback(
     (sourceId: string): void => {
       const trimmed = sourceId.trim();
+      setIsCreatingSource(false);
       if (trimmed.length > 0 && trimmed !== selectedSourceId) {
         setQuery("");
         setFilter("all");
@@ -129,6 +147,45 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       selectSource(sourceId);
     },
     [selectSource, selectedSourceId],
+  );
+
+  const handleStartCreate = useCallback((): void => {
+    setIsCreatingSource(true);
+  }, []);
+
+  const handleCancelCreate = useCallback((): void => {
+    setIsCreatingSource(false);
+  }, []);
+
+  const handleStartExplore = useCallback(
+    async (payload: ExploreStartRequest) => {
+      const res = await startExplore(payload);
+      setIsCreatingSource(false);
+      return res;
+    },
+    [startExplore],
+  );
+
+  const handleApproveSession = useCallback(
+    (sessionId: string) => approveSession(sessionId),
+    [approveSession],
+  );
+
+  const handleRejectSession = useCallback(
+    (sessionId: string, payload: ExploreRejectRequest) =>
+      rejectSession(sessionId, payload),
+    [rejectSession],
+  );
+
+  const handleReExplore = useCallback(
+    (sourceId: string, payload: ReExploreRequest) =>
+      reExplore(sourceId, payload),
+    [reExplore],
+  );
+
+  const handleDeleteSource = useCallback(
+    (sourceId: string) => deleteSource(sourceId),
+    [deleteSource],
   );
 
   const handleTriggerRun = useCallback((): void => {
@@ -204,8 +261,13 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   );
 
   const latestRunDiffs = useMemo(
-    () => deriveLatestRunDiffs(changeEvents, detail?.last_run_at),
-    [changeEvents, detail?.last_run_at],
+    () =>
+      deriveLatestRunDiffs(
+        changeEvents,
+        detail?.last_run_at,
+        detail?.latest_run_summary,
+      ),
+    [changeEvents, detail?.last_run_at, detail?.latest_run_summary],
   );
 
   const operationalState = useMemo(
@@ -239,9 +301,12 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
     [error],
   );
 
-  const renderFallbackBanners = () => {
+  const renderFallbackBanners = (options?: {
+    readonly includeApiError?: boolean;
+  }) => {
+    const includeApiError = options?.includeApiError ?? true;
     const showSseDisconnected = sseStatus === "disconnected";
-    const showApiError = normalizedApiError !== null;
+    const showApiError = includeApiError && normalizedApiError !== null;
     if (!showSseDisconnected && !showApiError) {
       return null;
     }
@@ -293,7 +358,23 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   };
 
   const renderWorkspaceContent = () => {
+    if (isCreatingSource) {
+      return (
+        <>
+          {renderFallbackBanners({ includeApiError: false })}
+          <ExploreCreatePanel
+            onSubmit={handleStartExplore}
+            onCancel={handleCancelCreate}
+            isSubmitting={isMutatingExplore}
+          />
+        </>
+      );
+    }
+
     if (detail !== null && operationalState !== null) {
+      const isExploring = detail.graduation_state === "exploring";
+      const showRecordTabs =
+        !isExploring || detail.active_spec_version !== null;
       const effectiveIsStale = recordsIsStale || detail.is_stale;
       const showToolbar =
         !operationalState.isPreFirstRun ||
@@ -319,114 +400,132 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
             onDismissNotice={clearRunNotice}
           />
 
-          <div
-            className="tabs"
-            role="tablist"
-            aria-label="Kaynak görünümleri"
-          >
-            <button
-              ref={recordsTabRef}
-              id="tab-records"
-              type="button"
-              role="tab"
-              className="tab"
-              aria-selected={activeTab === "records"}
-              aria-controls="panel-records"
-              tabIndex={activeTab === "records" ? 0 : -1}
-              onClick={handleOpenRecords}
-              onKeyDown={handleTabKeyDown}
-            >
-              <span>Kayıtlar</span>
-              <span className="tab-count num">
-                {formatTabCountTr(recordsTotalCount)}
-              </span>
-            </button>
+          {isExploring ? (
+            <ExploreWorkspace
+              detail={detail}
+              session={exploreSession}
+              probation={probation}
+              isMutating={isMutatingExplore}
+              onApprove={handleApproveSession}
+              onReject={handleRejectSession}
+              onReExplore={handleReExplore}
+              onDeleteSource={handleDeleteSource}
+              now={now}
+            />
+          ) : null}
 
-            <button
-              ref={changesTabRef}
-              id="tab-changes"
-              type="button"
-              role="tab"
-              className="tab"
-              aria-selected={activeTab === "changes"}
-              aria-controls="panel-changes"
-              tabIndex={activeTab === "changes" ? 0 : -1}
-              onClick={handleOpenChanges}
-              onKeyDown={handleTabKeyDown}
-            >
-              <span>Değişiklikler</span>
-              <span className="tab-count num">
-                {formatTabCountTr(eventsTotalCount)}
-              </span>
-            </button>
-          </div>
+          {showRecordTabs ? (
+            <>
+              <div
+                className="tabs"
+                role="tablist"
+                aria-label="Kaynak görünümleri"
+              >
+                <button
+                  ref={recordsTabRef}
+                  id="tab-records"
+                  type="button"
+                  role="tab"
+                  className="tab"
+                  aria-selected={activeTab === "records"}
+                  aria-controls="panel-records"
+                  tabIndex={activeTab === "records" ? 0 : -1}
+                  onClick={handleOpenRecords}
+                  onKeyDown={handleTabKeyDown}
+                >
+                  <span>Kayıtlar</span>
+                  <span className="tab-count num">
+                    {formatTabCountTr(recordsTotalCount)}
+                  </span>
+                </button>
 
-          <div
-            id="panel-records"
-            role="tabpanel"
-            aria-labelledby="tab-records"
-            className="tabpanel"
-            hidden={activeTab !== "records"}
-          >
-            {activeTab === "records" ? (
-              <>
-                {showToolbar ? (
-                  <RecordsToolbar
-                    query={query}
-                    onQueryChange={setQuery}
-                    filter={filter}
-                    onFilterChange={setFilter}
-                    counts={filterCounts}
-                    latestRunDiffs={latestRunDiffs}
-                    onOpenChanges={handleJumpToChanges}
-                    hasMoreRecords={recordsNextCursor !== null}
-                    loadedCount={records.length}
-                    totalCount={recordsTotalCount}
+                <button
+                  ref={changesTabRef}
+                  id="tab-changes"
+                  type="button"
+                  role="tab"
+                  className="tab"
+                  aria-selected={activeTab === "changes"}
+                  aria-controls="panel-changes"
+                  tabIndex={activeTab === "changes" ? 0 : -1}
+                  onClick={handleOpenChanges}
+                  onKeyDown={handleTabKeyDown}
+                >
+                  <span>Değişiklikler</span>
+                  <span className="tab-count num">
+                    {formatTabCountTr(eventsTotalCount)}
+                  </span>
+                </button>
+              </div>
+
+              <div
+                id="panel-records"
+                role="tabpanel"
+                aria-labelledby="tab-records"
+                className="tabpanel"
+                hidden={activeTab !== "records"}
+              >
+                {activeTab === "records" ? (
+                  <>
+                    {showToolbar ? (
+                      <RecordsToolbar
+                        query={query}
+                        onQueryChange={setQuery}
+                        filter={filter}
+                        onFilterChange={setFilter}
+                        counts={filterCounts}
+                        latestRunDiffs={latestRunDiffs}
+                        onOpenChanges={handleJumpToChanges}
+                        hasMoreRecords={recordsNextCursor !== null}
+                        loadedCount={records.length}
+                        totalCount={recordsTotalCount}
+                        now={now}
+                      />
+                    ) : null}
+
+                    <RecordsTable
+                      detail={detail}
+                      records={filteredRecords}
+                      latestRunDiffs={latestRunDiffs}
+                      operationalState={operationalState}
+                      isStale={effectiveIsStale}
+                      hasActiveFilter={hasActiveFilter}
+                      filterMode={filter}
+                      searchQuery={query}
+                      onClearFilters={handleClearFilters}
+                      hasMore={recordsNextCursor !== null}
+                      isLoadingMore={isLoadingMoreRecords}
+                      onLoadMore={handleLoadMoreRecords}
+                      isRunning={isRunning}
+                      onTriggerRun={isExploring ? undefined : handleTriggerRun}
+                      now={now}
+                    />
+                  </>
+                ) : null}
+              </div>
+
+              <div
+                id="panel-changes"
+                role="tabpanel"
+                aria-labelledby="tab-changes"
+                className="tabpanel"
+                hidden={activeTab !== "changes"}
+              >
+                {activeTab === "changes" ? (
+                  <ChangeFeed
+                    detail={detail}
+                    events={changeEvents}
+                    records={records}
+                    onOpenRecords={handleJumpToRecords}
+                    hasMore={eventsNextCursor !== null}
+                    isLoadingMore={isLoadingMoreEvents}
+                    onLoadMore={handleLoadMoreEvents}
                     now={now}
                   />
                 ) : null}
-
-                <RecordsTable
-                  detail={detail}
-                  records={filteredRecords}
-                  latestRunDiffs={latestRunDiffs}
-                  operationalState={operationalState}
-                  isStale={effectiveIsStale}
-                  hasActiveFilter={hasActiveFilter}
-                  filterMode={filter}
-                  searchQuery={query}
-                  onClearFilters={handleClearFilters}
-                  hasMore={recordsNextCursor !== null}
-                  isLoadingMore={isLoadingMoreRecords}
-                  onLoadMore={handleLoadMoreRecords}
-                  isRunning={isRunning}
-                  onTriggerRun={handleTriggerRun}
-                  now={now}
-                />
-              </>
-            ) : null}
-          </div>
-
-          <div
-            id="panel-changes"
-            role="tabpanel"
-            aria-labelledby="tab-changes"
-            className="tabpanel"
-            hidden={activeTab !== "changes"}
-          >
-            {activeTab === "changes" ? (
-              <ChangeFeed
-                detail={detail}
-                events={changeEvents}
-                records={records}
-                onOpenRecords={handleJumpToRecords}
-                hasMore={eventsNextCursor !== null}
-                isLoadingMore={isLoadingMoreEvents}
-                onLoadMore={handleLoadMoreEvents}
-                now={now}
-              />
-            ) : null}
-          </div>
+              </div>
+            </>
+          ) : null}
         </>
       );
     }
@@ -467,14 +566,24 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                 <strong>Henüz izlenen kaynak yok.</strong> Bir kaynak
                 eklendiğinde kayıtlar ve değişiklik akışı burada görünür.
               </p>
-              <button
-                type="button"
-                className="btn quiet"
-                onClick={handleRefresh}
-              >
-                <RefreshIcon />
-                <span>Yenile</span>
-              </button>
+              <div className="empty-state-actions">
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={handleStartCreate}
+                >
+                  <PlusIcon />
+                  <span>Kaynak ekle</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn quiet"
+                  onClick={handleRefresh}
+                >
+                  <RefreshIcon />
+                  <span>Yenile</span>
+                </button>
+              </div>
             </div>
           ) : null}
         </>
@@ -504,6 +613,8 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       selectedSourceId={selectedSourceId}
       onSelectSource={handleSelectSource}
       sseStatus={sseStatus}
+      isCreatingSource={isCreatingSource}
+      onStartCreate={handleStartCreate}
     >
       {renderWorkspaceContent()}
     </AppShell>

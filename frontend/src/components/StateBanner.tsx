@@ -10,6 +10,7 @@ import {
   AlertTriangleIcon,
   ClockIcon,
   RefreshIcon,
+  ShieldCheckIcon,
   WifiOffIcon,
 } from "./Icons";
 
@@ -314,6 +315,31 @@ export function StateBanner({
             </button>
           </div>
         ) : null}
+      </div>,
+    );
+  }
+
+  if (detail.graduation_state === "probation") {
+    banners.push(
+      <div
+        key="probation"
+        className="state-banner state-banner--info"
+        role="status"
+        aria-live="polite"
+        data-banner="probation"
+      >
+        <ShieldCheckIcon />
+        <div className="state-banner-body">
+          <p>
+            <strong className="num">
+              Doğrulama {detail.probation_verified_runs}/
+              {detail.probation_required_runs}:
+            </strong>{" "}
+            Bağımsız doğrulama aşamasında. İki farklı kayıt kümesi
+            doğrulandığında kaynak sıfır LLM maliyetiyle otomatik ($0) moda
+            geçer; değişiklik olmayan kontrollerde LLM çağrılmaz.
+          </p>
+        </div>
       </div>,
     );
   }
