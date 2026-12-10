@@ -8,7 +8,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from faren.radar.models import ChangeKind, GraduationState, HealthState, RunStatus
-from faren.records.models import Expectations, RecordSchema, RecordStatus
+from faren.records.models import (
+    DISALLOWED_KEY_FIELD_TYPES,
+    Expectations,
+    RecordSchema,
+    RecordStatus,
+)
+from faren.sources.models import MAX_SUMMARY_LENGTH
 from faren.storage.repositories import ExploreSessionState, ProbationOutcome
 from faren.time import UtcDatetime
 
@@ -73,13 +79,22 @@ class LatestRunSummaryDTO(BaseModel):
     new_count: int = Field(..., ge=0)
     changed_count: int = Field(..., ge=0)
     gone_count: int = Field(..., ge=0)
-    bulk_summary: bool
     total_events: int = Field(..., ge=0)
 
     @field_validator("new_count", "changed_count", "gone_count", "total_events", mode="before")
     @classmethod
     def _validate_counts(cls, value: Any) -> Any:
         return _reject_bool_and_non_finite(value)
+
+    @model_validator(mode="after")
+    def _validate_total_events(self) -> LatestRunSummaryDTO:
+        expected = self.new_count + self.changed_count + self.gone_count
+        if self.total_events != expected:
+            raise ValueError(
+                f"total_events ({self.total_events}) must equal "
+                f"new_count + changed_count + gone_count ({expected})"
+            )
+        return self
 
 
 class CanaryDiffRowDTO(BaseModel):
@@ -126,6 +141,13 @@ class ProbationVerificationDTO(BaseModel):
     def _validate_optional_non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is not None:
             return _require_non_blank(value, info.field_name or "value")
+        return value
+
+    @field_validator("diff_table", mode="before")
+    @classmethod
+    def _coerce_null_diff_table(cls, value: Any) -> Any:
+        if value is None:
+            return []
         return value
 
     @field_validator(
@@ -360,7 +382,7 @@ class ExploreCandidateSpecSummaryDTO(BaseModel):
     record_key: list[str] = Field(..., min_length=1)
     expectations: Expectations
     extractor_kind: ExtractorKind
-    summary: str = ""
+    summary: str = Field(default="", max_length=MAX_SUMMARY_LENGTH)
 
     @field_validator("version", mode="before")
     @classmethod
@@ -371,6 +393,22 @@ class ExploreCandidateSpecSummaryDTO(BaseModel):
     @classmethod
     def _validate_record_key(cls, fields: list[str]) -> list[str]:
         return _validate_unique_non_blank_fields(fields, label="record_key")
+
+    @model_validator(mode="after")
+    def _validate_record_key_against_schema(self) -> ExploreCandidateSpecSummaryDTO:
+        fields_by_name = self.record_schema.field_map()
+        for key_field in self.record_key:
+            field_def = fields_by_name.get(key_field)
+            if field_def is None:
+                raise ValueError(f"record_key field {key_field!r} is not defined in record_schema")
+            if not field_def.required:
+                raise ValueError(f"record_key field {key_field!r} must be a required schema field")
+            if field_def.type in DISALLOWED_KEY_FIELD_TYPES:
+                raise ValueError(
+                    f"record_key field {key_field!r} has disallowed type {field_def.type!r} "
+                    "(float and bool fields are forbidden in record_key)"
+                )
+        return self
 
 
 class ExploreSessionDTO(BaseModel):

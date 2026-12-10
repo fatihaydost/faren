@@ -934,8 +934,6 @@ export interface components {
          * @description Server-computed counts of non-quarantined changes from the latest run (m2 / C1).
          */
         LatestRunSummaryDTO: {
-            /** Bulk Summary */
-            bulk_summary: boolean;
             /** Changed Count */
             changed_count: number;
             /** Gone Count */

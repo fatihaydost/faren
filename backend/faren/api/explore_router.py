@@ -206,13 +206,19 @@ def create_explore_router() -> APIRouter:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         def _load_detail(conn: sqlite3.Connection) -> SourceDetailDTO | None:
-            return build_source_detail_dto(conn, updated_source)
+            current_source = SourceRepository.get(conn, updated_source.source_id)
+            if current_source is None:
+                return None
+            return build_source_detail_dto(conn, current_source)
 
         detail = await db.run(_load_detail)
         if detail is None:
             raise HTTPException(
-                status_code=404,
-                detail=f"Source not found after approval: {updated_source.source_id!r}",
+                status_code=500,
+                detail=(
+                    f"Failed to reload source {updated_source.source_id!r} "
+                    "after committing approval"
+                ),
             )
         return ExploreApproveResponse(
             source=detail,

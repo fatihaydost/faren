@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import ValidationError
 
 from faren.api.dto import (
     CanaryDiffRowDTO,
@@ -46,6 +48,8 @@ from faren.storage.repositories import (
     SourceSpecRepository,
 )
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_PAGE_LIMIT: int = 50
 MAX_PAGE_LIMIT: int = 200
 
@@ -68,7 +72,16 @@ def build_probation_verification_dto(
     row: ProbationVerificationRow,
 ) -> ProbationVerificationDTO:
     """Project a persisted ``ProbationVerificationRow`` into ``ProbationVerificationDTO``."""
-    diff_rows = [CanaryDiffRowDTO.model_validate(item) for item in (row.diff_table or [])]
+    diff_rows: list[CanaryDiffRowDTO] = []
+    for idx, item in enumerate(row.diff_table or []):
+        try:
+            diff_rows.append(CanaryDiffRowDTO.model_validate(item))
+        except ValidationError:
+            logger.warning(
+                "Skipping malformed diff_table entry %d on probation verification %s",
+                idx,
+                row.verification_id,
+            )
     return ProbationVerificationDTO(
         verification_id=row.verification_id,
         source_id=row.source_id,
@@ -209,7 +222,6 @@ def build_source_detail_dto(
             new_count=raw_summary.new_count,
             changed_count=raw_summary.changed_count,
             gone_count=raw_summary.gone_count,
-            bulk_summary=False,
             total_events=(
                 raw_summary.new_count + raw_summary.changed_count + raw_summary.gone_count
             ),

@@ -719,6 +719,21 @@ async def test_m2c_mutating_routes_enforce_localhost_write_guard(tmp_path: Path)
 
     async with _lifespan_client(app) as client:
         for method, path, body in routes:
+            spoofed_host = await client.request(
+                method,
+                path,
+                headers={
+                    "Host": "evil.example",
+                    "Origin": "http://127.0.0.1:5173",
+                    "Content-Type": "application/json",
+                },
+                content=body,
+            )
+            assert spoofed_host.status_code == 403, f"{method} {path} spoofed Host"
+            assert not any(
+                k.lower().startswith("access-control-allow-") for k in spoofed_host.headers
+            )
+
             no_origin = await client.request(
                 method,
                 path,

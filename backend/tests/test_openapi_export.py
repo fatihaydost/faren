@@ -144,6 +144,9 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
     assert "schema_locked" in schemas["SourceDetailDTO"]["properties"]
     assert "latest_run_summary" in schemas["SourceDetailDTO"]["properties"]
     assert "latest_probation_failure" in schemas["SourceDetailDTO"]["properties"]
+    assert "bulk_summary" not in schemas["LatestRunSummaryDTO"]["properties"]
+    assert schemas["ExploreCandidateSpecSummaryDTO"]["properties"]["summary"]["maxLength"] == 500
+    assert schemas["ProbationVerificationDTO"]["properties"]["diff_table"]["type"] == "array"
     assert "ToolRegistry" not in schemas
     assert "Skill" not in schemas
 

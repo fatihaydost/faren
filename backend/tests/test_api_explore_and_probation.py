@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -333,7 +334,6 @@ def test_m2c_dtos_validate_contracts_and_reject_bools_and_extras() -> None:
         new_count=2,
         changed_count=3,
         gone_count=1,
-        bulk_summary=False,
         total_events=6,
     )
     assert summary.total_events == 6
@@ -341,6 +341,10 @@ def test_m2c_dtos_validate_contracts_and_reject_bools_and_extras() -> None:
         LatestRunSummaryDTO.model_validate({**summary.model_dump(), "new_count": True})
     with pytest.raises(ValidationError):
         LatestRunSummaryDTO.model_validate({**summary.model_dump(), "extra": 1})
+    with pytest.raises(ValidationError):
+        LatestRunSummaryDTO.model_validate({**summary.model_dump(), "bulk_summary": False})
+    with pytest.raises(ValidationError):
+        LatestRunSummaryDTO(new_count=2, changed_count=3, gone_count=1, total_events=5)
 
     diff_row = CanaryDiffRowDTO(
         key="ITEM-1",
@@ -369,6 +373,8 @@ def test_m2c_dtos_validate_contracts_and_reject_bools_and_extras() -> None:
     )
     assert pv.bundle_id is None
     assert pv.diff_table == [diff_row]
+    pv_null_diff = ProbationVerificationDTO.model_validate({**pv.model_dump(), "diff_table": None})
+    assert pv_null_diff.diff_table == []
     with pytest.raises(ValidationError):
         ProbationVerificationDTO.model_validate({**pv.model_dump(), "llm_calls": True})
 
@@ -414,6 +420,41 @@ def test_m2c_dtos_validate_contracts_and_reject_bools_and_extras() -> None:
         extractor_kind="code",
         summary="Extracts cards",
     )
+    # Important #3 & Minor: reject raw code/extractor extras, >500-char summary, & invalid keys.
+    with pytest.raises(ValidationError):
+        ExploreCandidateSpecSummaryDTO.model_validate(
+            {**candidate.model_dump(), "source": "def extract(reader, log): return []"}
+        )
+    with pytest.raises(ValidationError):
+        ExploreCandidateSpecSummaryDTO.model_validate(
+            {**candidate.model_dump(), "extractor": {"kind": "code", "source": "pass"}}
+        )
+    with pytest.raises(ValidationError):
+        ExploreCandidateSpecSummaryDTO.model_validate(
+            {**candidate.model_dump(), "summary": "x" * 501}
+        )
+    with pytest.raises(ValidationError):
+        ExploreCandidateSpecSummaryDTO.model_validate(
+            {**candidate.model_dump(), "record_key": ["missing_field"]}
+        )
+    optional_field_schema = RecordSchema.model_validate(
+        {
+            "fields": [
+                {"name": "id", "type": "str", "required": False, "track_changes": True},
+                {"name": "score", "type": "float", "required": True, "track_changes": True},
+                {"name": "flag", "type": "bool", "required": True, "track_changes": True},
+            ]
+        }
+    )
+    for bad_key in (["id"], ["score"], ["flag"]):
+        with pytest.raises(ValidationError):
+            ExploreCandidateSpecSummaryDTO(
+                version=1,
+                record_schema=optional_field_schema,
+                record_key=bad_key,
+                expectations=Expectations(min_records=1),
+                extractor_kind="code",
+            )
     session = ExploreSessionDTO(
         session_id="exp_1",
         source_id="src_new",
@@ -502,6 +543,23 @@ async def test_write_guard_enforced_on_all_m2c_mutating_routes(tmp_path: Path) -
 
     async with _lifespan_client(app) as client:
         for method, path, body in mutating_cases:
+            # 0. Spoofed Host header (even with valid Origin + JSON Content-Type) -> 403
+            for bad_host in ("evil.example", "localhost.evil.com:8000"):
+                spoofed_host = await client.request(
+                    method,
+                    path,
+                    headers={
+                        "Host": bad_host,
+                        "Origin": "http://localhost:5173",
+                        "Content-Type": "application/json",
+                    },
+                    content=body,
+                )
+                assert spoofed_host.status_code == 403, f"{method} {path} spoofed Host {bad_host!r}"
+                assert not any(
+                    k.lower().startswith("access-control-allow-") for k in spoofed_host.headers
+                )
+
             # 1. Missing Origin (even with Sec-Fetch-Site: same-site + JSON) -> 403
             no_origin = await client.request(
                 method,
@@ -839,6 +897,11 @@ async def test_end_to_end_http_explore_approve_replay_to_scripted(tmp_path: Path
         assert sess_by_src.candidate_spec.extractor_kind == "code"
         assert sess_by_src.candidate_spec.record_key == ["id"]
         assert "source" not in by_id_resp.json()["candidate_spec"]
+        assert "extractor" not in by_id_resp.json()["candidate_spec"]
+        for raw_body in (by_src_resp.text, by_id_resp.text):
+            assert _DYNAMIC_EXTRACTOR_CODE not in raw_body
+            assert "def extract(" not in raw_body
+            assert "article.card" not in raw_body
         assert sess_by_src.preview_record_count == 3
         assert len(sess_by_src.preview_records) == 3
         assert sess_by_src.turns_used == 2
@@ -1611,7 +1674,6 @@ async def test_sources_list_detail_and_health_expose_m2c_fields(
             new_count=25,
             changed_count=20,
             gone_count=15,
-            bulk_summary=False,
             total_events=60,
         )
         assert builtin_detail.latest_probation_failure is None
@@ -1686,3 +1748,200 @@ async def test_sources_list_detail_and_health_expose_m2c_fields(
         health_env = HealthResponse.model_validate((await client_env.get("/api/health")).json())
         assert health_env.sandbox_image_pin_source == "env"
         assert health_env.llm_configured is False
+
+
+async def test_corrupt_diff_table_entries_skipped_with_warning_and_no_500(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Important #1: malformed/legacy diff_table rows are logged & skipped instead of 500."""
+    app = create_app(db_path=tmp_path / "corrupt_diff.db", llm=ForbiddenLLM())
+    now = datetime(2026, 12, 10, 14, 0, 0, tzinfo=UTC)
+    code_spec = SourceSpec(
+        version=1,
+        fetch_plan=FetchPlan(seed_urls=["https://example.org/corrupt"]),
+        record_schema=_make_schema(),
+        record_key=["id"],
+        expectations=Expectations(min_records=1),
+        extractor=ExtractorCode(source=_DYNAMIC_EXTRACTOR_CODE),
+        summary="Extractor v1",
+    )
+
+    async with _lifespan_client(app) as client:
+
+        def _seed(conn: sqlite3.Connection) -> None:
+            SourceRepository.insert(
+                conn,
+                SourceRow(
+                    source_id="src_corrupt_diff",
+                    name="Corrupt Diff Source",
+                    seed_url="https://example.org/corrupt",
+                    active_spec_version=1,
+                    graduation_state="exploring",
+                    schema_locked=True,
+                    created_at=now,
+                    updated_at=now,
+                ),
+            )
+            SourceSpecRepository.insert(conn, "src_corrupt_diff", code_spec, created_at=now)
+            ProbationVerificationRepository.insert(
+                conn,
+                ProbationVerificationRow(
+                    verification_id="pv_corrupt_1",
+                    source_id="src_corrupt_diff",
+                    spec_version=1,
+                    run_id=None,
+                    bundle_id=None,
+                    record_set_fingerprint="fp_corrupt",
+                    outcome="failed",
+                    overlap_score=0.2,
+                    grounded_canary_count=4,
+                    llm_calls=1,
+                    total_tokens=200,
+                    diff_table=[
+                        {
+                            "record_key": "LEGACY-1",
+                            "field": "amount",
+                            "status": "mismatch",
+                        },
+                        {
+                            "key": "ITEM-1",
+                            "field": "amount",
+                            "canary_value": 1500,
+                            "extractor_value": 1200,
+                            "status": "mismatch",
+                        },
+                        {
+                            "key": "BAD-STATUS",
+                            "field": "title",
+                            "status": "corrupt_enum",
+                        },
+                    ],
+                    detail="canary_mismatch: corrupt rows test",
+                    created_at=now,
+                ),
+            )
+
+        await app.state.db.run(_seed)
+
+        with caplog.at_level(logging.WARNING, logger="faren.api.sources_router"):
+            detail_resp = await client.get("/api/sources/src_corrupt_diff")
+            prob_resp = await client.get("/api/sources/src_corrupt_diff/probation")
+
+        assert detail_resp.status_code == 200
+        assert prob_resp.status_code == 200
+
+        expected_row = CanaryDiffRowDTO(
+            key="ITEM-1",
+            field="amount",
+            canary_value=1500,
+            extractor_value=1200,
+            status="mismatch",
+        )
+        detail = SourceDetailDTO.model_validate(detail_resp.json())
+        assert detail.latest_probation_failure is not None
+        assert detail.latest_probation_failure.verification_id == "pv_corrupt_1"
+        assert detail.latest_probation_failure.diff_table == [expected_row]
+
+        prob = ProbationStatusResponse.model_validate(prob_resp.json())
+        assert prob.latest_failure is not None
+        assert prob.latest_failure.diff_table == [expected_row]
+        assert len(prob.verifications) == 1
+        assert prob.verifications[0].diff_table == [expected_row]
+
+        warn_messages = [
+            rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING
+        ]
+        assert any("pv_corrupt_1" in msg for msg in warn_messages)
+
+
+async def test_approve_reloads_source_in_single_snapshot_and_returns_500_if_reload_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Important #2: /approve re-fetches SourceRow in one snapshot and returns 500 if missing."""
+    import faren.api.explore_router as explore_router_mod
+
+    app = create_app(db_path=tmp_path / "approve_reload.db")
+    async with _lifespan_client(app) as client:
+        fetcher = _StubFetcher(html=_V1_HTML)
+        sandbox = _StubCodeSandboxRunner()
+        router = _make_router(
+            explorer_responses=[
+                RawLLMOutcome(
+                    text=_make_propose_json(),
+                    prompt_tokens=100,
+                    completion_tokens=50,
+                    total_tokens=150,
+                ),
+                RawLLMOutcome(
+                    text=_make_finish_json(),
+                    prompt_tokens=50,
+                    completion_tokens=20,
+                    total_tokens=70,
+                ),
+                RawLLMOutcome(
+                    text=_make_propose_json(),
+                    prompt_tokens=100,
+                    completion_tokens=50,
+                    total_tokens=150,
+                ),
+                RawLLMOutcome(
+                    text=_make_finish_json(),
+                    prompt_tokens=50,
+                    completion_tokens=20,
+                    total_tokens=70,
+                ),
+            ],
+        )
+        _wire_stub_services(app, fetcher=fetcher, sandbox_runner=sandbox, llm=router)
+
+        # 1) Normal approve must call SourceRepository.get inside the post-commit reload snapshot.
+        start1 = ExploreStartResponse.model_validate(
+            (
+                await client.post(
+                    "/api/sources/explore",
+                    headers=_JSON_WRITE_HEADERS,
+                    json={"name": "Snapshot Consistency", "seed_url": "https://example.org/s1"},
+                )
+            ).json()
+        )
+        await app.state.explore_service.wait_for_session(start1.session.session_id, timeout_s=5.0)
+
+        seen_reload_ids: list[str] = []
+        orig_get = SourceRepository.get
+
+        def _spy_get(conn: sqlite3.Connection, sid: str) -> SourceRow | None:
+            seen_reload_ids.append(sid)
+            return orig_get(conn, sid)
+
+        monkeypatch.setattr(SourceRepository, "get", staticmethod(_spy_get))
+        ok_resp = await client.post(
+            f"/api/explore-sessions/{start1.session.session_id}/approve",
+            headers=_JSON_WRITE_HEADERS,
+            content=b"{}",
+        )
+        assert ok_resp.status_code == 200
+        # Called both inside approve_session tx and inside _load_detail snapshot (>= 2 times).
+        assert seen_reload_ids.count(start1.source.source_id) >= 2
+        monkeypatch.setattr(SourceRepository, "get", staticmethod(orig_get))
+
+        # 2) If post-commit reload unexpectedly returns None, return 500 (never misleading 404).
+        start2 = ExploreStartResponse.model_validate(
+            (
+                await client.post(
+                    "/api/sources/explore",
+                    headers=_JSON_WRITE_HEADERS,
+                    json={"name": "Post Commit Missing", "seed_url": "https://example.org/s2"},
+                )
+            ).json()
+        )
+        await app.state.explore_service.wait_for_session(start2.session.session_id, timeout_s=5.0)
+
+        monkeypatch.setattr(explore_router_mod, "build_source_detail_dto", lambda _c, _s: None)
+        fail_resp = await client.post(
+            f"/api/explore-sessions/{start2.session.session_id}/approve",
+            headers=_JSON_WRITE_HEADERS,
+            content=b"{}",
+        )
+        assert fail_resp.status_code == 500

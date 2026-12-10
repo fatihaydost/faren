@@ -387,6 +387,7 @@
           },
           "summary": {
             "default": "",
+            "maxLength": 500,
             "title": "Summary",
             "type": "string"
           },
@@ -1383,10 +1384,6 @@
         "additionalProperties": false,
         "description": "Server-computed counts of non-quarantined changes from the latest run (m2 / C1).",
         "properties": {
-          "bulk_summary": {
-            "title": "Bulk Summary",
-            "type": "boolean"
-          },
           "changed_count": {
             "minimum": 0.0,
             "title": "Changed Count",
@@ -1412,7 +1409,6 @@
           "new_count",
           "changed_count",
           "gone_count",
-          "bulk_summary",
           "total_events"
         ],
         "title": "LatestRunSummaryDTO",
