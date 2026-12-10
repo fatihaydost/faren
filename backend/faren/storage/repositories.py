@@ -69,6 +69,9 @@ _RECORD_CURSOR_VERSION: int = 2
 _MAX_CURSOR_LENGTH: int = 8192
 _BASE64URL_UNPADDED_RE: re.Pattern[str] = re.compile(r"[A-Za-z0-9_-]+")
 _DELETE_CHUNK_SIZE: int = 500
+_VALID_EXPLORE_SESSION_STATES: frozenset[str] = frozenset(
+    {"running", "awaiting_approval", "approved", "rejected", "failed"}
+)
 
 
 class InvalidCursorError(ValueError):
@@ -996,6 +999,17 @@ class SourceSpecRepository:
         return SourceSpec.model_validate_json(str(row["spec_json"]))
 
     @staticmethod
+    def latest_version(conn: sqlite3.Connection, source_id: str) -> int | None:
+        """Return the highest persisted spec version for ``source_id``, or ``None`` if absent."""
+        row = conn.execute(
+            "SELECT MAX(version) AS max_ver FROM source_specs WHERE source_id = ?",
+            (source_id,),
+        ).fetchone()
+        if row is None or row["max_ver"] is None:
+            return None
+        return int(row["max_ver"])
+
+    @staticmethod
     def list_for_source(conn: sqlite3.Connection, source_id: str) -> list[SourceSpecRow]:
         """Return all spec versions for ``source_id`` ordered by ``version ASC``."""
         rows = conn.execute(
@@ -1882,6 +1896,8 @@ class ExploreSessionRepository:
         state: ExploreSessionState | None = None,
     ) -> ExploreSessionRow | None:
         """Return the most recent ``ExploreSessionRow`` for ``source_id``, or ``None``."""
+        if state is not None and state not in _VALID_EXPLORE_SESSION_STATES:
+            raise ValueError(f"Invalid explore session state: {state!r}")
         if state is None:
             row = conn.execute(
                 """

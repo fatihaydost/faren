@@ -7,18 +7,25 @@ import inspect
 import logging
 import math
 import os
+import sqlite3
 import tempfile
-from collections.abc import AsyncIterator, Iterable
+import time
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import TypeAdapter
 from pydantic.json_schema import models_json_schema
 
 from faren import __version__
+from faren.agent.service import (
+    DEFAULT_GLOBAL_DAILY_TOKEN_BUDGET,
+    FAREN_GLOBAL_DAILY_TOKEN_BUDGET_ENV,
+    ExploreService,
+)
 from faren.api.dto import (
     ChangeEventDTO,
     ChangeEventsListResponse,
@@ -47,6 +54,17 @@ from faren.fetch.ssrf import (
     parse_dev_loopback_origins,
 )
 from faren.llm.budget_store import SqliteTokenBudgetStore
+from faren.llm.model_config import (
+    DEFAULT_SECRETS_ENV_PATH,
+    ModelConfigRepository,
+    default_free_router_config,
+    load_openrouter_api_key,
+)
+from faren.llm.models import ModelTarget, ProviderKind, RoleName, RouterConfig
+from faren.llm.openai_transport import OpenAICompatTransport
+from faren.llm.rate_limit import KeyedRpmLimiter
+from faren.llm.redaction import install_log_record_redaction
+from faren.llm.router import LLMRouter
 from faren.sandbox.base import (
     SandboxConfigurationError,
     SandboxRequest,
@@ -61,14 +79,27 @@ from faren.sandbox.docker_runner import (
     DockerSandboxRunner,
     ReapReport,
 )
-from faren.sandbox.image_builder import SANDBOX_IMAGE_ID_FILENAME
+from faren.sandbox.image_builder import (
+    FAREN_SANDBOX_IMAGE_DIGEST_ENV,
+    SANDBOX_IMAGE_ID_FILENAME,
+)
 from faren.sources.builtin_extractors import create_default_builtin_registry
 from faren.sources.orchestrator import SourceRunOrchestrator
 from faren.storage.db import Database, resolve_default_db_path
-from faren.storage.instance_lock import INSTANCE_LOCK_FILENAME, DataDirInstanceLock
-from faren.storage.repositories import RunRepository
+from faren.storage.instance_lock import (
+    INSTANCE_LOCK_FILENAME,
+    DataDirInstanceLock,
+    InstanceLockError,
+)
+from faren.storage.repositories import ExploreSessionRepository, RunRepository
+from faren.testing.forbidden_llm import ForbiddenLLM
 
 logger = logging.getLogger(__name__)
+
+SandboxImagePinSource = Literal["env", "file", "none"]
+
+DEFAULT_LLM_REQUESTS_PER_MINUTE: float = 20.0
+DEFAULT_LLM_RPM_BURST: int = 4
 
 _SSE_UNION_ADAPTER: TypeAdapter[SSEEvent] = TypeAdapter(SSEEvent)
 
@@ -220,6 +251,85 @@ def _resolve_startup_fetch_policy(
     return FetchPolicy(dev_loopback_allow=dev_loopback_allow)
 
 
+def _validate_positive_budget(value: int, *, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{label} must be a positive integer, got {value!r}")
+    return value
+
+
+def _resolve_global_daily_token_budget(explicit: int | None) -> int:
+    """Resolve non-None positive global daily token budget from arg, env, or default (m1)."""
+    if explicit is not None:
+        return _validate_positive_budget(explicit, label="global_daily_token_budget")
+
+    raw_env = os.environ.get(FAREN_GLOBAL_DAILY_TOKEN_BUDGET_ENV)
+    if raw_env is None or not raw_env.strip():
+        return DEFAULT_GLOBAL_DAILY_TOKEN_BUDGET
+
+    stripped = raw_env.strip()
+    if not stripped.isascii() or not stripped.isdigit():
+        raise ValueError(
+            f"Invalid {FAREN_GLOBAL_DAILY_TOKEN_BUDGET_ENV}={raw_env!r}; "
+            "expected a positive integer"
+        )
+    parsed = int(stripped)
+    if parsed <= 0:
+        raise ValueError(
+            f"Invalid {FAREN_GLOBAL_DAILY_TOKEN_BUDGET_ENV}={raw_env!r}; "
+            "expected a positive integer"
+        )
+    return parsed
+
+
+def _build_lifespan_router_config(
+    conn: sqlite3.Connection,
+    *,
+    api_key: str | None,
+) -> RouterConfig | None:
+    """Resolve usable LLMRouter chains from persisted ``model_configs`` or OpenRouter defaults."""
+
+    def _resolve_api_key(provider: ProviderKind, _target_name: str) -> str | None:
+        if provider == "openrouter":
+            return api_key
+        return None
+
+    has_persisted_configs = bool(ModelConfigRepository.list_rows(conn, include_disabled=True))
+    if has_persisted_configs:
+        db_config = ModelConfigRepository.list_chains(conn, api_key_resolver=_resolve_api_key)
+        usable_chains: dict[RoleName, list[ModelTarget]] = {}
+        for role, targets in db_config.chains.items():
+            usable_targets = [
+                target
+                for target in targets
+                if target.provider != "openrouter" or bool(target.api_key.get_secret_value())
+            ]
+            if usable_targets:
+                usable_chains[role] = usable_targets
+        if usable_chains:
+            return RouterConfig(chains=usable_chains)
+        return None
+
+    if api_key is not None and api_key.strip():
+        return default_free_router_config(api_key=api_key)
+    return None
+
+
+def _collect_router_secrets(
+    config: RouterConfig,
+    *,
+    api_key: str | None,
+) -> tuple[str, ...]:
+    secrets: list[str] = []
+    if api_key:
+        secrets.append(api_key)
+    for chain in config.chains.values():
+        for target in chain:
+            raw = target.api_key.get_secret_value()
+            if raw:
+                secrets.append(raw)
+    return tuple(dict.fromkeys(secrets))
+
+
 class _FarenFastAPI(FastAPI):
     """FastAPI subclass that registers discriminated SSE union and M1 DTO schemas in OpenAPI."""
 
@@ -265,6 +375,8 @@ def create_app(
     docker_runner: SandboxRunner | None = None,
     sandbox_runner: SandboxRunner | None = None,
     llm: Any = None,
+    secrets_env_path: Path | None = None,
+    global_daily_token_budget: int | None = None,
 ) -> FastAPI:
     """Create the Faren FastAPI app without opening SQLite or touching disk until lifespan start."""
     if (
@@ -292,6 +404,12 @@ def create_app(
         )
     if docker_bin is not None and not isinstance(docker_bin, str):
         raise TypeError(f"docker_bin must be a str or None, got {type(docker_bin).__name__}")
+    if secrets_env_path is not None and not isinstance(secrets_env_path, Path):
+        raise TypeError(
+            f"secrets_env_path must be a Path or None, got {type(secrets_env_path).__name__}"
+        )
+    if global_daily_token_budget is not None:
+        _validate_positive_budget(global_daily_token_budget, label="global_daily_token_budget")
 
     valid_bind_port = _validate_bind_port(bind_port)
     validated_ports = (
@@ -304,6 +422,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
         fastapi_app.state.shutting_down = False
+        fastapi_app.state.startup_lock_error = None
         active_policy = _resolve_startup_fetch_policy(fetch_policy, bind_port=valid_bind_port)
         dev_allow_list = format_dev_loopback_allow(active_policy.dev_loopback_allow)
         if dev_allow_list:
@@ -317,6 +436,7 @@ def create_app(
         is_memory_db = str(resolved_db_path) == ":memory:"
         ephemeral_mem_dir: tempfile.TemporaryDirectory[str] | None = None
         instance_lock: DataDirInstanceLock | None = None
+        sandbox_run_dir_lock: DataDirInstanceLock | None = None
         if is_memory_db and (snapshot_dir is None or sandbox_run_base_dir is None):
             ephemeral_mem_dir = tempfile.TemporaryDirectory(prefix="faren-mem-")
 
@@ -329,17 +449,32 @@ def create_app(
                 if ephemeral_mem_dir is not None
                 else None,
             )
-            if data_dir is not None:
-                instance_lock = DataDirInstanceLock(data_dir / INSTANCE_LOCK_FILENAME)
-                instance_lock.acquire()
-                persisted_image_id_path: Path | None = data_dir / SANDBOX_IMAGE_ID_FILENAME
-            else:
-                persisted_image_id_path = None
+            try:
+                if data_dir is not None:
+                    instance_lock = DataDirInstanceLock(data_dir / INSTANCE_LOCK_FILENAME)
+                    instance_lock.acquire()
+                    persisted_image_id_path: Path | None = data_dir / SANDBOX_IMAGE_ID_FILENAME
+                else:
+                    persisted_image_id_path = None
+
+                if sandbox_run_base_dir is not None and (
+                    data_dir is None or not resolved_sandbox_run_dir.is_relative_to(data_dir)
+                ):
+                    sandbox_run_dir_lock = DataDirInstanceLock(
+                        resolved_sandbox_run_dir / INSTANCE_LOCK_FILENAME
+                    )
+                    sandbox_run_dir_lock.acquire()
+            except InstanceLockError as lock_exc:
+                fastapi_app.state.startup_lock_error = lock_exc
+                raise
 
             db = Database(resolved_db_path)
             created_sandbox_runner: SandboxRunner | None = None
             created_builtin_runner: BuiltinExtractorRunner | None = None
             created_docker_runner: DockerSandboxRunner | None = None
+            created_llm_transport: OpenAICompatTransport | None = None
+            uninstall_log_redaction: Callable[[], None] | None = None
+            explore_service: ExploreService | None = None
             try:
                 await db.initialize()
                 swept_count = await db.run(
@@ -352,6 +487,18 @@ def create_app(
                     logger.warning(
                         "Swept %d stale 'running' run(s) to 'interrupted' on startup",
                         swept_count,
+                    )
+
+                swept_explore_count = await db.run(
+                    lambda conn: ExploreSessionRepository.sweep_stale_running(
+                        conn,
+                        finished_at=datetime.now(UTC),
+                    )
+                )
+                if swept_explore_count > 0:
+                    logger.warning(
+                        "Swept %d stale 'running' explore session(s) to 'failed' on startup",
+                        swept_explore_count,
                     )
 
                 llm_budget_store = SqliteTokenBudgetStore(db)
@@ -376,6 +523,7 @@ def create_app(
                 sandbox_semaphore: asyncio.Semaphore | None = None
                 active_docker_runner: SandboxRunner | None = None
                 active_sandbox_runner: SandboxRunner
+                sandbox_image_pin_source: SandboxImagePinSource = "none"
                 if sandbox_runner is not None:
                     active_sandbox_runner = sandbox_runner
                 else:
@@ -387,6 +535,9 @@ def create_app(
                         active_docker_runner = docker_runner
                     else:
                         sandbox_semaphore = asyncio.Semaphore(DEFAULT_MAX_CONCURRENT_SANDBOXES)
+                        env_image_digest = os.environ.get(
+                            FAREN_SANDBOX_IMAGE_DIGEST_ENV, ""
+                        ).strip()
                         try:
                             docker_config = DockerSandboxConfig.from_env(
                                 resolved_sandbox_run_dir,
@@ -403,7 +554,14 @@ def create_app(
                                 reason,
                             )
                             active_docker_runner = _UnavailableCodeSandboxRunner(reason)
+                            sandbox_image_pin_source = "none"
                         else:
+                            if docker_config.expected_image_id is None:
+                                sandbox_image_pin_source = "none"
+                            elif env_image_digest:
+                                sandbox_image_pin_source = "env"
+                            else:
+                                sandbox_image_pin_source = "file"
                             created_docker_runner = DockerSandboxRunner(
                                 config=docker_config,
                                 reader_factory=snapshot_store.open_reader,
@@ -452,18 +610,80 @@ def create_app(
                     )
                     created_sandbox_runner = active_sandbox_runner
 
+                logger.info("Sandbox image pin source: %s", sandbox_image_pin_source)
+
+                llm_clock = time.monotonic
+                active_llm: Any
+                llm_configured: bool
+                target_secrets: tuple[str, ...] = ()
+                if llm is not None:
+                    active_llm = llm
+                    llm_configured = not isinstance(llm, ForbiddenLLM)
+                else:
+                    global_budget = _resolve_global_daily_token_budget(global_daily_token_budget)
+                    resolved_secrets_path = (
+                        secrets_env_path
+                        if secrets_env_path is not None
+                        else DEFAULT_SECRETS_ENV_PATH
+                    )
+                    api_key = load_openrouter_api_key(secrets_path=resolved_secrets_path)
+                    router_config = await db.run(
+                        lambda conn: _build_lifespan_router_config(conn, api_key=api_key)
+                    )
+                    if router_config is None:
+                        active_llm = None
+                        llm_configured = False
+                        logger.info(
+                            "LLM router not configured (no OPENROUTER_API_KEY and no enabled "
+                            "model_configs); starting with exploration and Canary disabled"
+                        )
+                    else:
+                        target_secrets = _collect_router_secrets(router_config, api_key=api_key)
+                        uninstall_log_redaction = install_log_record_redaction(target_secrets)
+                        rpm_limiter = KeyedRpmLimiter(
+                            DEFAULT_LLM_REQUESTS_PER_MINUTE,
+                            burst=DEFAULT_LLM_RPM_BURST,
+                            clock=llm_clock,
+                        )
+                        created_llm_transport = OpenAICompatTransport()
+                        active_llm = LLMRouter(
+                            router_config,
+                            created_llm_transport,
+                            budget_store=llm_budget_store,
+                            rpm_limiter=rpm_limiter,
+                            global_daily_token_budget=global_budget,
+                            clock=llm_clock,
+                        )
+                        llm_configured = True
+
                 orchestrator = SourceRunOrchestrator(
                     db=db,
                     fetcher=fetcher,
                     snapshot_store=snapshot_store,
                     sandbox_runner=active_sandbox_runner,
                     event_publisher=bus,
-                    llm=llm,
+                    llm=active_llm,
+                )
+                explore_service = ExploreService(
+                    db=db,
+                    fetcher=fetcher,
+                    snapshot_store=snapshot_store,
+                    sandbox_runner=active_sandbox_runner,
+                    orchestrator=orchestrator,
+                    fetch_policy=active_policy,
+                    event_publisher=bus,
+                    llm=active_llm,
+                    clock=llm_clock,
+                    secrets=target_secrets,
                 )
 
                 fastapi_app.state.db = db
                 fastapi_app.state.instance_lock = instance_lock
+                fastapi_app.state.sandbox_run_dir_lock = sandbox_run_dir_lock
                 fastapi_app.state.llm_budget_store = llm_budget_store
+                fastapi_app.state.llm = active_llm
+                fastapi_app.state.llm_configured = llm_configured
+                fastapi_app.state.llm_transport = created_llm_transport
                 fastapi_app.state.fetch_policy = active_policy
                 fastapi_app.state.dev_loopback_allow = dev_allow_list
                 fastapi_app.state.snapshot_store = snapshot_store
@@ -472,10 +692,20 @@ def create_app(
                 fastapi_app.state.docker_runner = active_docker_runner
                 fastapi_app.state.sandbox_runner = active_sandbox_runner
                 fastapi_app.state.sandbox_run_base_dir = resolved_sandbox_run_dir
+                fastapi_app.state.sandbox_image_pin_source = sandbox_image_pin_source
                 fastapi_app.state.orchestrator = orchestrator
+                fastapi_app.state.explore_service = explore_service
                 yield
             finally:
                 fastapi_app.state.shutting_down = True
+                if explore_service is not None:
+                    try:
+                        await explore_service.close()
+                    except Exception:
+                        logger.warning(
+                            "Failed to close ExploreService during shutdown",
+                            exc_info=True,
+                        )
                 active_bus: EventBus | None = getattr(fastapi_app.state, "event_bus", None)
                 if active_bus is not None:
                     active_bus.close_all()
@@ -496,20 +726,44 @@ def create_app(
                         runners_to_close.append(candidate)
                 for candidate in runners_to_close:
                     await _close_runner_safely(candidate)
+                if created_llm_transport is not None:
+                    try:
+                        await created_llm_transport.aclose()
+                    except Exception:
+                        logger.warning(
+                            "Failed to close LLM transport during shutdown",
+                            exc_info=True,
+                        )
+                if uninstall_log_redaction is not None:
+                    try:
+                        uninstall_log_redaction()
+                    except Exception:
+                        logger.warning(
+                            "Failed to uninstall log redaction during shutdown",
+                            exc_info=True,
+                        )
+                fastapi_app.state.explore_service = None
                 fastapi_app.state.orchestrator = None
                 fastapi_app.state.sandbox_runner = None
                 fastapi_app.state.docker_runner = None
                 fastapi_app.state.sandbox_semaphore = None
                 fastapi_app.state.sandbox_run_base_dir = sandbox_run_base_dir
+                fastapi_app.state.sandbox_image_pin_source = "none"
                 fastapi_app.state.fetcher = None
                 fastapi_app.state.snapshot_store = None
                 fastapi_app.state.fetch_policy = None
                 fastapi_app.state.dev_loopback_allow = []
+                fastapi_app.state.llm_transport = None
+                fastapi_app.state.llm_configured = False
+                fastapi_app.state.llm = None
                 fastapi_app.state.llm_budget_store = None
+                fastapi_app.state.sandbox_run_dir_lock = None
                 fastapi_app.state.instance_lock = None
                 fastapi_app.state.db = None
                 await db.close()
         finally:
+            if sandbox_run_dir_lock is not None:
+                sandbox_run_dir_lock.release()
             if instance_lock is not None:
                 instance_lock.release()
             if ephemeral_mem_dir is not None:
@@ -525,7 +779,12 @@ def create_app(
     )
     app.state.db = None
     app.state.instance_lock = None
+    app.state.sandbox_run_dir_lock = None
+    app.state.startup_lock_error = None
     app.state.llm_budget_store = None
+    app.state.llm = None
+    app.state.llm_configured = False
+    app.state.llm_transport = None
     app.state.db_path = db_path
     app.state.bind_port = valid_bind_port
     app.state.heartbeat_interval_s = heartbeat_interval_s
@@ -533,6 +792,7 @@ def create_app(
     app.state.event_bus = bus
     app.state.snapshot_dir = snapshot_dir
     app.state.sandbox_run_base_dir = sandbox_run_base_dir
+    app.state.sandbox_image_pin_source = "none"
     app.state.fetch_policy = None
     app.state.dev_loopback_allow = []
     app.state.snapshot_store = None
@@ -541,6 +801,7 @@ def create_app(
     app.state.docker_runner = None
     app.state.sandbox_runner = None
     app.state.orchestrator = None
+    app.state.explore_service = None
     app.state.shutting_down = False
     app.state.server = None
 

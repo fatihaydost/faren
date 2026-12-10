@@ -17,12 +17,41 @@ import uvicorn
 from faren.api.app import create_app
 from faren.api.security import ALLOWED_LOOPBACK_HOSTS
 from faren.api.sse import EventBus
+from faren.storage.db import resolve_default_db_path
+from faren.storage.instance_lock import (
+    INSTANCE_LOCK_FILENAME,
+    DataDirInstanceLock,
+    InstanceLockError,
+)
 
 DEFAULT_HOST: str = "127.0.0.1"
 DEFAULT_PORT: int = 8000
 DEFAULT_FIXTURE_PORT: int = 8765
 DEFAULT_HEARTBEAT_INTERVAL_S: float = 5.0
 DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_S: int = 2
+
+
+def _probe_app_instance_locks(state: Any) -> None:
+    """Fail fast with ``InstanceLockError`` before uvicorn lifespan logs a traceback (m4)."""
+    raw_db_path: Any = getattr(state, "db_path", None)
+    resolved_db_path = raw_db_path if isinstance(raw_db_path, Path) else resolve_default_db_path()
+    data_dir = (
+        None
+        if str(resolved_db_path) == ":memory:"
+        else resolved_db_path.expanduser().resolve().parent
+    )
+    if data_dir is not None:
+        lock = DataDirInstanceLock(data_dir / INSTANCE_LOCK_FILENAME)
+        lock.acquire()
+        lock.release()
+
+    raw_run_dir: Any = getattr(state, "sandbox_run_base_dir", None)
+    if isinstance(raw_run_dir, Path):
+        resolved_run_dir = raw_run_dir.expanduser().resolve()
+        if data_dir is None or not resolved_run_dir.is_relative_to(data_dir):
+            run_lock = DataDirInstanceLock(resolved_run_dir / INSTANCE_LOCK_FILENAME)
+            run_lock.acquire()
+            run_lock.release()
 
 
 class _FarenUvicornServer(uvicorn.Server):
@@ -49,8 +78,18 @@ class _FarenUvicornServer(uvicorn.Server):
         state = self._get_app_state()
         if state is not None:
             state.shutting_down = False
+            state.startup_lock_error = None
             state.server = self
-        await super().startup(sockets=sockets)
+            _probe_app_instance_locks(state)
+        try:
+            await super().startup(sockets=sockets)
+        except SystemExit:
+            lock_err: Any = (
+                getattr(state, "startup_lock_error", None) if state is not None else None
+            )
+            if isinstance(lock_err, InstanceLockError):
+                raise lock_err from None
+            raise
 
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
         super().handle_exit(sig, frame)
@@ -253,13 +292,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     if getattr(args, "command", None) == "demo":
         from faren.demo import run_demo
 
-        run_demo(
-            host=args.host,
-            port=args.port,
-            fixture_port=args.fixture_port,
-            db_path=args.db_path,
-            heartbeat_interval_s=args.heartbeat_interval,
-        )
+        try:
+            run_demo(
+                host=args.host,
+                port=args.port,
+                fixture_port=args.fixture_port,
+                db_path=args.db_path,
+                heartbeat_interval_s=args.heartbeat_interval,
+            )
+        except InstanceLockError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
         return
 
     if getattr(args, "command", None) == "sandbox":
@@ -306,7 +349,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         timeout_graceful_shutdown=DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_S,
     )
     server = _FarenUvicornServer(config)
-    server.run()
+    try:
+        server.run()
+    except InstanceLockError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
 
 
 __all__ = [
