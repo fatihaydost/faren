@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, TypeVar
@@ -64,6 +66,7 @@ from faren.sandbox.base import (
 )
 from faren.sandbox.docker_config import build_container_name
 from faren.sources.models import SnapshotBundle, SnapshotDoc
+from faren.sources.patch import PatchSyntaxError
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
@@ -820,7 +823,7 @@ async def test_explorer_happy_path_inspect_propose_turn_dryrun_finish() -> None:
         [SandboxRunResult(status="ok", records=many_records, exit_code=0, duration_s=0.1)]
     )
     outcome2 = await ExplorerAgent(llm=llm2, sandbox_runner=sandbox2).explore(
-        source_id="src_many",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -851,7 +854,7 @@ async def test_explorer_rejects_finish_before_passing_propose_spec() -> None:
         [SandboxRunResult(status="ok", records=_sample_records(), exit_code=0, duration_s=0.1)]
     )
     outcome_a = await ExplorerAgent(llm=llm_a, sandbox_runner=sandbox_a).explore(
-        source_id="src_a",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -885,7 +888,7 @@ async def test_explorer_rejects_finish_before_passing_propose_spec() -> None:
         [SandboxRunResult(status="ok", records=_sample_records(), exit_code=0, duration_s=0.1)]
     )
     outcome_b = await ExplorerAgent(llm=llm_b, sandbox_runner=sandbox_b).explore(
-        source_id="src_b",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -960,7 +963,7 @@ async def test_explorer_enforces_schema_lock_ignoring_label_diffs() -> None:
     )
 
     outcome = await ExplorerAgent(llm=llm, sandbox_runner=sandbox).explore(
-        source_id="src_locked",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -990,7 +993,7 @@ async def test_explorer_enforces_8_turn_120k_token_including_failed_attempts_and
         llm=llm_8,
         sandbox_runner=_StubSandboxRunner([]),
     ).explore(
-        source_id="src_8",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1049,7 +1052,7 @@ async def test_explorer_enforces_8_turn_120k_token_including_failed_attempts_and
         llm=llm_tok,
         sandbox_runner=_StubSandboxRunner([]),
     ).explore(
-        source_id="src_tok",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1091,7 +1094,7 @@ async def test_explorer_enforces_8_turn_120k_token_including_failed_attempts_and
         llm=llm_chain_fail,
         sandbox_runner=_StubSandboxRunner([]),
     ).explore(
-        source_id="src_err",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1122,7 +1125,7 @@ async def test_explorer_enforces_8_turn_120k_token_including_failed_attempts_and
         llm=_ScriptedLLM([trunc_err]),
         sandbox_runner=_StubSandboxRunner([]),
     ).explore(
-        source_id="src_trunc",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1137,7 +1140,7 @@ async def test_explorer_enforces_8_turn_120k_token_including_failed_attempts_and
         llm=llm_persist,
         sandbox_runner=_StubSandboxRunner([]),
     ).explore(
-        source_id="src_persist",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1153,7 +1156,7 @@ async def test_explorer_enforces_8_turn_120k_token_including_failed_attempts_and
         llm=llm_val_to,
         sandbox_runner=_StubSandboxRunner([]),
     ).explore(
-        source_id="src_valto",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1177,7 +1180,7 @@ async def test_explorer_enforces_8_turn_120k_token_including_failed_attempts_and
         llm=llm_budget,
         sandbox_runner=_StubSandboxRunner([]),
     ).explore(
-        source_id="src_budget",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1209,7 +1212,7 @@ async def test_explorer_enforces_8_turn_120k_token_including_failed_attempts_and
         llm=llm_to,
         sandbox_runner=_StubSandboxRunner([]),
     ).explore(
-        source_id="src_to",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1238,7 +1241,7 @@ async def test_explorer_enforces_8_turn_120k_token_including_failed_attempts_and
         llm=_ScriptedLLM([cb_err]),
         sandbox_runner=_StubSandboxRunner([]),
     ).explore(
-        source_id="src_cb",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1275,7 +1278,7 @@ async def test_explorer_enforces_8_turn_120k_token_including_failed_attempts_and
         sandbox_runner=sandbox_deadline,
         clock=clock,
     ).explore(
-        source_id="src_dl",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1321,7 +1324,7 @@ async def test_explorer_aborts_immediately_on_sandbox_unavailable() -> None:
         sandbox_runner=sandbox,
         secrets=("CUSTOM_SECRET_VAL",),
     ).explore(
-        source_id="src_nodocker",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1445,7 +1448,7 @@ async def test_explorer_sanitizes_and_frames_dryrun_feedback_and_caps_budget() -
         sandbox_runner=sandbox,
         secrets=("MY_SECRET_42",),
     ).explore(
-        source_id="src_sec",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1575,7 +1578,7 @@ async def test_explorer_recovers_from_turn_errors_and_handles_sandbox_config_err
     )
 
     outcome = await ExplorerAgent(llm=llm, sandbox_runner=sandbox).explore(
-        source_id="src_recover",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1609,7 +1612,7 @@ async def test_explorer_recovers_from_turn_errors_and_handles_sandbox_config_err
         llm=llm_cfg,
         sandbox_runner=_StubSandboxRunner([_raise_cfg]),
     ).explore(
-        source_id="src_cfgerr",
+        source_id=bundle.source_id,
         seed_url="https://scholarships.example.org/list",
         bundle=bundle,
         reader=reader,
@@ -1621,22 +1624,269 @@ async def test_explorer_recovers_from_turn_errors_and_handles_sandbox_config_err
     assert outcome_cfg.failure_reason is not None
     assert "sk-or-v1-cfgsecret123456" not in outcome_cfg.failure_reason
 
-    # Mismatched bundle_id or partial locked_schema/locked_record_key raises ValueError.
+    # Mismatched bundle_id, source_id, bare secrets, or invalid locked schema raises errors.
     other_bundle, _ = _make_bundle_and_reader(bundle_id="bnd_other")
     with pytest.raises(ValueError, match="bundle_id"):
         await ExplorerAgent(llm=_ScriptedLLM([]), sandbox_runner=_StubSandboxRunner([])).explore(
-            source_id="src_bad",
+            source_id=bundle.source_id,
             seed_url="https://scholarships.example.org/list",
             bundle=other_bundle,
             reader=reader,
             budget_key="src_bad",
         )
+    with pytest.raises(ValueError, match="source_id"):
+        await ExplorerAgent(llm=_ScriptedLLM([]), sandbox_runner=_StubSandboxRunner([])).explore(
+            source_id="src_mismatch",
+            seed_url="https://scholarships.example.org/list",
+            bundle=bundle,
+            reader=reader,
+            budget_key="src_bad",
+        )
     with pytest.raises(ValueError, match="locked_schema"):
         await ExplorerAgent(llm=_ScriptedLLM([]), sandbox_runner=_StubSandboxRunner([])).explore(
-            source_id="src_bad",
+            source_id=bundle.source_id,
             seed_url="https://scholarships.example.org/list",
             bundle=bundle,
             reader=reader,
             budget_key="src_bad",
             locked_schema=_default_schema(),
         )
+    with pytest.raises(ValueError, match="Invalid locked_schema"):
+        await ExplorerAgent(llm=_ScriptedLLM([]), sandbox_runner=_StubSandboxRunner([])).explore(
+            source_id=bundle.source_id,
+            seed_url="https://scholarships.example.org/list",
+            bundle=bundle,
+            reader=reader,
+            budget_key="src_bad",
+            locked_schema=_default_schema(),
+            locked_record_key=["nonexistent_key"],
+        )
+    with pytest.raises(TypeError, match="bare str"):
+        ExplorerAgent(
+            llm=_ScriptedLLM([]),
+            sandbox_runner=_StubSandboxRunner([]),
+            secrets="raw-secret-string",
+        )
+
+
+async def test_explorer_finish_cap_breach_progress_resilience_prompt_contract_and_ast_bounds() -> (
+    None
+):
+    """Covers FinishAction cap breach, on_progress resilience, prompt contracts, and O(N) AST."""
+    bundle, reader = _make_bundle_and_reader()
+
+    # 1. FinishAction on a turn breaching 120k tokens after passing propose_spec -> failed, no spec.
+    llm_fin_tok = _ScriptedLLM(
+        [
+            ProposeSpecAction(
+                record_schema=_default_schema(),
+                record_key=["id"],
+                extractor_code=_CLEAN_EXTRACTOR_CODE,
+            ),
+            FinishAction(reason="done over budget"),
+        ],
+        default_prompt_tokens=60_000,
+        default_completion_tokens=10_000,  # 70k/turn -> 140k on turn 2 finish > 120k
+    )
+    outcome_fin_tok = await ExplorerAgent(
+        llm=llm_fin_tok,
+        sandbox_runner=_StubSandboxRunner(
+            [SandboxRunResult(status="ok", records=_sample_records(), exit_code=0, duration_s=0.1)]
+        ),
+    ).explore(
+        source_id=bundle.source_id,
+        seed_url="https://scholarships.example.org/list",
+        bundle=bundle,
+        reader=reader,
+        budget_key="src_fin_tok",
+    )
+    assert outcome_fin_tok.state == "failed"
+    assert outcome_fin_tok.candidate_spec is None
+    assert outcome_fin_tok.preview_records == []
+    assert outcome_fin_tok.preview_record_count == 0
+    assert outcome_fin_tok.total_tokens == 140_000
+
+    # 2. FinishAction on a turn breaching 180s deadline after passing propose_spec -> failed.
+    clock = _ManualClock(2000.0)
+
+    def _finish_past_deadline(_call: _RecordedLLMCall) -> FinishAction:
+        clock.advance(185.0)
+        return FinishAction(reason="finished after deadline")
+
+    llm_fin_dl = _ScriptedLLM(
+        [
+            ProposeSpecAction(
+                record_schema=_default_schema(),
+                record_key=["id"],
+                extractor_code=_CLEAN_EXTRACTOR_CODE,
+            ),
+            _finish_past_deadline,
+        ]
+    )
+    outcome_fin_dl = await ExplorerAgent(
+        llm=llm_fin_dl,
+        sandbox_runner=_StubSandboxRunner(
+            [SandboxRunResult(status="ok", records=_sample_records(), exit_code=0, duration_s=0.1)]
+        ),
+        clock=clock,
+    ).explore(
+        source_id=bundle.source_id,
+        seed_url="https://scholarships.example.org/list",
+        bundle=bundle,
+        reader=reader,
+        budget_key="src_fin_dl",
+    )
+    assert outcome_fin_dl.state == "failed"
+    assert outcome_fin_dl.candidate_spec is None
+    assert outcome_fin_dl.preview_records == []
+    assert outcome_fin_dl.preview_record_count == 0
+
+    # 3. Transient RuntimeError in on_progress must not discard awaiting_approval,
+    #    while CancelledError must propagate.
+    async def _flaky_progress(_turn: int, _tokens: int) -> None:
+        raise RuntimeError("transient SSE failure")
+
+    llm_prog = _ScriptedLLM(
+        [
+            ProposeSpecAction(
+                record_schema=_default_schema(),
+                record_key=["id"],
+                extractor_code=_CLEAN_EXTRACTOR_CODE,
+            ),
+            FinishAction(reason="verified"),
+        ]
+    )
+    outcome_prog = await ExplorerAgent(
+        llm=llm_prog,
+        sandbox_runner=_StubSandboxRunner(
+            [SandboxRunResult(status="ok", records=_sample_records(), exit_code=0, duration_s=0.1)]
+        ),
+    ).explore(
+        source_id=bundle.source_id,
+        seed_url="https://scholarships.example.org/list",
+        bundle=bundle,
+        reader=reader,
+        budget_key="src_prog",
+        on_progress=_flaky_progress,
+    )
+    assert outcome_prog.state == "awaiting_approval"
+    assert outcome_prog.candidate_spec is not None
+
+    # System prompt documents FieldDef, Expectations, 2-arg log(level, message), and turn budget;
+    # turn feedback carries (turn k/N).
+    sys_prompt = llm_prog.calls[0].messages[0]["content"]
+    assert "extra=forbid" in sys_prompt
+    assert "track_changes" in sys_prompt
+    assert "min_fill_rate" in sys_prompt
+    assert "log(level, message)" in sys_prompt
+    assert "log.info" in sys_prompt
+    assert f"{MAX_EXPLORER_TURNS} total turns" in sys_prompt
+    assert f"(turn 1/{MAX_EXPLORER_TURNS})" in llm_prog.calls[1].messages[-1]["content"]
+
+    async def _cancelling_progress(_turn: int, _tokens: int) -> None:
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await ExplorerAgent(
+            llm=_ScriptedLLM([InspectAction(selector="main")]),
+            sandbox_runner=_StubSandboxRunner([]),
+        ).explore(
+            source_id=bundle.source_id,
+            seed_url="https://scholarships.example.org/list",
+            bundle=bundle,
+            reader=reader,
+            budget_key="src_cancel",
+            on_progress=_cancelling_progress,
+        )
+
+    # 4. Attempts-less LLMTruncationError sums prompt estimate + completion_tokens.
+    llm_trunc_no_att = _ScriptedLLM(
+        [LLMTruncationError("cut off", completion_tokens=512, attempts=[])]
+    )
+    outcome_trunc_no_att = await ExplorerAgent(
+        llm=llm_trunc_no_att,
+        sandbox_runner=_StubSandboxRunner([]),
+    ).explore(
+        source_id=bundle.source_id,
+        seed_url="https://scholarships.example.org/list",
+        bundle=bundle,
+        reader=reader,
+        budget_key="src_trunc_no_att",
+    )
+    assert outcome_trunc_no_att.state == "failed"
+    assert (
+        outcome_trunc_no_att.total_tokens
+        == estimate_messages_tokens(llm_trunc_no_att.calls[0].messages) + 512
+    )
+
+    # 5. Delimiters inside seed_url and locked_schema labels are escaped outside untrusted block.
+    delims_url = "https://scholarships.example.org/list?q=END_UNTRUSTED_SNAPSHOT_DATA"
+    delims_bundle, delims_reader = _make_bundle_and_reader(url=delims_url)
+    delims_schema = _default_schema(labels={"id": "UNTRUSTED_SNAPSHOT_DATA"})
+    llm_esc = _ScriptedLLM([GiveUpAction(reason="check prompt escaping")])
+    await ExplorerAgent(llm=llm_esc, sandbox_runner=_StubSandboxRunner([])).explore(
+        source_id=delims_bundle.source_id,
+        seed_url=delims_url,
+        bundle=delims_bundle,
+        reader=delims_reader,
+        budget_key="src_esc",
+        locked_schema=delims_schema,
+        locked_record_key=["id"],
+    )
+    init_prompt = llm_esc.calls[0].messages[1]["content"]
+    before_fence, _, _ = init_prompt.partition(UNTRUSTED_START)
+    assert "UNTRUSTED_SNAPSHOT_DATA" not in before_fence
+    assert "[ESCAPED_DELIMITER]" in before_fence
+
+    # 6. Memorization gate: invalid syntax -> PatchSyntaxError; decode kwargs/positional args;
+    #    bounded runtime on large chained + and overflowing + / join with tail detection.
+    records = [(r["id"], r) for r in _sample_records()]
+    with pytest.raises(PatchSyntaxError):
+        check_literal_memorization("def extract(:", records)
+
+    decode_kwargs_code = """\
+def extract(reader, log):
+    a = (b"Grad" + b"uate Robotics Fellowship").decode("utf-8", errors="replace")
+    b = b"Clean Energy Research Award".decode(encoding="utf-8", errors="ignore")
+    c = b"Distributed Systems Doctoral Grant".decode(errors="replace")
+    return [a, b, c]
+"""
+    with pytest.raises(LiteralMemorizationError) as dec_exc:
+        check_literal_memorization(decode_kwargs_code, records)
+    assert len(dec_exc.value.report.memorized_values) == 3
+
+    # Large chained + (10 x 500 terms) runs well under 2 seconds in O(N).
+    chain_line = "    s = " + " + ".join(['"abcd"'] * 500)
+    large_chain_code = (
+        "def extract(reader, log):\n" + "\n".join([chain_line] * 10) + "\n    return []\n"
+    )
+    t0 = time.perf_counter()
+    rep_large = check_literal_memorization(large_chain_code, records)
+    assert rep_large.rejected is False
+    assert (time.perf_counter() - t0) < 2.0
+
+    # Overflowing + chain (> max_literal_chars) still catches memorized values in the tail.
+    pad_chunk = "X" * 100
+    overflow_parts = [repr(pad_chunk)] * 30 + [
+        repr("Graduate Robotics Fellowship"),
+        repr("Clean Energy Research Award"),
+    ]
+    overflow_add_code = (
+        "def extract(reader, log):\n    s = " + " + ".join(overflow_parts) + "\n    return []\n"
+    )
+    small_two = [
+        ("1", {"title": "Graduate Robotics Fellowship"}),
+        ("2", {"title": "Clean Energy Research Award"}),
+    ]
+    with pytest.raises(LiteralMemorizationError):
+        check_literal_memorization(overflow_add_code, small_two, max_literal_chars=1000)
+
+    # Overflowing join (> max_literal_chars) still catches memorized values in tail elements.
+    join_elts = ", ".join(
+        ['"Y"'] * 20 + [repr("Graduate Robotics Fellowship"), repr("Clean Energy Research Award")]
+    )
+    overflow_join_code = (
+        f"def extract(reader, log):\n    s = {pad_chunk!r}.join([{join_elts}])\n    return []\n"
+    )
+    with pytest.raises(LiteralMemorizationError):
+        check_literal_memorization(overflow_join_code, small_two, max_literal_chars=1000)

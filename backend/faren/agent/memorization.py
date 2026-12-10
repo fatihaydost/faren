@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import math
 import unicodedata
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -39,10 +40,14 @@ def _normalize_text(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).strip().split()).lower()
 
 
-def _decode_bytes_safe(raw: bytes, encoding: str = "utf-8") -> str:
+def _decode_bytes_safe(
+    raw: bytes,
+    encoding: str = "utf-8",
+    errors: str = "replace",
+) -> str:
     try:
-        return raw.decode(encoding, errors="replace")
-    except (LookupError, ValueError):
+        return raw.decode(encoding, errors=errors)
+    except (LookupError, UnicodeError, ValueError):
         return raw.decode("utf-8", errors="replace")
 
 
@@ -62,6 +67,101 @@ class LiteralMemorizationError(ModelCorrectableError):
     def __init__(self, message: str, *, report: MemorizationReport) -> None:
         self.report: MemorizationReport = report
         super().__init__(message)
+
+
+@dataclass(slots=True)
+class _FoldedStr:
+    """Lazy rope-like accumulator for ``str`` literals avoiding O(N^2) concatenation."""
+
+    parts: deque[str]
+    total_len: int
+
+    def materialize(self) -> str:
+        if not self.parts:
+            return ""
+        if len(self.parts) == 1:
+            return self.parts[0]
+        joined = "".join(self.parts)
+        self.parts = deque((joined,))
+        return joined
+
+
+@dataclass(slots=True)
+class _FoldedBytes:
+    """Lazy rope-like accumulator for ``bytes`` literals avoiding O(N^2) concatenation."""
+
+    parts: deque[bytes]
+    total_len: int
+
+    def materialize(self) -> bytes:
+        if not self.parts:
+            return b""
+        if len(self.parts) == 1:
+            return self.parts[0]
+        joined = b"".join(self.parts)
+        self.parts = deque((joined,))
+        return joined
+
+
+_FoldedValue = _FoldedStr | _FoldedBytes
+
+
+def _merge_str_deques(left: _FoldedStr, right: _FoldedStr) -> _FoldedStr:
+    if len(left.parts) >= len(right.parts):
+        left.parts.extend(right.parts)
+        return _FoldedStr(left.parts, left.total_len + right.total_len)
+    right.parts.extendleft(reversed(left.parts))
+    return _FoldedStr(right.parts, left.total_len + right.total_len)
+
+
+def _merge_bytes_deques(left: _FoldedBytes, right: _FoldedBytes) -> _FoldedBytes:
+    if len(left.parts) >= len(right.parts):
+        left.parts.extend(right.parts)
+        return _FoldedBytes(left.parts, left.total_len + right.total_len)
+    right.parts.extendleft(reversed(left.parts))
+    return _FoldedBytes(right.parts, left.total_len + right.total_len)
+
+
+def _append_str_prefix(target: _FoldedStr, source: _FoldedStr, remaining: int) -> _FoldedStr:
+    if remaining <= 0:
+        return target
+    taken = 0
+    for piece in source.parts:
+        if taken >= remaining:
+            break
+        need = remaining - taken
+        if len(piece) <= need:
+            target.parts.append(piece)
+            taken += len(piece)
+        else:
+            target.parts.append(piece[:need])
+            taken += need
+            break
+    target.total_len += taken
+    return target
+
+
+def _append_bytes_prefix(
+    target: _FoldedBytes,
+    source: _FoldedBytes,
+    remaining: int,
+) -> _FoldedBytes:
+    if remaining <= 0:
+        return target
+    taken = 0
+    for piece in source.parts:
+        if taken >= remaining:
+            break
+        need = remaining - taken
+        if len(piece) <= need:
+            target.parts.append(piece)
+            taken += len(piece)
+        else:
+            target.parts.append(piece[:need])
+            taken += need
+            break
+    target.total_len += taken
+    return target
 
 
 def _bounded_str_join(sep: str, parts: Sequence[str], max_chars: int) -> str:
@@ -104,7 +204,7 @@ def _flush_fstring_run(
     run_parts: list[str],
     run_child_ids: list[int],
     flushed_runs: list[str],
-    absorbed: set[int],
+    folded: dict[int, _FoldedValue],
     max_literal_chars: int,
 ) -> None:
     if not run_parts:
@@ -112,11 +212,52 @@ def _flush_fstring_run(
     total_len = sum(len(part) for part in run_parts)
     if total_len <= max_literal_chars:
         flushed_runs.append("".join(run_parts))
-        absorbed.update(run_child_ids)
+        for cid in run_child_ids:
+            folded.pop(cid, None)
     else:
         flushed_runs.append(_bounded_str_join("", run_parts, max_literal_chars))
     run_parts.clear()
     run_child_ids.clear()
+
+
+def _parse_decode_call_args(
+    node: ast.Call,
+    folded: dict[int, _FoldedValue],
+) -> tuple[str, str] | None:
+    """Resolve constant ``encoding`` and ``errors`` args for ``bytes.decode(...)``."""
+    if len(node.args) > 2 or len(node.args) + len(node.keywords) > 2:
+        return None
+
+    encoding_expr: ast.expr | None = node.args[0] if len(node.args) >= 1 else None
+    errors_expr: ast.expr | None = node.args[1] if len(node.args) >= 2 else None
+
+    for kw in node.keywords:
+        if kw.arg == "encoding":
+            if encoding_expr is not None:
+                return None
+            encoding_expr = kw.value
+        elif kw.arg == "errors":
+            if errors_expr is not None:
+                return None
+            errors_expr = kw.value
+        else:
+            return None
+
+    encoding = "utf-8"
+    if encoding_expr is not None:
+        enc_val = folded.get(id(encoding_expr))
+        if not isinstance(enc_val, _FoldedStr):
+            return None
+        encoding = enc_val.materialize()
+
+    errors = "replace"
+    if errors_expr is not None:
+        err_val = folded.get(id(errors_expr))
+        if not isinstance(err_val, _FoldedStr):
+            return None
+        errors = err_val.materialize()
+
+    return encoding, errors
 
 
 def _collect_folded_literals(
@@ -125,8 +266,7 @@ def _collect_folded_literals(
     max_literal_chars: int = MAX_FOLDED_LITERAL_CHARS,
 ) -> list[str]:
     """Iteratively fold string/bytes constants, ``+`` chains, f-strings, and constant ``join``s."""
-    folded: dict[int, str | bytes] = {}
-    absorbed: set[int] = set()
+    folded: dict[int, _FoldedValue] = {}
     extra_literals: list[str] = []
 
     stack: list[tuple[ast.AST, bool]] = [(tree, False)]
@@ -143,9 +283,11 @@ def _collect_folded_literals(
 
         if isinstance(node, ast.Constant):
             if isinstance(node.value, str):
-                folded[node_id] = node.value[:max_literal_chars]
+                piece = node.value[:max_literal_chars]
+                folded[node_id] = _FoldedStr(deque((piece,)), len(piece))
             elif isinstance(node.value, bytes):
-                folded[node_id] = node.value[:max_literal_chars]
+                bpiece = node.value[:max_literal_chars]
+                folded[node_id] = _FoldedBytes(deque((bpiece,)), len(bpiece))
             continue
 
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
@@ -153,24 +295,25 @@ def _collect_folded_literals(
             right_id = id(node.right)
             left_val = folded.get(left_id)
             right_val = folded.get(right_id)
-            if isinstance(left_val, str) and isinstance(right_val, str):
-                if len(left_val) + len(right_val) <= max_literal_chars:
-                    folded[node_id] = left_val + right_val
-                    absorbed.add(left_id)
-                    absorbed.add(right_id)
-                elif len(left_val) >= max_literal_chars:
-                    folded[node_id] = left_val
+            if isinstance(left_val, _FoldedStr) and isinstance(right_val, _FoldedStr):
+                folded.pop(left_id, None)
+                if left_val.total_len + right_val.total_len <= max_literal_chars:
+                    folded.pop(right_id, None)
+                    folded[node_id] = _merge_str_deques(left_val, right_val)
                 else:
-                    folded[node_id] = left_val + right_val[: max_literal_chars - len(left_val)]
-            elif isinstance(left_val, bytes) and isinstance(right_val, bytes):
-                if len(left_val) + len(right_val) <= max_literal_chars:
-                    folded[node_id] = left_val + right_val
-                    absorbed.add(left_id)
-                    absorbed.add(right_id)
-                elif len(left_val) >= max_literal_chars:
-                    folded[node_id] = left_val
+                    # Keep right_id in folded so tail content past max_literal_chars stays visible.
+                    folded[node_id] = _append_str_prefix(
+                        left_val, right_val, max_literal_chars - left_val.total_len
+                    )
+            elif isinstance(left_val, _FoldedBytes) and isinstance(right_val, _FoldedBytes):
+                folded.pop(left_id, None)
+                if left_val.total_len + right_val.total_len <= max_literal_chars:
+                    folded.pop(right_id, None)
+                    folded[node_id] = _merge_bytes_deques(left_val, right_val)
                 else:
-                    folded[node_id] = left_val + right_val[: max_literal_chars - len(left_val)]
+                    folded[node_id] = _append_bytes_prefix(
+                        left_val, right_val, max_literal_chars - left_val.total_len
+                    )
             continue
 
         if isinstance(node, ast.JoinedStr):
@@ -196,23 +339,24 @@ def _collect_folded_literals(
                 ):
                     inner_id = id(item.value)
                     inner_val = folded.get(inner_id)
-                    if isinstance(inner_val, str):
-                        run_parts.append(inner_val)
+                    if isinstance(inner_val, _FoldedStr):
+                        run_parts.append(inner_val.materialize())
                         run_child_ids.append(inner_id)
                     else:
                         all_constant = False
                         _flush_fstring_run(
-                            run_parts, run_child_ids, flushed_runs, absorbed, max_literal_chars
+                            run_parts, run_child_ids, flushed_runs, folded, max_literal_chars
                         )
                 else:
                     all_constant = False
                     _flush_fstring_run(
-                        run_parts, run_child_ids, flushed_runs, absorbed, max_literal_chars
+                        run_parts, run_child_ids, flushed_runs, folded, max_literal_chars
                     )
 
-            _flush_fstring_run(run_parts, run_child_ids, flushed_runs, absorbed, max_literal_chars)
+            _flush_fstring_run(run_parts, run_child_ids, flushed_runs, folded, max_literal_chars)
             if all_constant:
-                folded[node_id] = flushed_runs[0] if flushed_runs else ""
+                combined_fstr = flushed_runs[0] if flushed_runs else ""
+                folded[node_id] = _FoldedStr(deque((combined_fstr,)), len(combined_fstr))
             else:
                 extra_literals.extend(flushed_runs)
             continue
@@ -229,89 +373,92 @@ def _collect_folded_literals(
                 and isinstance(node.args[0], (ast.List, ast.Tuple))
             ):
                 elts = node.args[0].elts
-                if isinstance(recv_val, str):
+                if isinstance(recv_val, _FoldedStr):
                     str_parts: list[str] = []
                     elt_ids: list[int] = []
                     all_folded = True
                     for elt in elts:
                         elt_val = folded.get(id(elt))
-                        if isinstance(elt_val, str):
-                            str_parts.append(elt_val)
+                        if isinstance(elt_val, _FoldedStr):
+                            str_parts.append(elt_val.materialize())
                             elt_ids.append(id(elt))
                         else:
                             all_folded = False
                             break
                     if all_folded:
+                        sep_str = recv_val.materialize()
                         if not str_parts:
-                            folded[node_id] = ""
-                            absorbed.add(recv_id)
+                            folded.pop(recv_id, None)
+                            folded[node_id] = _FoldedStr(deque(("",)), 0)
                         else:
-                            est_len = sum(len(p) for p in str_parts) + len(recv_val) * (
+                            est_len = sum(len(p) for p in str_parts) + len(sep_str) * (
                                 len(str_parts) - 1
                             )
                             if est_len <= max_literal_chars:
-                                folded[node_id] = recv_val.join(str_parts)
-                                absorbed.add(recv_id)
-                                absorbed.update(elt_ids)
+                                joined_str = sep_str.join(str_parts)
+                                folded.pop(recv_id, None)
+                                for eid in elt_ids:
+                                    folded.pop(eid, None)
+                                folded[node_id] = _FoldedStr(deque((joined_str,)), len(joined_str))
                             else:
-                                folded[node_id] = _bounded_str_join(
-                                    recv_val, str_parts, max_literal_chars
+                                bounded_str = _bounded_str_join(
+                                    sep_str, str_parts, max_literal_chars
                                 )
-                elif isinstance(recv_val, bytes):
+                                folded[node_id] = _FoldedStr(
+                                    deque((bounded_str,)), len(bounded_str)
+                                )
+                elif isinstance(recv_val, _FoldedBytes):
                     bytes_parts: list[bytes] = []
                     elt_ids = []
                     all_folded = True
                     for elt in elts:
                         elt_val = folded.get(id(elt))
-                        if isinstance(elt_val, bytes):
-                            bytes_parts.append(elt_val)
+                        if isinstance(elt_val, _FoldedBytes):
+                            bytes_parts.append(elt_val.materialize())
                             elt_ids.append(id(elt))
                         else:
                             all_folded = False
                             break
                     if all_folded:
+                        sep_bytes = recv_val.materialize()
                         if not bytes_parts:
-                            folded[node_id] = b""
-                            absorbed.add(recv_id)
+                            folded.pop(recv_id, None)
+                            folded[node_id] = _FoldedBytes(deque((b"",)), 0)
                         else:
-                            est_len = sum(len(p) for p in bytes_parts) + len(recv_val) * (
+                            est_len = sum(len(p) for p in bytes_parts) + len(sep_bytes) * (
                                 len(bytes_parts) - 1
                             )
                             if est_len <= max_literal_chars:
-                                folded[node_id] = recv_val.join(bytes_parts)
-                                absorbed.add(recv_id)
-                                absorbed.update(elt_ids)
-                            else:
-                                folded[node_id] = _bounded_bytes_join(
-                                    recv_val, bytes_parts, max_literal_chars
+                                joined_bytes = sep_bytes.join(bytes_parts)
+                                folded.pop(recv_id, None)
+                                for eid in elt_ids:
+                                    folded.pop(eid, None)
+                                folded[node_id] = _FoldedBytes(
+                                    deque((joined_bytes,)), len(joined_bytes)
                                 )
-            elif (
-                attr == "decode"
-                and isinstance(recv_val, bytes)
-                and not node.keywords
-                and len(node.args) <= 1
-            ):
-                encoding = "utf-8"
-                can_fold_decode = True
-                if len(node.args) == 1:
-                    arg_val = folded.get(id(node.args[0]))
-                    if isinstance(arg_val, str):
-                        encoding = arg_val
-                    else:
-                        can_fold_decode = False
-                if can_fold_decode:
-                    decoded = _decode_bytes_safe(recv_val, encoding)
-                    folded[node_id] = decoded[:max_literal_chars]
-                    absorbed.add(recv_id)
+                            else:
+                                bounded_bytes = _bounded_bytes_join(
+                                    sep_bytes, bytes_parts, max_literal_chars
+                                )
+                                folded[node_id] = _FoldedBytes(
+                                    deque((bounded_bytes,)), len(bounded_bytes)
+                                )
+            elif attr == "decode" and isinstance(recv_val, _FoldedBytes):
+                decode_args = _parse_decode_call_args(node, folded)
+                if decode_args is not None:
+                    encoding, errors = decode_args
+                    decoded = _decode_bytes_safe(recv_val.materialize(), encoding, errors)[
+                        :max_literal_chars
+                    ]
+                    folded.pop(recv_id, None)
+                    folded[node_id] = _FoldedStr(deque((decoded,)), len(decoded))
 
     literals: list[str] = []
-    for nid, val in folded.items():
-        if nid in absorbed:
-            continue
-        if isinstance(val, bytes):
-            literals.append(_decode_bytes_safe(val))
+    for val in folded.values():
+        if isinstance(val, _FoldedBytes):
+            literals.append(_decode_bytes_safe(val.materialize()))
         else:
-            literals.append(val)
+            literals.append(val.materialize())
     literals.extend(extra_literals)
     return literals
 
@@ -357,8 +504,11 @@ def check_literal_memorization(
         )
 
     raw_literals = _collect_folded_literals(tree, max_literal_chars=literal_cap)
+    unique_raw_literals = dict.fromkeys(raw_literals)
     normalized_literals = tuple(
-        {norm for lit in raw_literals if len(norm := _normalize_text(lit)) >= min_chars}
+        dict.fromkeys(
+            norm for lit in unique_raw_literals if len(norm := _normalize_text(lit)) >= min_chars
+        )
     )
 
     memorized = tuple(
