@@ -18,6 +18,7 @@ ResponseFormatMode = Literal["json_object", "json_schema", "prompt_fenced"]
 AttemptStatus = Literal[
     "ok",
     "rate_limited",
+    "rate_limited_local",
     "server_error",
     "timeout",
     "connection_error",
@@ -226,6 +227,14 @@ class LLMRouterError(Exception):
     """Base exception for all LLMRouter failures."""
 
 
+class LLMBudgetPersistenceError(LLMRouterError):
+    """Raised when token budget reservation or settlement fails at the persistence layer."""
+
+
+class LLMValidatorTimeoutError(LLMRouterError, TimeoutError):
+    """Raised when an async validator exceeds the remaining LLM call deadline."""
+
+
 class BudgetExceededError(LLMRouterError):
     """Raised before any network call when a token reservation exceeds daily_limit."""
 
@@ -312,10 +321,12 @@ __all__ = [
     "AttemptStatus",
     "BudgetExceededError",
     "CircuitBreakerConfig",
+    "LLMBudgetPersistenceError",
     "LLMChainExhaustedError",
     "LLMRouterError",
     "LLMTruncationError",
     "LLMValidationError",
+    "LLMValidatorTimeoutError",
     "ModelTarget",
     "ProviderKind",
     "ResponseFormatMode",

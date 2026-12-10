@@ -8,8 +8,11 @@ host code under ``backend/faren/sandbox/`` stays completely free of ``subprocess
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import re
+import stat
+import tempfile
 from collections.abc import Coroutine, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -19,7 +22,9 @@ from typing import Any
 FAREN_SANDBOX_IMAGE_ENV: str = "FAREN_SANDBOX_IMAGE"
 FAREN_SANDBOX_IMAGE_DIGEST_ENV: str = "FAREN_SANDBOX_IMAGE_DIGEST"
 DEFAULT_SANDBOX_IMAGE_REPO: str = "faren-sandbox"
+SANDBOX_IMAGE_ID_FILENAME: str = "sandbox-image-id"
 SANDBOX_IMAGE_DIR: Path = Path(__file__).resolve().parent / "image"
+_MAX_IMAGE_ID_FILE_BYTES: int = 256
 
 APPROVED_LICENSES: frozenset[str] = frozenset(
     {
@@ -234,12 +239,86 @@ def _validate_image_tag(tag: str) -> str:
     return cleaned
 
 
+def write_persisted_sandbox_image_id(path: Path, image_id: str) -> Path:
+    """Atomically persist a validated sandbox Image ID (``sha256:<64-hex>``) to ``path``."""
+    if not isinstance(path, Path):
+        raise TypeError(f"path must be a Path, got {type(path).__name__}")
+    cleaned = image_id.strip() if isinstance(image_id, str) else ""
+    if not re.fullmatch(_IMAGE_ID_PATTERN, cleaned):
+        raise ValueError(
+            f"Invalid Docker Image ID {image_id!r}; expected immutable sha256:<64 lowercase hex>"
+        )
+    if path.is_symlink():
+        raise ValueError(f"Refusing to write sandbox Image ID through symlink: {path}")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".sandbox-image-id.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        try:
+            os.fchmod(fd, 0o644)
+            os.write(fd, f"{cleaned}\n".encode("ascii"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def read_persisted_sandbox_image_id(path: Path) -> str | None:
+    """Read persisted sandbox Image ID from ``path`` (``None`` if absent; fail-closed if bad)."""
+    if not isinstance(path, Path):
+        raise TypeError(f"path must be a Path, got {type(path).__name__}")
+
+    flags = os.O_RDONLY | os.O_CLOEXEC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"Refusing to read symlinked sandbox Image ID file: {path}") from exc
+        raise ValueError(f"Failed to read persisted sandbox Image ID from {path}: {exc}") from exc
+
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing to read non-regular sandbox Image ID file: {path}")
+        raw = os.read(fd, _MAX_IMAGE_ID_FILE_BYTES + 1)
+    finally:
+        os.close(fd)
+
+    if len(raw) > _MAX_IMAGE_ID_FILE_BYTES:
+        raise ValueError(f"Persisted sandbox Image ID file {path} exceeds maximum length")
+    try:
+        text = raw.decode("ascii").strip()
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Persisted sandbox Image ID file {path} contains invalid bytes") from exc
+
+    if not re.fullmatch(_IMAGE_ID_PATTERN, text):
+        raise ValueError(
+            f"Persisted sandbox Image ID in {path} is invalid ({text!r}); "
+            "expected immutable sha256:<64 lowercase hex>"
+        )
+    return text
+
+
 def build_sandbox_image(
     *,
     tag: str | None = None,
     also_tag_latest: bool = True,
     no_cache: bool = False,
     docker_bin: str | None = None,
+    persist_image_id_path: Path | None = None,
     build_timeout_s: float = DEFAULT_DOCKER_BUILD_TIMEOUT_S,
     inspect_timeout_s: float = DEFAULT_DOCKER_INSPECT_TIMEOUT_S,
 ) -> BuiltSandboxImage:
@@ -325,7 +404,16 @@ def build_sandbox_image(
 
         return BuiltSandboxImage(tag=resolved_tag, image_id=image_id)
 
-    return _run_coro_sync(_build_and_inspect())
+    built = _run_coro_sync(_build_and_inspect())
+    if persist_image_id_path is not None:
+        try:
+            write_persisted_sandbox_image_id(persist_image_id_path, built.image_id)
+        except (OSError, ValueError) as exc:
+            raise SandboxImageBuildError(
+                f"Built image {built.tag!r} ({built.image_id}) but failed to persist Image ID to "
+                f"{persist_image_id_path}: {exc}"
+            ) from exc
+    return built
 
 
 __all__ = [
@@ -337,11 +425,14 @@ __all__ = [
     "FAREN_SANDBOX_IMAGE_DIGEST_ENV",
     "FAREN_SANDBOX_IMAGE_ENV",
     "SANDBOX_IMAGE_DIR",
+    "SANDBOX_IMAGE_ID_FILENAME",
     "BuiltSandboxImage",
     "SandboxImageBuildError",
     "build_sandbox_image",
     "is_approved_license",
     "normalize_package_name",
+    "read_persisted_sandbox_image_id",
     "resolve_default_image_tag",
     "validate_license_allowlist",
+    "write_persisted_sandbox_image_id",
 ]

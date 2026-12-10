@@ -1,0 +1,214 @@
+"""Secret redaction utilities and handler/log-record-factory filters for Faren LLM calls (b1)."""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import traceback
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any
+
+REDACTED_TOKEN: str = "[REDACTED]"
+
+_BEARER_TOKEN_RE: re.Pattern[str] = re.compile(
+    r"(?i)\b(Bearer\s+)(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
+    r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])+"
+)
+# Quoted JSON/dict repr forms (e.g. {"x-api-key": "secret"}, {'Authorization': 'Basic ...'}).
+_SECRET_HEADER_QUOTED_RE: re.Pattern[str] = re.compile(
+    r"(?i)(?P<kq>['\"]?)(?P<name>authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
+    r"(?P=kq)(?P<sep>\s*[:=]\s*)(?P<vq>['\"])(?P<scheme>(?:Bearer|Basic)\s+)?"
+    r"(?!\[REDACTED\](?P=vq))(?P<val>[^'\"\\\r\n]+)(?P=vq)"
+)
+# Unquoted HTTP header / kv forms (e.g. Authorization: Basic ..., X-API-Key: ..., x-auth-token=...).
+_SECRET_HEADER_UNQUOTED_RE: re.Pattern[str] = re.compile(
+    r"(?i)\b(?P<prefix>(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
+    r"\s*[:=]\s*(?:(?:Bearer|Basic)\s+)?)"
+    r"(?!\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
+    r"(?:(?:\[REDACTED\])|[^\s'\"`,;}\])<>])+"
+)
+_PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
+    r"(?<![A-Za-z0-9._-])"
+    r"(?:sk-or-v1-[A-Za-z0-9._-]+|sk-or-[A-Za-z0-9._-]+|sk-proj-[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{20,})"
+)
+
+_FACTORY_LOCK = threading.Lock()
+_ACTIVE_FACTORY_SECRETS: dict[int, tuple[str, ...]] = {}
+_NEXT_FACTORY_TOKEN: int = 0
+_ORIGINAL_LOG_RECORD_FACTORY: Callable[..., logging.LogRecord] | None = None
+_INSTALLED_LOG_RECORD_FACTORY: Callable[..., logging.LogRecord] | None = None
+
+
+def _normalize_secrets(secrets: Iterable[str]) -> tuple[str, ...]:
+    unique = {
+        secret
+        for secret in secrets
+        if isinstance(secret, str) and secret.strip() != "" and secret != REDACTED_TOKEN
+    }
+    return tuple(sorted(unique, key=len, reverse=True))
+
+
+def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
+    """Scrub explicit secrets, Bearer tokens, and OpenRouter/OpenAI key patterns from ``text``."""
+    if not text:
+        return text
+
+    scrubbed = text
+    sorted_secrets = _normalize_secrets(secrets)
+    if sorted_secrets:
+        # Include REDACTED_TOKEN in the longest-first alternation so repeated passes stay
+        # idempotent even when a short secret (e.g. "RED", "ACT") is a substring of "[REDACTED]".
+        alternation_tokens = sorted((REDACTED_TOKEN, *sorted_secrets), key=len, reverse=True)
+        pattern = re.compile("|".join(re.escape(token) for token in alternation_tokens))
+        scrubbed = pattern.sub(lambda _match: REDACTED_TOKEN, scrubbed)
+
+    def _replace_quoted_secret(match: re.Match[str]) -> str:
+        kq = match.group("kq")
+        vq = match.group("vq")
+        scheme = match.group("scheme") or ""
+        return f"{kq}{match.group('name')}{kq}{match.group('sep')}{vq}{scheme}{REDACTED_TOKEN}{vq}"
+
+    scrubbed = _SECRET_HEADER_QUOTED_RE.sub(_replace_quoted_secret, scrubbed)
+    scrubbed = _SECRET_HEADER_UNQUOTED_RE.sub(rf"\g<prefix>{REDACTED_TOKEN}", scrubbed)
+    scrubbed = _BEARER_TOKEN_RE.sub(rf"\1{REDACTED_TOKEN}", scrubbed)
+    scrubbed = _PROVIDER_KEY_RE.sub(REDACTED_TOKEN, scrubbed)
+    return scrubbed
+
+
+def _scrub_log_record(record: logging.LogRecord, secrets: Sequence[str]) -> logging.LogRecord:
+    """Scrub ``record.msg``, ``record.args``, ``record.exc_text``, and ``record.stack_info``."""
+    try:
+        rendered = record.getMessage()
+    except Exception:
+        rendered = str(record.msg)
+    scrubbed_msg = redact_secrets(rendered, secrets)
+    record.msg = scrubbed_msg
+    record.args = None
+    if isinstance(getattr(record, "message", None), str):
+        record.message = scrubbed_msg
+
+    if record.exc_text:
+        record.exc_text = redact_secrets(record.exc_text, secrets)
+        record.exc_info = None
+    elif record.exc_info and isinstance(record.exc_info, tuple) and record.exc_info[0] is not None:
+        exc_type, exc_value, exc_tb = record.exc_info
+        formatted_exc = "".join(traceback.format_exception(exc_type, exc_value, exc_tb)).rstrip(
+            "\n"
+        )
+        record.exc_text = redact_secrets(formatted_exc, secrets)
+        record.exc_info = None
+
+    if isinstance(record.stack_info, str):
+        record.stack_info = redact_secrets(record.stack_info, secrets)
+
+    return record
+
+
+class SecretRedactionFilter(logging.Filter):
+    """Logging filter that scrubs secrets from log messages, args, and tracebacks in place."""
+
+    def __init__(self, secrets: Iterable[str] = (), name: str = "") -> None:
+        super().__init__(name)
+        self._lock = threading.Lock()
+        self._secrets: set[str] = set(_normalize_secrets(secrets))
+
+    def add_secrets(self, secrets: Iterable[str]) -> None:
+        """Register additional explicit secret strings for redaction."""
+        normalized = _normalize_secrets(secrets)
+        if not normalized:
+            return
+        with self._lock:
+            self._secrets.update(normalized)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Scrub secrets from ``record`` and always allow the redacted record through."""
+        with self._lock:
+            snapshot = tuple(self._secrets)
+        _scrub_log_record(record, snapshot)
+        return True
+
+
+def install_secret_redaction_on_handler(
+    handler: logging.Handler,
+    secrets: Iterable[str],
+) -> SecretRedactionFilter:
+    """Attach (or update) a ``SecretRedactionFilter`` on ``handler`` so child loggers are scrubbed.
+
+    In Python's ``logging`` module, logger-level filters do not run for records propagated from
+    child loggers (e.g. ``openai._base_client``, ``httpx._client``); attaching to the handler
+    ensures every propagated record is redacted before formatting/output.
+    """
+    for existing in handler.filters:
+        if isinstance(existing, SecretRedactionFilter):
+            existing.add_secrets(secrets)
+            return existing
+
+    redaction_filter = SecretRedactionFilter(secrets)
+    handler.addFilter(redaction_filter)
+    return redaction_filter
+
+
+def install_log_record_redaction(secrets: Iterable[str]) -> Callable[[], None]:
+    """Wrap ``logging.setLogRecordFactory`` to scrub all ``LogRecord``s process-wide (b1).
+
+    Returns an idempotent uninstall callback that removes this registration's secrets and
+    restores the original log-record factory once no registrations remain active.
+    """
+    global _NEXT_FACTORY_TOKEN
+    global _ORIGINAL_LOG_RECORD_FACTORY
+    global _INSTALLED_LOG_RECORD_FACTORY
+
+    normalized = _normalize_secrets(secrets)
+
+    with _FACTORY_LOCK:
+        token = _NEXT_FACTORY_TOKEN
+        _NEXT_FACTORY_TOKEN += 1
+        _ACTIVE_FACTORY_SECRETS[token] = normalized
+
+        current_factory = logging.getLogRecordFactory()
+        if (
+            _INSTALLED_LOG_RECORD_FACTORY is None
+            or current_factory is not _INSTALLED_LOG_RECORD_FACTORY
+        ):
+            base_factory = current_factory
+            _ORIGINAL_LOG_RECORD_FACTORY = base_factory
+
+            def _redacting_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+                record = base_factory(*args, **kwargs)
+                with _FACTORY_LOCK:
+                    all_secrets = [
+                        secret
+                        for secret_group in _ACTIVE_FACTORY_SECRETS.values()
+                        for secret in secret_group
+                    ]
+                return _scrub_log_record(record, all_secrets)
+
+            _INSTALLED_LOG_RECORD_FACTORY = _redacting_factory
+            logging.setLogRecordFactory(_redacting_factory)
+
+    def uninstall() -> None:
+        global _ORIGINAL_LOG_RECORD_FACTORY
+        global _INSTALLED_LOG_RECORD_FACTORY
+
+        with _FACTORY_LOCK:
+            _ACTIVE_FACTORY_SECRETS.pop(token, None)
+            if not _ACTIVE_FACTORY_SECRETS and _INSTALLED_LOG_RECORD_FACTORY is not None:
+                if (
+                    logging.getLogRecordFactory() is _INSTALLED_LOG_RECORD_FACTORY
+                    and _ORIGINAL_LOG_RECORD_FACTORY is not None
+                ):
+                    logging.setLogRecordFactory(_ORIGINAL_LOG_RECORD_FACTORY)
+                _INSTALLED_LOG_RECORD_FACTORY = None
+                _ORIGINAL_LOG_RECORD_FACTORY = None
+
+    return uninstall
+
+
+__all__ = [
+    "REDACTED_TOKEN",
+    "SecretRedactionFilter",
+    "install_log_record_redaction",
+    "install_secret_redaction_on_handler",
+    "redact_secrets",
+]
