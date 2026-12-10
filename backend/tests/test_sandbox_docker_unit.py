@@ -1,16 +1,23 @@
-"""L1 unit tests for DockerSandboxConfig and pure ADR-001 build_docker_argv."""
+"""L1 unit tests for DockerSandboxConfig, ADR-001 build_docker_argv, and run_dir staging."""
 
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
+import stat
+from dataclasses import FrozenInstanceError
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
+from faren.sandbox.base import SnapshotReader
 from faren.sandbox.docker_config import (
+    CONTAINER_NAME_PREFIX,
     CONTAINER_UID_GID,
     DEFAULT_DOCKER_CPUS,
     DEFAULT_DOCKER_FSIZE_BYTES,
@@ -31,6 +38,17 @@ from faren.sandbox.image_builder import (
     FAREN_SANDBOX_IMAGE_DIGEST_ENV,
     FAREN_SANDBOX_IMAGE_ENV,
 )
+from faren.sandbox.run_dir import (
+    IN_DIR_MODE,
+    IN_FILE_MODE,
+    MANIFEST_SCHEMA_VERSION,
+    OUT_FILE_MODE,
+    RUN_DIR_MODE,
+    StagedRunDir,
+    cleanup_run_dir,
+    prepare_run_dir,
+)
+from faren.sources.models import CapturedXHR, SnapshotBundle, SnapshotDoc
 
 _VALID_IMAGE_ID = "sha256:" + "a" * 64
 _OTHER_IMAGE_ID = "sha256:" + "b" * 64
@@ -357,3 +375,429 @@ def test_docker_sandbox_config_immutability_validation_and_from_env(tmp_path: Pa
         params: dict[str, Any] = {"run_base_dir": run_base_dir, **invalid_kwargs}
         with pytest.raises(ValidationError):
             DockerSandboxConfig(**params)
+
+
+def _make_nested_bundle_and_reader() -> tuple[SnapshotBundle, SnapshotReader, bytes, bytes]:
+    html_bytes = "<h1>Burslar</h1><p>Merhaba Dünya</p>".encode()
+    xhr_bytes = json.dumps({"items": [{"id": "xhr-1", "title": "Merit Grant"}]}).encode("utf-8")
+    xhr = CapturedXHR(
+        url="https://example.org/api/v1/items.json",
+        method="POST",
+        status_code=200,
+        content_type="application/json; charset=utf-8",
+        body_sha256=hashlib.sha256(xhr_bytes).hexdigest(),
+        raw_bytes_path="xhr/api/v1/items.json",
+    )
+    doc = SnapshotDoc(
+        url="https://example.org/announcements/2026",
+        content_type="text/html; charset=utf-8",
+        status_code=200,
+        sha256=hashlib.sha256(html_bytes).hexdigest(),
+        raw_bytes_path="pages/2026/doc_000.html",
+        captured_xhr=[xhr],
+    )
+    bundle = SnapshotBundle(
+        bundle_id="bnd_stage_001",
+        source_id="src_stage_001",
+        fetched_at=datetime(2026, 12, 9, 22, 0, 0, tzinfo=UTC),
+        documents=[doc],
+    )
+    reader = SnapshotReader.from_mapping(
+        bundle,
+        {
+            "pages/2026/doc_000.html": html_bytes,
+            "xhr/api/v1/items.json": xhr_bytes,
+        },
+    )
+    return bundle, reader, html_bytes, xhr_bytes
+
+
+def test_prepare_run_dir_sets_adr001_r2_permissions_and_writes_manifest(tmp_path: Path) -> None:
+    """prepare_run_dir sets ADR-001 R2 modes despite strict umask and writes spec §3.2 manifest."""
+    assert MANIFEST_SCHEMA_VERSION == 1
+    assert RUN_DIR_MODE == 0o700
+    assert IN_DIR_MODE == 0o755
+    assert IN_FILE_MODE == 0o644
+    assert OUT_FILE_MODE == 0o666
+
+    bundle, reader, html_bytes, xhr_bytes = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    extractor_source = (
+        "def extract(reader, log):\n"
+        '    log("info", "ok")\n'
+        '    return [{"url": reader.bundle.documents[0].url}]\n'
+    )
+
+    # Set the strictest possible process umask (0o077) to prove explicit os.chmod is applied
+    # to every created directory and file so UID 10001 access never depends on host umask.
+    previous_umask = os.umask(0o077)
+    try:
+        staged = prepare_run_dir(
+            run_base_dir=run_base_dir,
+            run_id="run_stage_001",
+            extractor_source=extractor_source,
+            bundle=bundle,
+            reader=reader,
+            max_records=250,
+        )
+    finally:
+        os.umask(previous_umask)
+
+    try:
+        assert isinstance(staged, StagedRunDir)
+        assert staged.run_dir.parent == run_base_dir.resolve()
+        assert staged.run_dir.name.startswith(f"{CONTAINER_NAME_PREFIX}run_stage_001")
+        assert staged.in_dir == staged.run_dir / "in"
+        assert staged.files_dir == staged.in_dir / "files"
+        assert staged.manifest_path == staged.in_dir / "manifest.json"
+        assert staged.extractor_path == staged.in_dir / "extractor.py"
+        assert staged.output_path == staged.run_dir / "output.json"
+        assert staged.logs_path == staged.run_dir / "logs.jsonl"
+
+        with pytest.raises(FrozenInstanceError):
+            staged.run_dir = tmp_path  # type: ignore[misc]
+
+        # ADR-001 R2 permissions on run_dir, /in tree, snapshot files, and pre-created /out files.
+        staged_doc_path = staged.files_dir / "pages" / "2026" / "doc_000.html"
+        staged_xhr_path = staged.files_dir / "xhr" / "api" / "v1" / "items.json"
+
+        assert stat.S_IMODE(staged.run_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(staged.in_dir.stat().st_mode) == 0o755
+        assert stat.S_IMODE(staged.files_dir.stat().st_mode) == 0o755
+        assert stat.S_IMODE((staged.files_dir / "pages").stat().st_mode) == 0o755
+        assert stat.S_IMODE((staged.files_dir / "pages" / "2026").stat().st_mode) == 0o755
+        assert stat.S_IMODE((staged.files_dir / "xhr").stat().st_mode) == 0o755
+        assert stat.S_IMODE((staged.files_dir / "xhr" / "api").stat().st_mode) == 0o755
+        assert stat.S_IMODE((staged.files_dir / "xhr" / "api" / "v1").stat().st_mode) == 0o755
+
+        assert stat.S_IMODE(staged.manifest_path.stat().st_mode) == 0o644
+        assert stat.S_IMODE(staged.extractor_path.stat().st_mode) == 0o644
+        assert stat.S_IMODE(staged_doc_path.stat().st_mode) == 0o644
+        assert stat.S_IMODE(staged_xhr_path.stat().st_mode) == 0o644
+
+        assert stat.S_IMODE(staged.output_path.stat().st_mode) == 0o666
+        assert stat.S_IMODE(staged.logs_path.stat().st_mode) == 0o666
+        assert staged.output_path.read_bytes() == b""
+        assert staged.logs_path.read_bytes() == b""
+
+        # Staged file payloads match verbatim.
+        assert staged.extractor_path.read_text(encoding="utf-8") == extractor_source
+        assert staged_doc_path.read_bytes() == html_bytes
+        assert staged_xhr_path.read_bytes() == xhr_bytes
+
+        # manifest.json matches spec §3.2 and container harness schema verbatim.
+        manifest = json.loads(staged.manifest_path.read_text(encoding="utf-8"))
+        assert manifest == {
+            "schema_version": 1,
+            "bundle_id": "bnd_stage_001",
+            "source_id": "src_stage_001",
+            "fetched_at": "2026-12-09T22:00:00.000000Z",
+            "documents": [
+                {
+                    "url": "https://example.org/announcements/2026",
+                    "content_type": "text/html; charset=utf-8",
+                    "status_code": 200,
+                    "sha256": hashlib.sha256(html_bytes).hexdigest(),
+                    "raw_bytes_path": "pages/2026/doc_000.html",
+                    "captured_xhr": [
+                        {
+                            "url": "https://example.org/api/v1/items.json",
+                            "method": "POST",
+                            "status_code": 200,
+                            "content_type": "application/json; charset=utf-8",
+                            "body_sha256": hashlib.sha256(xhr_bytes).hexdigest(),
+                            "raw_bytes_path": "xhr/api/v1/items.json",
+                        }
+                    ],
+                }
+            ],
+            "max_records": 250,
+        }
+
+        # Staged run_dir integrates directly with build_docker_argv mount validation.
+        config = DockerSandboxConfig(run_base_dir=run_base_dir)
+        argv = build_docker_argv(
+            container_name=build_container_name("run_stage_001"),
+            verified_image_id=_VALID_IMAGE_ID,
+            run_dir=staged.run_dir,
+            config=config,
+        )
+        assert f"{staged.in_dir}:/in:ro" in argv
+        assert f"{staged.output_path}:/out/output.json:rw" in argv
+        assert f"{staged.logs_path}:/out/logs.jsonl:rw" in argv
+    finally:
+        cleanup_run_dir(staged.run_dir)
+
+    assert not staged.run_dir.exists()
+    # Second cleanup call on already-removed path is an idempotent best-effort no-op.
+    cleanup_run_dir(staged.run_dir)
+
+
+def test_prepare_run_dir_cleans_up_on_staging_failure_and_validates_inputs(tmp_path: Path) -> None:
+    """Staging failures clean up partial run_dirs; bad paths, inputs, and symlinks are blocked."""
+    bundle, reader, html_bytes, xhr_bytes = _make_nested_bundle_and_reader()
+    run_base_dir = tmp_path / "sandbox-runs"
+    extractor_source = "def extract(reader, log):\n    return []\n"
+
+    # 1. Missing snapshot bytes during copy (after first doc already staged) cleans up run_dir.
+    incomplete_reader = SnapshotReader.from_mapping(
+        bundle,
+        {"pages/2026/doc_000.html": html_bytes},
+    )
+    with pytest.raises(FileNotFoundError):
+        prepare_run_dir(
+            run_base_dir=run_base_dir,
+            run_id="run_missing_xhr",
+            extractor_source=extractor_source,
+            bundle=bundle,
+            reader=incomplete_reader,
+            max_records=100,
+        )
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # 2. Traversal raw_bytes_path (via model_construct) is rejected and cleaned up.
+    escape_marker = tmp_path / "escaped.txt"
+    for bad_rel_path in ("../escaped.txt", "/etc/passwd", "nested\\evil.bin", "a/../b.bin"):
+        bad_doc = SnapshotDoc.model_construct(
+            url="https://example.org/evil",
+            content_type="text/html",
+            status_code=200,
+            sha256="a" * 64,
+            raw_bytes_path=bad_rel_path,
+            captured_xhr=[],
+        )
+        bad_bundle = SnapshotBundle.model_construct(
+            bundle_id="bnd_evil",
+            source_id="src_evil",
+            fetched_at=datetime(2026, 12, 9, 22, 0, 0, tzinfo=UTC),
+            documents=[bad_doc],
+        )
+        raw_reader = SnapshotReader(bundle=bundle, bytes_loader=lambda _p: b"data")
+        object.__setattr__(raw_reader, "_bundle", bad_bundle)
+        with pytest.raises(ValueError, match="raw_bytes_path"):
+            prepare_run_dir(
+                run_base_dir=run_base_dir,
+                run_id="run_bad_path",
+                extractor_source=extractor_source,
+                bundle=bad_bundle,
+                reader=raw_reader,
+                max_records=100,
+            )
+    assert not escape_marker.exists()
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # 3. Conflicting file vs directory path in bundle fails cleanly and removes partial run_dir.
+    conflict_xhr = CapturedXHR(
+        url="https://example.org/api/conflict.json",
+        method="GET",
+        status_code=200,
+        content_type="application/json",
+        body_sha256=hashlib.sha256(xhr_bytes).hexdigest(),
+        raw_bytes_path="shared/node/child.json",
+    )
+    conflict_doc = SnapshotDoc(
+        url="https://example.org/conflict",
+        content_type="text/html",
+        status_code=200,
+        sha256=hashlib.sha256(html_bytes).hexdigest(),
+        raw_bytes_path="shared/node",
+        captured_xhr=[conflict_xhr],
+    )
+    conflict_bundle = SnapshotBundle(
+        bundle_id="bnd_conflict",
+        source_id="src_conflict",
+        fetched_at=datetime(2026, 12, 9, 22, 0, 0, tzinfo=UTC),
+        documents=[conflict_doc],
+    )
+    conflict_reader = SnapshotReader.from_mapping(
+        conflict_bundle,
+        {"shared/node": html_bytes, "shared/node/child.json": xhr_bytes},
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        prepare_run_dir(
+            run_base_dir=run_base_dir,
+            run_id="run_conflict",
+            extractor_source=extractor_source,
+            bundle=conflict_bundle,
+            reader=conflict_reader,
+            max_records=100,
+        )
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # Reverse conflict (directory created first, then file targeting same path) also fails cleanly.
+    rev_xhr = CapturedXHR(
+        url="https://example.org/api/rev-conflict.json",
+        method="GET",
+        status_code=200,
+        content_type="application/json",
+        body_sha256=hashlib.sha256(xhr_bytes).hexdigest(),
+        raw_bytes_path="shared/node",
+    )
+    rev_doc = SnapshotDoc(
+        url="https://example.org/rev-conflict",
+        content_type="text/html",
+        status_code=200,
+        sha256=hashlib.sha256(html_bytes).hexdigest(),
+        raw_bytes_path="shared/node/child.html",
+        captured_xhr=[rev_xhr],
+    )
+    rev_bundle = SnapshotBundle(
+        bundle_id="bnd_rev_conflict",
+        source_id="src_rev_conflict",
+        fetched_at=datetime(2026, 12, 9, 22, 0, 0, tzinfo=UTC),
+        documents=[rev_doc],
+    )
+    rev_reader = SnapshotReader.from_mapping(
+        rev_bundle,
+        {"shared/node/child.html": html_bytes, "shared/node": xhr_bytes},
+    )
+    with pytest.raises(ValueError, match="conflicts"):
+        prepare_run_dir(
+            run_base_dir=run_base_dir,
+            run_id="run_rev_conflict",
+            extractor_source=extractor_source,
+            bundle=rev_bundle,
+            reader=rev_reader,
+            max_records=100,
+        )
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # 4. Invalid run_id, extractor_source, max_records, mismatched reader, or bad run_base_dir.
+    for bad_run_id in ("", "   ", "-flag", "../escape", "a/b", "a..b", "bad:id"):
+        with pytest.raises(ValueError, match="run_id"):
+            prepare_run_dir(
+                run_base_dir=run_base_dir,
+                run_id=bad_run_id,
+                extractor_source=extractor_source,
+                bundle=bundle,
+                reader=reader,
+                max_records=10,
+            )
+
+    for bad_source in ("", "   ", "def extract(r, l):\n    return []\x00"):
+        with pytest.raises(ValueError, match="extractor_source"):
+            prepare_run_dir(
+                run_base_dir=run_base_dir,
+                run_id="run_bad_src",
+                extractor_source=bad_source,
+                bundle=bundle,
+                reader=reader,
+                max_records=10,
+            )
+
+    for bad_max_records in (0, -5, True):
+        with pytest.raises(ValueError, match="max_records"):
+            prepare_run_dir(
+                run_base_dir=run_base_dir,
+                run_id="run_bad_max",
+                extractor_source=extractor_source,
+                bundle=bundle,
+                reader=reader,
+                max_records=bad_max_records,
+            )
+
+    other_bundle = bundle.model_copy(update={"bundle_id": "bnd_other"})
+    other_reader = SnapshotReader.from_mapping(
+        other_bundle,
+        {
+            "pages/2026/doc_000.html": html_bytes,
+            "xhr/api/v1/items.json": xhr_bytes,
+        },
+    )
+    with pytest.raises(ValueError, match="reader"):
+        prepare_run_dir(
+            run_base_dir=run_base_dir,
+            run_id="run_mismatch",
+            extractor_source=extractor_source,
+            bundle=bundle,
+            reader=other_reader,
+            max_records=10,
+        )
+
+    with pytest.raises(ValueError, match="run_base_dir"):
+        prepare_run_dir(
+            run_base_dir=tmp_path / "dir:with:colon",
+            run_id="run_bad_base",
+            extractor_source=extractor_source,
+            bundle=bundle,
+            reader=reader,
+            max_records=10,
+        )
+    assert list(run_base_dir.glob("faren-sb-*")) == []
+
+    # 5. Two calls with the same run_id allocate distinct unique faren-sb-* folders without clobber.
+    staged_a = prepare_run_dir(
+        run_base_dir=run_base_dir,
+        run_id="run_dup",
+        extractor_source=extractor_source,
+        bundle=bundle,
+        reader=reader,
+        max_records=10,
+    )
+    staged_b = prepare_run_dir(
+        run_base_dir=run_base_dir,
+        run_id="run_dup",
+        extractor_source=extractor_source,
+        bundle=bundle,
+        reader=reader,
+        max_records=10,
+    )
+    try:
+        assert staged_a.run_dir != staged_b.run_dir
+        assert staged_a.run_dir.name.startswith("faren-sb-run_dup")
+        assert staged_b.run_dir.name.startswith("faren-sb-run_dup")
+        assert staged_a.manifest_path.is_file()
+        assert staged_b.manifest_path.is_file()
+    finally:
+        cleanup_run_dir(staged_a.run_dir)
+        cleanup_run_dir(staged_b.run_dir)
+
+    # 6. Deduplicated shared raw_bytes_path across doc and captured_xhr stages cleanly.
+    shared_xhr = CapturedXHR(
+        url="https://example.org/api/shared.bin",
+        method="GET",
+        status_code=200,
+        content_type="text/html; charset=utf-8",
+        body_sha256=hashlib.sha256(html_bytes).hexdigest(),
+        raw_bytes_path="shared/body.bin",
+    )
+    shared_doc = SnapshotDoc(
+        url="https://example.org/shared",
+        content_type="text/html; charset=utf-8",
+        status_code=200,
+        sha256=hashlib.sha256(html_bytes).hexdigest(),
+        raw_bytes_path="shared/body.bin",
+        captured_xhr=[shared_xhr],
+    )
+    shared_bundle = SnapshotBundle(
+        bundle_id="bnd_shared",
+        source_id="src_shared",
+        fetched_at=datetime(2026, 12, 9, 22, 0, 0, tzinfo=UTC),
+        documents=[shared_doc],
+    )
+    shared_reader = SnapshotReader.from_mapping(shared_bundle, {"shared/body.bin": html_bytes})
+    staged_shared = prepare_run_dir(
+        run_base_dir=run_base_dir,
+        run_id="run_shared",
+        extractor_source=extractor_source,
+        bundle=shared_bundle,
+        reader=shared_reader,
+        max_records=10,
+    )
+    try:
+        staged_shared_file = staged_shared.files_dir / "shared" / "body.bin"
+        assert staged_shared_file.read_bytes() == html_bytes
+        assert stat.S_IMODE(staged_shared_file.stat().st_mode) == 0o644
+    finally:
+        cleanup_run_dir(staged_shared.run_dir)
+
+    # 7. cleanup_run_dir refuses to follow a symlink pointing to an external directory.
+    external_dir = tmp_path / "do_not_delete"
+    external_dir.mkdir()
+    sentinel = external_dir / "keep.txt"
+    sentinel.write_text("safe", encoding="utf-8")
+    symlink_dir = run_base_dir / "faren-sb-symlink"
+    symlink_dir.symlink_to(external_dir)
+    cleanup_run_dir(symlink_dir)
+    assert external_dir.is_dir()
+    assert sentinel.read_text(encoding="utf-8") == "safe"
