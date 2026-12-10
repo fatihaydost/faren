@@ -658,11 +658,30 @@ describe("App M1b integration", () => {
     const recordsTab = screen.getByRole("tab", { name: /Kayıtlar/ });
     const changesTab = screen.getByRole("tab", { name: /Değişiklikler/ });
 
+    // Both tabs declare valid aria-controls pointing to mounted role="tabpanel" elements
+    // with matching aria-labelledby; only the active panel is unhidden.
+    const recordsPanelId = recordsTab.getAttribute("aria-controls");
+    const changesPanelId = changesTab.getAttribute("aria-controls");
+    expect(recordsPanelId).toBe("panel-records");
+    expect(changesPanelId).toBe("panel-changes");
+
+    const recordsPanel = document.getElementById(recordsPanelId!);
+    const changesPanel = document.getElementById(changesPanelId!);
+    expect(recordsPanel).not.toBeNull();
+    expect(changesPanel).not.toBeNull();
+    expect(recordsPanel).toHaveAttribute("role", "tabpanel");
+    expect(changesPanel).toHaveAttribute("role", "tabpanel");
+    expect(recordsPanel).toHaveAttribute("aria-labelledby", recordsTab.id);
+    expect(changesPanel).toHaveAttribute("aria-labelledby", changesTab.id);
+    expect(recordsPanel).not.toHaveAttribute("hidden");
+    expect(changesPanel).toHaveAttribute("hidden");
+    expect(changesPanel?.textContent).toBe("");
+
     // Roving tabindex on initial state
     expect(recordsTab).toHaveAttribute("tabindex", "0");
     expect(changesTab).toHaveAttribute("tabindex", "-1");
 
-    // Clicking toolbar summary jumps straight to Değişiklikler tab
+    // Clicking toolbar summary jumps straight to Değişiklikler tab and transfers focus cleanly
     fireEvent.click(
       screen.getByRole("button", {
         name: /Son kontrolde: 1 yeni · 1 değişti · 1 kalktı/,
@@ -673,6 +692,10 @@ describe("App M1b integration", () => {
     expect(recordsTab).toHaveAttribute("aria-selected", "false");
     expect(changesTab).toHaveAttribute("tabindex", "0");
     expect(recordsTab).toHaveAttribute("tabindex", "-1");
+    expect(document.activeElement).toBe(changesTab);
+    expect(changesPanel).not.toHaveAttribute("hidden");
+    expect(recordsPanel).toHaveAttribute("hidden");
+    expect(recordsPanel?.textContent).toBe("");
     expect(screen.getByRole("tabpanel")).toHaveTextContent(
       "Kuantum Ağları Bursu",
     );
@@ -1344,9 +1367,9 @@ describe("App M1b integration", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Değişiklikler/ }));
     expect(screen.getByText("Dönem listesi yenilendi")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Kayıtları gör" }));
-    expect(
-      screen.getByRole("tab", { name: /Kayıtlar/ }),
-    ).toHaveAttribute("aria-selected", "true");
+    const bulkRecordsTab = screen.getByRole("tab", { name: /Kayıtlar/ });
+    expect(bulkRecordsTab).toHaveAttribute("aria-selected", "true");
+    expect(document.activeElement).toBe(bulkRecordsTab);
     thirdRender.unmount();
 
     // 4. Fetch error -> Kontrol başarısız beside preserved Sağlıklı + sanitized error line
@@ -1531,6 +1554,25 @@ describe("Static CSS & Component Hygiene Audit", () => {
     expect(css).toContain(".tbl-wrap");
     expect(css).toContain(".cards");
 
+    // Specific layout & accessibility invariants verified in review:
+    // 1. Table cell helpers outrank `.tbl tbody td` / `.tbl thead th` specificity
+    expect(css).toMatch(/\.tbl\s+tbody\s+td\.col-seen\s*\{[^}]*color\s*:\s*var\(--muted\)/);
+    expect(css).toMatch(
+      /\.tbl\s+thead\s+th\.col-action[\s\S]*\.tbl\s+tbody\s+td\.col-action\s*\{[^}]*padding-top\s*:\s*6px/,
+    );
+    // 2. Search <input> itself meets >= 44px tap-target minimum
+    expect(css).toMatch(/\.search-input\s*\{[^}]*min-height\s*:\s*44px/);
+    // 3. Banner body uses flex-basis 0% so icon stays inline on mobile wrap
+    expect(css).toMatch(/\.state-banner-body\s*\{[^}]*flex\s*:\s*1\s+1\s+0%/);
+    // 4. Dark-mode mobile menu option highlight contrasts against var(--surface)
+    expect(css).toMatch(
+      /\.mbar-option:hover,\s*\.mbar-option\[aria-selected="true"\]\s*\{[^}]*background-color\s*:\s*var\(--surface-alt\)/,
+    );
+    // 5. Mobile segmented filter uses proportional flex instead of squeezing 3 equal grid columns
+    const mobileBlock = css.split(/@media\s*\(\s*max-width\s*:\s*720px\s*\)/)[1] ?? "";
+    expect(mobileBlock).toMatch(/\.seg\s*\{[^}]*display\s*:\s*flex/);
+    expect(mobileBlock).not.toMatch(/grid-template-columns\s*:\s*repeat\(3/);
+
     // --mark MUST NEVER be assigned to normal text color (only icons .i / svg or non-text properties)
     const ruleRegex = /([^{}]+)\{([^{}]+)\}/g;
     for (const match of css.matchAll(ruleRegex)) {
@@ -1577,12 +1619,39 @@ describe("Static CSS & Component Hygiene Audit", () => {
 
     expect(tsxFiles.length).toBeGreaterThanOrEqual(7);
 
+    const stripJsCommentsPreservingUrls = (source: string): string =>
+      source.replace(
+        /"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\])*`|https?:\/\/[^\s"'`)<>]+|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/gi,
+        (match) => (match.startsWith("/") ? "" : match),
+      );
+
+    const findExternalUrls = (source: string): string[] =>
+      stripJsCommentsPreservingUrls(source).match(
+        /(?:https?:)?\/\/[^\s"'`)<>]+/gi,
+      ) ?? [];
+
+    // Self-check: ensure the URL detector genuinely flags synthetic external URLs
+    // while ignoring ordinary JS line comments.
+    expect(findExternalUrls('const u = "https://example.com/a.css";')).toEqual([
+      "https://example.com/a.css",
+    ]);
+    expect(findExternalUrls("const u = 'http://example.com/b';")).toEqual([
+      "http://example.com/b",
+    ]);
+    expect(findExternalUrls('<script src="//cdn.example.com/lib.js" />')).toEqual([
+      "//cdn.example.com/lib.js",
+    ]);
+    expect(findExternalUrls("<p>https://example.com</p>")).toEqual([
+      "https://example.com",
+    ]);
+    expect(findExternalUrls("// ordinary comment with no url\nconst x = 1;")).toEqual(
+      [],
+    );
+
     for (const filePath of tsxFiles) {
       const rel = path.relative(srcDir, filePath);
       const raw = fs.readFileSync(filePath, "utf8");
-      const stripped = raw
-        .replace(/\/\*[\s\S]*?\*\//g, "")
-        .replace(/\/\/[^\n]*/g, "");
+      const stripped = stripJsCommentsPreservingUrls(raw);
 
       expect(
         stripped.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [],
@@ -1602,10 +1671,7 @@ describe("Static CSS & Component Hygiene Audit", () => {
         ) ?? [],
         `hardcoded font name in ${rel}`,
       ).toEqual([]);
-      expect(
-        stripped.match(/(?:https?:)?\/\/[^\s"'`)<>]+/gi) ?? [],
-        `external URL in ${rel}`,
-      ).toEqual([]);
+      expect(findExternalUrls(raw), `external URL in ${rel}`).toEqual([]);
     }
   });
 });

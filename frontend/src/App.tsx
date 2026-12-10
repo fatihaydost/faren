@@ -39,12 +39,37 @@ export interface AppProps extends UseSourceMonitorOptions {
   readonly now?: Date;
 }
 
+const MAX_FALLBACK_ERROR_LENGTH = 240;
+
 const TR_COUNT_FORMATTER = new Intl.NumberFormat("tr-TR", {
   maximumFractionDigits: 0,
 });
 
 function formatTabCountTr(count: number): string {
   return TR_COUNT_FORMATTER.format(count);
+}
+
+function sanitizeSingleLineError(message: string | null): string | null {
+  if (typeof message !== "string") {
+    return null;
+  }
+
+  const normalized = message
+    .replace(/[\r\n\t\u000B\u000C\u0085\u2028\u2029]+/g, " ")
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (normalized.length === 0) {
+    return null;
+  }
+
+  const codePoints = Array.from(normalized);
+  if (codePoints.length <= MAX_FALLBACK_ERROR_LENGTH) {
+    return normalized;
+  }
+
+  return `${codePoints.slice(0, MAX_FALLBACK_ERROR_LENGTH - 1).join("")}…`;
 }
 
 export function App({ now, ...monitorOptions }: AppProps = {}) {
@@ -144,6 +169,14 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
     }
   }, []);
 
+  const handleJumpToChanges = useCallback((): void => {
+    activateTabWithFocus("changes");
+  }, [activateTabWithFocus]);
+
+  const handleJumpToRecords = useCallback((): void => {
+    activateTabWithFocus("records");
+  }, [activateTabWithFocus]);
+
   const handleTabKeyDown = useCallback(
     (event: KeyboardEvent<HTMLButtonElement>): void => {
       switch (event.key) {
@@ -201,11 +234,14 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
 
   const hasActiveFilter = query.trim().length > 0 || filter !== "all";
 
+  const normalizedApiError = useMemo(
+    () => sanitizeSingleLineError(error),
+    [error],
+  );
+
   const renderFallbackBanners = () => {
     const showSseDisconnected = sseStatus === "disconnected";
-    const normalizedError =
-      error !== null ? error.replace(/[\r\n\t]+/g, " ").trim() : "";
-    const showApiError = normalizedError.length > 0;
+    const showApiError = normalizedApiError !== null;
     if (!showSseDisconnected && !showApiError) {
       return null;
     }
@@ -238,7 +274,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
           >
             <AlertOctagonIcon />
             <div className="state-banner-body">
-              <p>{normalizedError}</p>
+              <p>{normalizedApiError}</p>
             </div>
             <div className="state-banner-actions">
               <button
@@ -325,66 +361,72 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
             </button>
           </div>
 
-          {activeTab === "records" ? (
-            <div
-              id="panel-records"
-              role="tabpanel"
-              aria-labelledby="tab-records"
-              className="tabpanel"
-            >
-              {showToolbar ? (
-                <RecordsToolbar
-                  query={query}
-                  onQueryChange={setQuery}
-                  filter={filter}
-                  onFilterChange={setFilter}
-                  counts={filterCounts}
+          <div
+            id="panel-records"
+            role="tabpanel"
+            aria-labelledby="tab-records"
+            className="tabpanel"
+            hidden={activeTab !== "records"}
+          >
+            {activeTab === "records" ? (
+              <>
+                {showToolbar ? (
+                  <RecordsToolbar
+                    query={query}
+                    onQueryChange={setQuery}
+                    filter={filter}
+                    onFilterChange={setFilter}
+                    counts={filterCounts}
+                    latestRunDiffs={latestRunDiffs}
+                    onOpenChanges={handleJumpToChanges}
+                    hasMoreRecords={recordsNextCursor !== null}
+                    loadedCount={records.length}
+                    totalCount={recordsTotalCount}
+                    now={now}
+                  />
+                ) : null}
+
+                <RecordsTable
+                  detail={detail}
+                  records={filteredRecords}
                   latestRunDiffs={latestRunDiffs}
-                  onOpenChanges={handleOpenChanges}
-                  hasMoreRecords={recordsNextCursor !== null}
-                  loadedCount={records.length}
-                  totalCount={recordsTotalCount}
+                  operationalState={operationalState}
+                  isStale={effectiveIsStale}
+                  hasActiveFilter={hasActiveFilter}
+                  filterMode={filter}
+                  searchQuery={query}
+                  onClearFilters={handleClearFilters}
+                  hasMore={recordsNextCursor !== null}
+                  isLoadingMore={isLoadingMoreRecords}
+                  onLoadMore={handleLoadMoreRecords}
+                  isRunning={isRunning}
+                  onTriggerRun={handleTriggerRun}
                   now={now}
                 />
-              ) : null}
+              </>
+            ) : null}
+          </div>
 
-              <RecordsTable
-                detail={detail}
-                records={filteredRecords}
-                latestRunDiffs={latestRunDiffs}
-                operationalState={operationalState}
-                isStale={effectiveIsStale}
-                hasActiveFilter={hasActiveFilter}
-                filterMode={filter}
-                searchQuery={query}
-                onClearFilters={handleClearFilters}
-                hasMore={recordsNextCursor !== null}
-                isLoadingMore={isLoadingMoreRecords}
-                onLoadMore={handleLoadMoreRecords}
-                isRunning={isRunning}
-                onTriggerRun={handleTriggerRun}
-                now={now}
-              />
-            </div>
-          ) : (
-            <div
-              id="panel-changes"
-              role="tabpanel"
-              aria-labelledby="tab-changes"
-              className="tabpanel"
-            >
+          <div
+            id="panel-changes"
+            role="tabpanel"
+            aria-labelledby="tab-changes"
+            className="tabpanel"
+            hidden={activeTab !== "changes"}
+          >
+            {activeTab === "changes" ? (
               <ChangeFeed
                 detail={detail}
                 events={changeEvents}
                 records={records}
-                onOpenRecords={handleOpenRecords}
+                onOpenRecords={handleJumpToRecords}
                 hasMore={eventsNextCursor !== null}
                 isLoadingMore={isLoadingMoreEvents}
                 onLoadMore={handleLoadMoreEvents}
                 now={now}
               />
-            </div>
-          )}
+            ) : null}
+          </div>
         </>
       );
     }
@@ -416,7 +458,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
 
           {renderFallbackBanners()}
 
-          {error === null ? (
+          {normalizedApiError === null ? (
             <div className="empty-state" data-empty="workspace">
               <span className="empty-state-icon">
                 <InboxIcon />
