@@ -4,12 +4,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ChangeEventDTO,
   ChangeEventsListResponse,
+  ExploreApproveResponse,
+  ExploreRejectResponse,
+  ExploreSessionDTO,
+  ExploreStartResponse,
+  ProbationStatusResponse,
+  ProbationVerificationDTO,
   RecordDTO,
   RecordsListResponse,
   RunTriggerResponse,
   SourceDetailDTO,
   SourceSummaryDTO,
 } from "../api/sourcesClient";
+import { ApiError } from "../api/sourcesClient";
 import {
   EVENT_SOURCE_CLOSED,
   EVENT_SOURCE_CONNECTING,
@@ -135,12 +142,16 @@ function makeSourceSummary(
     name: "Alpha Scholarships",
     seed_url: "http://127.0.0.1:8765/announcements",
     active_spec_version: 1,
+    extractor_kind: "builtin",
     graduation_state: "scripted",
     health_state: "healthy",
     is_stale: false,
     baseline_established: true,
     consecutive_suspect_runs: 0,
     active_record_count: 2,
+    probation_verified_runs: 0,
+    probation_required_runs: 2,
+    latest_explore_state: null,
     last_run_at: "2026-12-10T08:00:00Z",
     last_healthy_at: "2026-12-10T08:00:00Z",
     last_run_status: "ok",
@@ -163,7 +174,10 @@ function makeSourceDetail(
         { name: "url", type: "url", required: false, track_changes: true },
       ],
     },
+    schema_locked: true,
     last_error_message: null,
+    latest_run_summary: null,
+    latest_probation_failure: null,
     ...overrides,
   };
 }
@@ -411,7 +425,28 @@ interface MockBackendState {
   details: Record<string, SourceDetailDTO>;
   records: Record<string, Record<string, RecordsListResponse>>;
   events: Record<string, Record<string, ChangeEventsListResponse>>;
+  exploreSessions?: Record<string, ExploreSessionDTO | null>;
+  probation?: Record<string, ProbationStatusResponse>;
   runHandler?: (
+    sourceId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  startExploreHandler?: (
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  approveHandler?: (
+    sessionId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  rejectHandler?: (
+    sessionId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  reExploreHandler?: (
+    sourceId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  deleteHandler?: (
     sourceId: string,
     init: RequestInit | undefined,
   ) => Promise<Response> | Response;
@@ -432,6 +467,62 @@ function createRoutedFetch(state: MockBackendState) {
 
       if (url === "/api/sources" && method === "GET") {
         return makeJsonResponse(state.sources);
+      }
+
+      if (url === "/api/sources/explore" && method === "POST") {
+        if (state.startExploreHandler !== undefined) {
+          return await state.startExploreHandler(init);
+        }
+        return makeJsonResponse({ detail: "Not implemented" }, 500);
+      }
+
+      const approveMatch = /^\/api\/explore-sessions\/([^/?]+)\/approve$/.exec(url);
+      if (approveMatch !== null && method === "POST") {
+        const sessionId = decodeURIComponent(approveMatch[1] ?? "");
+        if (state.approveHandler !== undefined) {
+          return await state.approveHandler(sessionId, init);
+        }
+        return makeJsonResponse({ detail: "Not found" }, 404);
+      }
+
+      const rejectMatch = /^\/api\/explore-sessions\/([^/?]+)\/reject$/.exec(url);
+      if (rejectMatch !== null && method === "POST") {
+        const sessionId = decodeURIComponent(rejectMatch[1] ?? "");
+        if (state.rejectHandler !== undefined) {
+          return await state.rejectHandler(sessionId, init);
+        }
+        return makeJsonResponse({ detail: "Not found" }, 404);
+      }
+
+      const exploreSessionMatch = /^\/api\/sources\/([^/?]+)\/explore-session$/.exec(
+        url,
+      );
+      if (exploreSessionMatch !== null && method === "GET") {
+        const sourceId = decodeURIComponent(exploreSessionMatch[1] ?? "");
+        const session = state.exploreSessions?.[sourceId] ?? null;
+        if (session === null) {
+          return makeJsonResponse({ detail: "Explore session not found" }, 404);
+        }
+        return makeJsonResponse(session);
+      }
+
+      const probationMatch = /^\/api\/sources\/([^/?]+)\/probation$/.exec(url);
+      if (probationMatch !== null && method === "GET") {
+        const sourceId = decodeURIComponent(probationMatch[1] ?? "");
+        const payload = state.probation?.[sourceId];
+        if (payload === undefined) {
+          return makeJsonResponse({ detail: "Source not found" }, 404);
+        }
+        return makeJsonResponse(payload);
+      }
+
+      const reExploreMatch = /^\/api\/sources\/([^/?]+)\/re-explore$/.exec(url);
+      if (reExploreMatch !== null && method === "POST") {
+        const sourceId = decodeURIComponent(reExploreMatch[1] ?? "");
+        if (state.reExploreHandler !== undefined) {
+          return await state.reExploreHandler(sourceId, init);
+        }
+        return makeJsonResponse({ detail: "Not found" }, 404);
       }
 
       const runMatch = /^\/api\/sources\/([^/?]+)\/run$/.exec(url);
@@ -471,6 +562,13 @@ function createRoutedFetch(state: MockBackendState) {
       }
 
       const detailMatch = /^\/api\/sources\/([^/?]+)$/.exec(url);
+      if (detailMatch !== null && method === "DELETE") {
+        const sourceId = decodeURIComponent(detailMatch[1] ?? "");
+        if (state.deleteHandler !== undefined) {
+          return await state.deleteHandler(sourceId, init);
+        }
+        return new Response(null, { status: 204 });
+      }
       if (detailMatch !== null && method === "GET") {
         const sourceId = decodeURIComponent(detailMatch[1] ?? "");
         const payload = state.details[sourceId];
@@ -2345,6 +2443,914 @@ describe("useSourceMonitor", () => {
 
       unmount();
       expect(sseSources[1]?.closed).toBe(true);
+    });
+  });
+
+  describe("M2c explore, probation, SSE invalidation, and stale-cursor reset", () => {
+    function makeExploreSession(
+      overrides: Partial<ExploreSessionDTO> = {},
+    ): ExploreSessionDTO {
+      return {
+        session_id: "exp_01",
+        source_id: "src_explore",
+        state: "running",
+        goal: "Bursları izle",
+        feedback_note: null,
+        confirm_schema_reset: false,
+        snapshot_bundle_id: null,
+        candidate_spec: null,
+        preview_records: [],
+        preview_record_count: 0,
+        explorer_model: null,
+        turns_used: 1,
+        total_tokens: 450,
+        failure_reason: null,
+        started_at: "2026-12-10T09:00:00Z",
+        finished_at: null,
+        updated_at: "2026-12-10T09:00:05Z",
+        ...overrides,
+      };
+    }
+
+    function makeProbationVerification(
+      overrides: Partial<ProbationVerificationDTO> = {},
+    ): ProbationVerificationDTO {
+      return {
+        verification_id: "pv_01",
+        source_id: "src_prob",
+        spec_version: 1,
+        run_id: "run_p1",
+        bundle_id: "bnd_p1",
+        record_set_fingerprint: "fp_1",
+        outcome: "verified",
+        overlap_score: 1.0,
+        grounded_canary_count: 5,
+        canary_model: "openrouter/canary",
+        used_distinct_model: true,
+        llm_calls: 1,
+        total_tokens: 800,
+        diff_table: [],
+        detail: "",
+        created_at: "2026-12-10T09:10:00Z",
+        ...overrides,
+      };
+    }
+
+    function makeProbationStatus(
+      overrides: Partial<ProbationStatusResponse> = {},
+    ): ProbationStatusResponse {
+      return {
+        source_id: "src_prob",
+        active_spec_version: 1,
+        graduation_state: "probation",
+        probation_verified_runs: 1,
+        probation_required_runs: 2,
+        verifications: [makeProbationVerification()],
+        latest_failure: null,
+        ...overrides,
+      };
+    }
+
+    it("hydrates exploreSession (ignoring 404) and probation sidecars cleanly on bundle fetch & source switch", async () => {
+      const exploringSummary = makeSourceSummary({
+        source_id: "src_explore",
+        name: "Exploring Source",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "awaiting_approval",
+        active_record_count: 0,
+        baseline_established: false,
+        last_run_at: null,
+        last_healthy_at: null,
+        last_run_status: null,
+      });
+      const probationSummary = makeSourceSummary({
+        source_id: "src_prob",
+        name: "Probation Source",
+        active_spec_version: 1,
+        extractor_kind: "code",
+        graduation_state: "probation",
+        probation_verified_runs: 1,
+        probation_required_runs: 2,
+        latest_explore_state: null,
+      });
+      const noSessionExploringSummary = makeSourceSummary({
+        source_id: "src_no_session",
+        name: "Exploring Without Session",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: null,
+        active_record_count: 0,
+        baseline_established: false,
+        last_run_at: null,
+        last_healthy_at: null,
+        last_run_status: null,
+      });
+
+      const session = makeExploreSession({
+        source_id: "src_explore",
+        state: "awaiting_approval",
+        preview_record_count: 4,
+      });
+      const probStatus = makeProbationStatus({ source_id: "src_prob" });
+
+      const state: MockBackendState = {
+        sources: [exploringSummary, probationSummary, noSessionExploringSummary],
+        details: {
+          src_explore: makeSourceDetail({
+            ...exploringSummary,
+            record_schema: null,
+            record_key: [],
+            schema_locked: false,
+          }),
+          src_prob: makeSourceDetail(probationSummary),
+          src_no_session: makeSourceDetail({
+            ...noSessionExploringSummary,
+            record_schema: null,
+            record_key: [],
+            schema_locked: false,
+          }),
+        },
+        records: {
+          src_explore: {
+            __head__: makeRecordsResponse({ source_id: "src_explore", records: [], total_count: 0 }),
+          },
+          src_prob: { __head__: makeRecordsResponse({ source_id: "src_prob" }) },
+          src_no_session: {
+            __head__: makeRecordsResponse({ source_id: "src_no_session", records: [], total_count: 0 }),
+          },
+        },
+        events: {
+          src_explore: {
+            __head__: makeEventsResponse({ source_id: "src_explore", events: [], total_count: 0 }),
+          },
+          src_prob: { __head__: makeEventsResponse({ source_id: "src_prob" }) },
+          src_no_session: {
+            __head__: makeEventsResponse({ source_id: "src_no_session", events: [], total_count: 0 }),
+          },
+        },
+        exploreSessions: {
+          src_explore: session,
+          src_no_session: null, // yields 404 -> cleanly null
+        },
+        probation: {
+          src_prob: probStatus,
+        },
+      };
+
+      const { fetchMock } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useSourceMonitor({ eventSourceFactory: (url) => new MockEventSource(url) }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      expect(result.current.selectedSourceId).toBe("src_explore");
+      expect(result.current.exploreSession).toEqual(session);
+      expect(result.current.probation).toBeNull();
+      expect(result.current.error).toBeNull();
+
+      // Switch to probation source -> clears exploreSession and hydrates probation
+      await act(async () => {
+        result.current.selectSource("src_prob");
+        await flushMicrotasks();
+      });
+      expect(result.current.exploreSession).toBeNull();
+      expect(result.current.probation).toEqual(probStatus);
+      expect(result.current.error).toBeNull();
+
+      // Switch to exploring source with 404 explore-session -> null with zero error
+      await act(async () => {
+        result.current.selectSource("src_no_session");
+        await flushMicrotasks();
+      });
+      expect(result.current.exploreSession).toBeNull();
+      expect(result.current.probation).toBeNull();
+      expect(result.current.error).toBeNull();
+    });
+
+    it("debounces explore.updated(running) and flushes immediately on awaiting_approval and graduation.changed", async () => {
+      vi.useFakeTimers();
+
+      const exploringSummary = makeSourceSummary({
+        source_id: "src_explore",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "running",
+      });
+      const state: MockBackendState = {
+        sources: [exploringSummary],
+        details: {
+          src_explore: makeSourceDetail({
+            ...exploringSummary,
+            record_schema: null,
+            record_key: [],
+            schema_locked: false,
+          }),
+        },
+        records: {
+          src_explore: {
+            __head__: makeRecordsResponse({ source_id: "src_explore", records: [], total_count: 0 }),
+          },
+        },
+        events: {
+          src_explore: {
+            __head__: makeEventsResponse({ source_id: "src_explore", events: [], total_count: 0 }),
+          },
+        },
+        exploreSessions: {
+          src_explore: makeExploreSession({
+            source_id: "src_explore",
+            state: "running",
+            turns_used: 1,
+            total_tokens: 400,
+          }),
+        },
+      };
+
+      const { fetchMock, requests } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const sseSources: MockEventSource[] = [];
+      const { result } = renderHook(() =>
+        useSourceMonitor({
+          eventSourceFactory: (url) => {
+            const es = new MockEventSource(url);
+            sseSources.push(es);
+            return es;
+          },
+          invalidationDebounceMs: 80,
+        }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+      act(() => {
+        sseSources[0]?.emitOpen();
+      });
+      requests.length = 0;
+
+      // explore.updated(running) is debounced
+      act(() => {
+        sseSources[0]?.emitSSE({
+          v: 1,
+          event_id: "01JFA000000000000000000901",
+          ts: "2026-12-10T09:00:05Z",
+          radar_id: null,
+          source_id: "src_explore",
+          run_id: null,
+          type: "explore.updated",
+          payload: {
+            session_id: "exp_01",
+            state: "running",
+            turns_used: 2,
+            total_tokens: 1100,
+            preview_record_count: 0,
+            failure_reason: null,
+          },
+        });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40);
+      });
+      expect(requests).toHaveLength(0);
+
+      // explore.updated(awaiting_approval) flushes immediately without waiting for debounce
+      state.exploreSessions!["src_explore"] = makeExploreSession({
+        source_id: "src_explore",
+        state: "awaiting_approval",
+        turns_used: 3,
+        total_tokens: 2200,
+        preview_record_count: 6,
+      });
+      state.sources[0] = makeSourceSummary({
+        ...exploringSummary,
+        latest_explore_state: "awaiting_approval",
+      });
+      state.details["src_explore"] = makeSourceDetail({
+        ...state.sources[0],
+        record_schema: null,
+        record_key: [],
+        schema_locked: false,
+      });
+
+      await act(async () => {
+        sseSources[0]?.emitSSE({
+          v: 1,
+          event_id: "01JFA000000000000000000902",
+          ts: "2026-12-10T09:00:08Z",
+          radar_id: null,
+          source_id: "src_explore",
+          run_id: null,
+          type: "explore.updated",
+          payload: {
+            session_id: "exp_01",
+            state: "awaiting_approval",
+            turns_used: 3,
+            total_tokens: 2200,
+            preview_record_count: 6,
+            failure_reason: null,
+          },
+        });
+        await flushMicrotasks();
+      });
+
+      expect(requests.length).toBeGreaterThanOrEqual(4);
+      expect(result.current.exploreSession?.state).toBe("awaiting_approval");
+      expect(result.current.exploreSession?.preview_record_count).toBe(6);
+
+      // graduation.changed flushes immediately
+      requests.length = 0;
+      const scriptedSummary = makeSourceSummary({
+        source_id: "src_explore",
+        active_spec_version: 1,
+        extractor_kind: "code",
+        graduation_state: "scripted",
+        probation_verified_runs: 2,
+        probation_required_runs: 2,
+        latest_explore_state: "approved",
+      });
+      state.sources[0] = scriptedSummary;
+      state.details["src_explore"] = makeSourceDetail(scriptedSummary);
+
+      await act(async () => {
+        sseSources[0]?.emitSSE({
+          v: 1,
+          event_id: "01JFA000000000000000000903",
+          ts: "2026-12-10T09:05:00Z",
+          radar_id: null,
+          source_id: "src_explore",
+          run_id: "run_grad",
+          type: "graduation.changed",
+          payload: {
+            previous_state: "probation",
+            new_state: "scripted",
+            probation_verified_runs: 2,
+            probation_required_runs: 2,
+            reason: "verified",
+          },
+        });
+        await flushMicrotasks();
+      });
+
+      expect(requests.length).toBeGreaterThanOrEqual(4);
+      expect(result.current.detail?.graduation_state).toBe("scripted");
+      expect(result.current.detail?.extractor_kind).toBe("code");
+    });
+
+    it("resets stale 400/422 pagination cursors cleanly to page 1 with zero user-facing error in loadMoreRecords and loadMoreEvents", async () => {
+      const state = createTwoSourceBackend();
+      state.records["src_alpha"] = {
+        __head__: makeRecordsResponse({
+          source_id: "src_alpha",
+          records: [makeRecord({ record_key: "ann-stale-1" })],
+          total_count: 2,
+          next_cursor: "legacy_v1_rec_cursor",
+        }),
+      };
+      state.events["src_alpha"] = {
+        __head__: makeEventsResponse({
+          source_id: "src_alpha",
+          events: [makeChangeEvent({ event_id: "evt-stale-1" })],
+          total_count: 2,
+          next_cursor: "legacy_v1_evt_cursor",
+        }),
+      };
+
+      let recHeadCalls = 0;
+      let evtHeadCalls = 0;
+      const { fetchMock: baseFetch } = createRoutedFetch(state);
+      const fetchMock = vi.fn<typeof fetch>(
+        async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const url = getRequestUrl(input);
+          if (url.includes("cursor=legacy_v1_rec_cursor")) {
+            return makeJsonResponse({ detail: "Invalid pagination cursor" }, 422);
+          }
+          if (url.includes("cursor=legacy_v1_evt_cursor")) {
+            return makeJsonResponse({ detail: "Bad cursor version" }, 400);
+          }
+          if (
+            url.startsWith("/api/sources/src_alpha/records") &&
+            !url.includes("cursor=")
+          ) {
+            recHeadCalls += 1;
+            if (recHeadCalls >= 2) {
+              return makeJsonResponse(
+                makeRecordsResponse({
+                  source_id: "src_alpha",
+                  records: [makeRecord({ record_key: "ann-v2-head" })],
+                  total_count: 2,
+                  next_cursor: "v2_rec_cursor",
+                }),
+              );
+            }
+          }
+          if (
+            url.startsWith("/api/sources/src_alpha/change-events") &&
+            !url.includes("cursor=")
+          ) {
+            evtHeadCalls += 1;
+            if (evtHeadCalls >= 2) {
+              return makeJsonResponse(
+                makeEventsResponse({
+                  source_id: "src_alpha",
+                  events: [makeChangeEvent({ event_id: "evt-v2-head" })],
+                  total_count: 2,
+                  next_cursor: "v2_evt_cursor",
+                }),
+              );
+            }
+          }
+          return baseFetch(input, init);
+        },
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useSourceMonitor({ eventSourceFactory: (url) => new MockEventSource(url) }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+      expect(result.current.records.map((r) => r.record_key)).toEqual(["ann-stale-1"]);
+      expect(result.current.changeEvents.map((e) => e.event_id)).toEqual(["evt-stale-1"]);
+
+      await act(async () => {
+        await result.current.loadMoreRecords();
+        await flushMicrotasks();
+      });
+      expect(result.current.error).toBeNull();
+      expect(result.current.isLoadingMoreRecords).toBe(false);
+      expect(result.current.records.map((r) => r.record_key)).toEqual(["ann-v2-head"]);
+      expect(result.current.recordsNextCursor).toBe("v2_rec_cursor");
+
+      await act(async () => {
+        await result.current.loadMoreEvents();
+        await flushMicrotasks();
+      });
+      expect(result.current.error).toBeNull();
+      expect(result.current.isLoadingMoreEvents).toBe(false);
+      expect(result.current.changeEvents.map((e) => e.event_id)).toEqual(["evt-v2-head"]);
+      expect(result.current.eventsNextCursor).toBe("v2_evt_cursor");
+    });
+
+    it("startExplore re-throws ApiError on sync 4xx/503 (D3) and selects + seeds + hydrates on 202", async () => {
+      const state = createTwoSourceBackend();
+      const newSummary = makeSourceSummary({
+        source_id: "src_created",
+        name: "Created Source",
+        seed_url: "https://example.edu.tr/grants",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "running",
+        active_record_count: 0,
+        baseline_established: false,
+        last_run_at: null,
+        last_healthy_at: null,
+        last_run_status: null,
+      });
+      const newSession = makeExploreSession({
+        session_id: "exp_created",
+        source_id: "src_created",
+        state: "running",
+      });
+
+      let attempt = 0;
+      state.startExploreHandler = () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return makeJsonResponse({ detail: "No LLM provider configured" }, 503);
+        }
+        state.sources = [...state.sources, newSummary];
+        state.details["src_created"] = makeSourceDetail({
+          ...newSummary,
+          record_schema: null,
+          record_key: [],
+          schema_locked: false,
+        });
+        state.records["src_created"] = {
+          __head__: makeRecordsResponse({
+            source_id: "src_created",
+            records: [],
+            total_count: 0,
+          }),
+        };
+        state.events["src_created"] = {
+          __head__: makeEventsResponse({
+            source_id: "src_created",
+            events: [],
+            total_count: 0,
+          }),
+        };
+        state.exploreSessions = { src_created: newSession };
+        const res: ExploreStartResponse = {
+          source: newSummary,
+          session: newSession,
+        };
+        return makeJsonResponse(res, 202);
+      };
+
+      const { fetchMock } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useSourceMonitor({ eventSourceFactory: (url) => new MockEventSource(url) }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      // Attempt 1: sync 503 re-throws ApiError without setting global workspace error
+      let caught: unknown;
+      await act(async () => {
+        try {
+          await result.current.startExplore({
+            name: "Created Source",
+            seed_url: "https://example.edu.tr/grants",
+            goal: "Burslar",
+          });
+        } catch (err: unknown) {
+          caught = err;
+        }
+      });
+      expect(caught).toBeInstanceOf(ApiError);
+      expect((caught as ApiError).status).toBe(503);
+      expect(result.current.error).toBeNull();
+      expect(result.current.selectedSourceId).toBe("src_alpha");
+      expect(result.current.isMutatingExplore).toBe(false);
+
+      // Attempt 2: 202 selects new source, seeds exploreSession, updates sources, and hydrates
+      let started: ExploreStartResponse | undefined;
+      await act(async () => {
+        started = await result.current.startExplore({
+          name: "Created Source",
+          seed_url: "https://example.edu.tr/grants",
+          goal: "Burslar",
+        });
+        await flushMicrotasks();
+      });
+      expect(started?.source.source_id).toBe("src_created");
+      expect(result.current.selectedSourceId).toBe("src_created");
+      expect(result.current.exploreSession?.session_id).toBe("exp_created");
+      expect(result.current.sources.some((s) => s.source_id === "src_created")).toBe(true);
+      expect(result.current.detail?.source_id).toBe("src_created");
+      expect(result.current.isMutatingExplore).toBe(false);
+    });
+
+    it("supports approveSession, rejectSession, reExplore, and deleteSource with clean fallback to next source or null", async () => {
+      const unapprovedSummary = makeSourceSummary({
+        source_id: "src_unapproved",
+        name: "Unapproved",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "awaiting_approval",
+        active_record_count: 0,
+        baseline_established: false,
+        last_run_at: null,
+        last_healthy_at: null,
+        last_run_status: null,
+      });
+      const keepSummary = makeSourceSummary({
+        source_id: "src_keep",
+        name: "Keep Source",
+      });
+      const state: MockBackendState = {
+        sources: [unapprovedSummary, keepSummary],
+        details: {
+          src_unapproved: makeSourceDetail({
+            ...unapprovedSummary,
+            record_schema: null,
+            record_key: [],
+            schema_locked: false,
+          }),
+          src_keep: makeSourceDetail(keepSummary),
+        },
+        records: {
+          src_unapproved: {
+            __head__: makeRecordsResponse({
+              source_id: "src_unapproved",
+              records: [],
+              total_count: 0,
+            }),
+          },
+          src_keep: { __head__: makeRecordsResponse({ source_id: "src_keep" }) },
+        },
+        events: {
+          src_unapproved: {
+            __head__: makeEventsResponse({
+              source_id: "src_unapproved",
+              events: [],
+              total_count: 0,
+            }),
+          },
+          src_keep: { __head__: makeEventsResponse({ source_id: "src_keep" }) },
+        },
+        exploreSessions: {
+          src_unapproved: makeExploreSession({
+            session_id: "exp_1",
+            source_id: "src_unapproved",
+            state: "awaiting_approval",
+          }),
+        },
+        probation: {},
+      };
+
+      state.rejectHandler = (_sessionId) => {
+        const rejected = makeExploreSession({
+          session_id: "exp_1",
+          source_id: "src_unapproved",
+          state: "rejected",
+        });
+        const next = makeExploreSession({
+          session_id: "exp_2",
+          source_id: "src_unapproved",
+          state: "running",
+        });
+        state.exploreSessions!["src_unapproved"] = next;
+        const body: ExploreRejectResponse = {
+          rejected_session: rejected,
+          next_session: next,
+        };
+        return makeJsonResponse(body);
+      };
+
+      state.approveHandler = () => {
+        const approvedSummary = makeSourceSummary({
+          ...unapprovedSummary,
+          active_spec_version: 1,
+          extractor_kind: "code",
+          graduation_state: "probation",
+          probation_verified_runs: 0,
+          probation_required_runs: 2,
+          latest_explore_state: "approved",
+        });
+        const approvedDetail = makeSourceDetail({
+          ...approvedSummary,
+          schema_locked: true,
+        });
+        const approvedSession = makeExploreSession({
+          session_id: "exp_2",
+          source_id: "src_unapproved",
+          state: "approved",
+        });
+        state.sources[0] = approvedSummary;
+        state.details["src_unapproved"] = approvedDetail;
+        state.exploreSessions!["src_unapproved"] = approvedSession;
+        state.probation!["src_unapproved"] = makeProbationStatus({
+          source_id: "src_unapproved",
+          probation_verified_runs: 0,
+          verifications: [],
+        });
+        const body: ExploreApproveResponse = {
+          source: approvedDetail,
+          session: approvedSession,
+        };
+        return makeJsonResponse(body);
+      };
+
+      state.reExploreHandler = (sourceId) => {
+        const next = makeExploreSession({
+          session_id: "exp_3",
+          source_id: sourceId,
+          state: "running",
+        });
+        state.exploreSessions![sourceId] = next;
+        return makeJsonResponse(next, 202);
+      };
+
+      state.deleteHandler = (sourceId) => {
+        state.sources = state.sources.filter((s) => s.source_id !== sourceId);
+        delete state.details[sourceId];
+        delete state.records[sourceId];
+        delete state.events[sourceId];
+        delete state.exploreSessions![sourceId];
+        return new Response(null, { status: 204 });
+      };
+
+      const { fetchMock, requests } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useSourceMonitor({ eventSourceFactory: (url) => new MockEventSource(url) }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      // Reject with retry
+      await act(async () => {
+        await result.current.rejectSession("exp_1", {
+          retry: true,
+          feedback_note: "Alanları düzelt",
+        });
+        await flushMicrotasks();
+      });
+      expect(result.current.exploreSession?.session_id).toBe("exp_2");
+      expect(result.current.exploreSession?.state).toBe("running");
+
+      // Approve -> transitions to probation and hydrates probation
+      await act(async () => {
+        await result.current.approveSession("exp_2");
+        await flushMicrotasks();
+      });
+      expect(result.current.detail?.graduation_state).toBe("probation");
+      expect(result.current.probation?.probation_verified_runs).toBe(0);
+
+      // Re-explore
+      await act(async () => {
+        await result.current.reExplore("src_unapproved", {
+          confirm_schema_reset: false,
+          feedback_note: "Yeniden tara",
+        });
+        await flushMicrotasks();
+      });
+      expect(result.current.exploreSession?.session_id).toBe("exp_3");
+
+      // Delete selected source -> falls back to src_keep cleanly with zero 404 detail calls
+      requests.length = 0;
+      await act(async () => {
+        await result.current.deleteSource("src_unapproved");
+        await flushMicrotasks();
+      });
+      expect(result.current.selectedSourceId).toBe("src_keep");
+      expect(result.current.detail?.source_id).toBe("src_keep");
+      expect(result.current.error).toBeNull();
+      expect(
+        requests.some(
+          (r) => r.method === "GET" && r.url.includes("src_unapproved"),
+        ),
+      ).toBe(false);
+
+      // Delete last remaining source -> falls back cleanly to null
+      await act(async () => {
+        await result.current.deleteSource("src_keep");
+        await flushMicrotasks();
+      });
+      expect(result.current.sources).toEqual([]);
+      expect(result.current.selectedSourceId).toBeNull();
+      expect(result.current.detail).toBeNull();
+      expect(result.current.exploreSession).toBeNull();
+      expect(result.current.probation).toBeNull();
+      expect(result.current.error).toBeNull();
+    });
+
+    it("hydrates both exploreSession and probation on Canary-failure return (exploring + latest_probation_failure) and refreshes sidebar-only on non-selected graduation.changed", async () => {
+      const failure = makeProbationVerification({
+        verification_id: "pv_fail_1",
+        source_id: "src_canary_fail",
+        outcome: "failed",
+        overlap_score: 0.2,
+        diff_table: [
+          {
+            key: "SCH-1",
+            field: "stipend",
+            canary_value: 2500,
+            extractor_value: 1500,
+            status: "mismatch",
+          },
+        ],
+        detail: "Canary mismatch",
+      });
+      const canaryFailSummary = makeSourceSummary({
+        source_id: "src_canary_fail",
+        name: "Canary Failed Source",
+        active_spec_version: 1,
+        extractor_kind: "code",
+        graduation_state: "exploring",
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "approved",
+      });
+      const otherSummary = makeSourceSummary({
+        source_id: "src_other",
+        name: "Other Probation Source",
+        extractor_kind: "code",
+        graduation_state: "probation",
+        probation_verified_runs: 1,
+        probation_required_runs: 2,
+      });
+
+      const session = makeExploreSession({
+        session_id: "exp_prev",
+        source_id: "src_canary_fail",
+        state: "approved",
+      });
+      const probStatus = makeProbationStatus({
+        source_id: "src_canary_fail",
+        graduation_state: "exploring",
+        probation_verified_runs: 0,
+        verifications: [failure],
+        latest_failure: failure,
+      });
+
+      const state: MockBackendState = {
+        sources: [canaryFailSummary, otherSummary],
+        details: {
+          src_canary_fail: makeSourceDetail({
+            ...canaryFailSummary,
+            schema_locked: true,
+            latest_probation_failure: failure,
+          }),
+          src_other: makeSourceDetail(otherSummary),
+        },
+        records: {
+          src_canary_fail: {
+            __head__: makeRecordsResponse({ source_id: "src_canary_fail" }),
+          },
+          src_other: {
+            __head__: makeRecordsResponse({ source_id: "src_other" }),
+          },
+        },
+        events: {
+          src_canary_fail: {
+            __head__: makeEventsResponse({ source_id: "src_canary_fail" }),
+          },
+          src_other: {
+            __head__: makeEventsResponse({ source_id: "src_other" }),
+          },
+        },
+        exploreSessions: {
+          src_canary_fail: session,
+        },
+        probation: {
+          src_canary_fail: probStatus,
+        },
+      };
+
+      const { fetchMock, requests } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const sseSources: MockEventSource[] = [];
+      const { result } = renderHook(() =>
+        useSourceMonitor({
+          eventSourceFactory: (url) => {
+            const es = new MockEventSource(url);
+            sseSources.push(es);
+            return es;
+          },
+        }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      expect(result.current.selectedSourceId).toBe("src_canary_fail");
+      expect(result.current.exploreSession).toEqual(session);
+      expect(result.current.probation).toEqual(probStatus);
+      expect(result.current.detail?.latest_probation_failure).toEqual(failure);
+
+      // Non-selected source graduation.changed refreshes ONLY GET /api/sources
+      act(() => {
+        sseSources[0]?.emitOpen();
+      });
+      requests.length = 0;
+      state.sources[1] = makeSourceSummary({
+        ...otherSummary,
+        graduation_state: "scripted",
+        probation_verified_runs: 2,
+      });
+
+      await act(async () => {
+        sseSources[0]?.emitSSE({
+          v: 1,
+          event_id: "01JFA000000000000000000910",
+          ts: "2026-12-10T09:30:00Z",
+          radar_id: null,
+          source_id: "src_other",
+          run_id: "run_other",
+          type: "graduation.changed",
+          payload: {
+            previous_state: "probation",
+            new_state: "scripted",
+            probation_verified_runs: 2,
+            probation_required_runs: 2,
+            reason: "verified",
+          },
+        });
+        await flushMicrotasks();
+      });
+
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        "GET /api/sources",
+      ]);
+      expect(
+        result.current.sources.find((s) => s.source_id === "src_other")
+          ?.graduation_state,
+      ).toBe("scripted");
     });
   });
 });

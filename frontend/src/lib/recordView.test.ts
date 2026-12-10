@@ -17,6 +17,7 @@ import {
   formatLatestRunSummaryTr,
   getConnectionStatusLabelTr,
   getFieldLabel,
+  getGraduationBadgeLabelTr,
   getHealthLabelTr,
   getIncidentReason,
   getRecordTitle,
@@ -50,18 +51,25 @@ function makeSourceDetail(
     name: "Burs Duyuruları",
     seed_url: "http://127.0.0.1:8765/announcements",
     active_spec_version: 1,
+    extractor_kind: "builtin",
     graduation_state: "scripted",
     health_state: "healthy",
     is_stale: false,
     baseline_established: true,
     consecutive_suspect_runs: 0,
     active_record_count: 6,
+    probation_verified_runs: 0,
+    probation_required_runs: 2,
+    latest_explore_state: null,
     last_run_at: "2026-12-10T09:42:00.123456Z",
     last_healthy_at: "2026-12-10T09:42:00.123456Z",
     last_run_status: "ok",
     record_key: ["id"],
     record_schema: FIXTURE_SCHEMA,
+    schema_locked: true,
     last_error_message: null,
+    latest_run_summary: null,
+    latest_probation_failure: null,
     ...overrides,
   };
 }
@@ -1232,5 +1240,267 @@ describe("deriveSourceOperationalState (all 7 operational states + edge cases)",
       }),
     ).toHaveLength(1);
     expect(getRecordTitle(rec, null)).toBe("SCH-2026-99");
+  });
+});
+
+describe("M2c recordView extensions (m2, m3, m12, D1, D2)", () => {
+  it("prefers non-blank FieldDef.label in getFieldLabel and deriveTableColumns (m3)", () => {
+    const labeledTitle: FieldDef = {
+      name: "title",
+      type: "str",
+      required: true,
+      track_changes: true,
+      label: "  Burs Programı  ",
+    };
+    const blankLabelField: FieldDef = {
+      name: "stipend",
+      type: "int",
+      required: false,
+      track_changes: true,
+      label: "   ",
+    };
+    const customLabeledField: FieldDef = {
+      name: "monthly_grant",
+      type: "int",
+      required: false,
+      track_changes: true,
+      label: "Aylık Destek",
+    };
+
+    expect(getFieldLabel(labeledTitle)).toBe("Burs Programı");
+    expect(getFieldLabel(blankLabelField)).toBe("Tutar");
+    expect(getFieldLabel(customLabeledField)).toBe("Aylık Destek");
+    expect(
+      getFieldLabel({
+        name: "department_code",
+        type: "str",
+        required: false,
+        track_changes: true,
+        label: null,
+      }),
+    ).toBe("Department code");
+
+    const schema: RecordSchema = {
+      fields: [
+        { name: "id", type: "str", required: true, track_changes: false },
+        labeledTitle,
+        blankLabelField,
+        customLabeledField,
+      ],
+    };
+    const derived = deriveTableColumns(schema, ["id"]);
+    expect(derived.titleLabel).toBe("Burs Programı");
+    expect(derived.columns.map((c) => c.label)).toEqual([
+      "Tutar",
+      "Aylık Destek",
+    ]);
+
+    // Handles null schema safely for unapproved exploring sources
+    const emptyDerived = deriveTableColumns(null, []);
+    expect(emptyDerived.titleField).toBeNull();
+    expect(emptyDerived.columns).toEqual([]);
+  });
+
+  it("honors serverSummary in deriveLatestRunDiffs even when page 1 is truncated, and enforces C1 zero summary when serverSummary is explicitly null (m2)", () => {
+    const runTs = "2026-12-10T09:42:00.123456Z";
+    const page1Events: ChangeEventDTO[] = [
+      makeChangeEvent({
+        event_id: "evt_p1_1",
+        run_id: "run_big",
+        record_key: "ann-01",
+        kind: "new",
+        changed_fields: [],
+        before: null,
+        created_at: runTs,
+      }),
+      makeChangeEvent({
+        event_id: "evt_p1_2",
+        run_id: "run_big",
+        record_key: "ann-02",
+        kind: "changed",
+        changed_fields: ["stipend"],
+        created_at: runTs,
+      }),
+    ];
+
+    const withServerSummary = deriveLatestRunDiffs(page1Events, runTs, {
+      new_count: 30,
+      changed_count: 25,
+      gone_count: 10,
+      total_events: 65,
+    });
+    expect(withServerSummary.isFromLatestRun).toBe(true);
+    expect(withServerSummary.summary).toEqual({
+      newCount: 30,
+      changedCount: 25,
+      goneCount: 10,
+      total: 65,
+    });
+    expect(Object.keys(withServerSummary.byRecordKey).sort()).toEqual([
+      "ann-01",
+      "ann-02",
+    ]);
+
+    // Even when events array is empty, non-null serverSummary sets isFromLatestRun = true
+    const serverOnlyDiffs = deriveLatestRunDiffs([], runTs, {
+      new_count: 4,
+      changed_count: 0,
+      gone_count: 1,
+      total_events: 5,
+    });
+    expect(serverOnlyDiffs.isFromLatestRun).toBe(true);
+    expect(serverOnlyDiffs.summary).toEqual({
+      newCount: 4,
+      changedCount: 0,
+      goneCount: 1,
+      total: 5,
+    });
+
+    // Explicit null serverSummary enforces C1 zero summary so stale summaries never appear
+    const explicitNullDiffs = deriveLatestRunDiffs(page1Events, runTs, null);
+    expect(explicitNullDiffs.isFromLatestRun).toBe(false);
+    expect(explicitNullDiffs.byRecordKey).toEqual({});
+    expect(explicitNullDiffs.summary).toEqual({
+      newCount: 0,
+      changedCount: 0,
+      goneCount: 0,
+      total: 0,
+    });
+    expect(explicitNullDiffs.latestChangeAt).toBe(runTs);
+  });
+
+  it("surfaces sandbox_unavailable operational state while preserving healthy healthState and isStale=false (m12)", () => {
+    const detail = makeSourceDetail({
+      health_state: "healthy",
+      is_stale: false,
+      last_run_status: "sandbox_unavailable",
+      last_error_message: "Docker daemon is not running",
+    });
+
+    const state = deriveSourceOperationalState(detail, [], "connected");
+    expect(state.kind).toBe("sandbox_unavailable");
+    expect(state.sourceState).toBe("sandbox_unavailable");
+    expect(state.healthState).toBe("healthy");
+    expect(state.isStale).toBe(false);
+    expect(state.runFailure).toEqual({
+      status: "sandbox_unavailable",
+      errorMessage: "Docker daemon is not running",
+    });
+  });
+
+  it("derives exact Turkish graduation badge labels honoring D1 and strict D2", () => {
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "probation",
+        extractor_kind: "code",
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "approved",
+      }),
+    ).toBe("Doğrulama 0/2");
+
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "probation",
+        extractor_kind: "code",
+        probation_verified_runs: 1,
+        probation_required_runs: 2,
+        latest_explore_state: "approved",
+      }),
+    ).toBe("Doğrulama 1/2");
+
+    // Strict D2: Otomatik ($0) ONLY when scripted AND extractor_kind === "code"
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "scripted",
+        extractor_kind: "code",
+        probation_verified_runs: 2,
+        probation_required_runs: 2,
+        latest_explore_state: "approved",
+      }),
+    ).toBe("Otomatik ($0)");
+
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "scripted",
+        extractor_kind: "builtin",
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: null,
+      }),
+    ).toBeNull();
+
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "scripted",
+        extractor_kind: null,
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: null,
+      }),
+    ).toBeNull();
+
+    // Exploring sub-states
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "exploring",
+        extractor_kind: null,
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "running",
+      }),
+    ).toBe("Sayfa inceleniyor…");
+
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "exploring",
+        extractor_kind: null,
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "awaiting_approval",
+      }),
+    ).toBe("Onay bekliyor");
+
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "exploring",
+        extractor_kind: null,
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "failed",
+      }),
+    ).toBe("İnceleme başarısız");
+
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "exploring",
+        extractor_kind: "code",
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "approved",
+        schema_locked: true,
+      }),
+    ).toBe("Yeniden inceleme gerekli");
+
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "exploring",
+        extractor_kind: null,
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "rejected",
+        schema_locked: false,
+      }),
+    ).toBe("İnceleme bekleniyor");
+
+    expect(
+      getGraduationBadgeLabelTr({
+        graduation_state: "exploring",
+        extractor_kind: null,
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: null,
+      }),
+    ).toBe("İnceleme bekleniyor");
   });
 });

@@ -8,6 +8,9 @@ export type FetchCompletedPayload = components["schemas"]["FetchCompletedPayload
 export type ExtractCompletedPayload = components["schemas"]["ExtractCompletedPayload"];
 export type DiffComputedPayload = components["schemas"]["DiffComputedPayload"];
 export type HealthChangedPayload = components["schemas"]["HealthChangedPayload"];
+export type ExploreUpdatedPayload = components["schemas"]["ExploreUpdatedPayload"];
+export type GraduationChangedPayload =
+  components["schemas"]["GraduationChangedPayload"];
 export type RunFinishedPayload = components["schemas"]["RunFinishedPayload"];
 export type HealthResponse = components["schemas"]["HealthResponse"];
 
@@ -15,6 +18,9 @@ type HealthState = HealthChangedPayload["new_state"];
 type RunStatus = RunFinishedPayload["status"];
 type FetchEventStatus = FetchCompletedPayload["status"];
 type ExtractEventStatus = ExtractCompletedPayload["status"];
+type ExploreSessionState = ExploreUpdatedPayload["state"];
+type GraduationState = GraduationChangedPayload["new_state"];
+type SandboxImagePinSource = HealthResponse["sandbox_image_pin_source"];
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
@@ -56,6 +62,8 @@ const SSE_EVENT_TYPE_MAP: Record<SSEEventType, true> = {
   "extract.completed": true,
   "diff.computed": true,
   "health.changed": true,
+  "explore.updated": true,
+  "graduation.changed": true,
   "run.finished": true,
 };
 
@@ -75,6 +83,27 @@ const RUN_STATUS_MAP: Record<RunStatus, true> = {
   quarantined: true,
   needs_attention: true,
   interrupted: true,
+  sandbox_unavailable: true,
+};
+
+const EXPLORE_SESSION_STATE_MAP: Record<ExploreSessionState, true> = {
+  running: true,
+  awaiting_approval: true,
+  approved: true,
+  rejected: true,
+  failed: true,
+};
+
+const GRADUATION_STATE_MAP: Record<GraduationState, true> = {
+  exploring: true,
+  probation: true,
+  scripted: true,
+};
+
+const SANDBOX_IMAGE_PIN_SOURCE_MAP: Record<SandboxImagePinSource, true> = {
+  env: true,
+  file: true,
+  none: true,
 };
 
 const FETCH_STATUS_MAP: Record<FetchEventStatus, true> = {
@@ -147,6 +176,29 @@ function isSSEEventType(value: unknown): value is SSEEventType {
   return (
     typeof value === "string" &&
     Object.prototype.hasOwnProperty.call(SSE_EVENT_TYPE_MAP, value)
+  );
+}
+
+function isExploreSessionState(value: unknown): value is ExploreSessionState {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(EXPLORE_SESSION_STATE_MAP, value)
+  );
+}
+
+function isGraduationState(value: unknown): value is GraduationState {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(GRADUATION_STATE_MAP, value)
+  );
+}
+
+function isSandboxImagePinSource(
+  value: unknown,
+): value is SandboxImagePinSource {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(SANDBOX_IMAGE_PIN_SOURCE_MAP, value)
   );
 }
 
@@ -305,6 +357,78 @@ function parseHealthChangedPayload(payload: unknown): HealthChangedPayload | nul
   };
 }
 
+function parseExploreUpdatedPayload(
+  payload: unknown,
+): ExploreUpdatedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const sessionId = payload["session_id"];
+  const state = payload["state"];
+  const turnsUsed = payload["turns_used"];
+  const totalTokens = payload["total_tokens"];
+  const rawPreviewRecordCount = payload["preview_record_count"];
+  const rawFailureReason = payload["failure_reason"];
+
+  const previewRecordCount =
+    rawPreviewRecordCount === undefined ? 0 : rawPreviewRecordCount;
+  const failureReason =
+    rawFailureReason === undefined ? null : rawFailureReason;
+
+  if (
+    !isNonBlankString(sessionId) ||
+    !isExploreSessionState(state) ||
+    !isNonNegativeSafeInt(turnsUsed) ||
+    !isNonNegativeSafeInt(totalTokens) ||
+    !isNonNegativeSafeInt(previewRecordCount) ||
+    !isNullableNonBlankString(failureReason)
+  ) {
+    return null;
+  }
+
+  return {
+    session_id: sessionId,
+    state,
+    turns_used: turnsUsed,
+    total_tokens: totalTokens,
+    preview_record_count: previewRecordCount,
+    failure_reason: failureReason,
+  };
+}
+
+function parseGraduationChangedPayload(
+  payload: unknown,
+): GraduationChangedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const previousState = payload["previous_state"];
+  const newState = payload["new_state"];
+  const probationVerifiedRuns = payload["probation_verified_runs"];
+  const probationRequiredRuns = payload["probation_required_runs"];
+  const reason = payload["reason"];
+
+  if (
+    !isGraduationState(previousState) ||
+    !isGraduationState(newState) ||
+    !isNonNegativeSafeInt(probationVerifiedRuns) ||
+    !isPositiveSafeInt(probationRequiredRuns) ||
+    !isNonBlankString(reason)
+  ) {
+    return null;
+  }
+
+  return {
+    previous_state: previousState,
+    new_state: newState,
+    probation_verified_runs: probationVerifiedRuns,
+    probation_required_runs: probationRequiredRuns,
+    reason,
+  };
+}
+
 function parseRunFinishedPayload(payload: unknown): RunFinishedPayload | null {
   if (!isPlainObject(payload)) {
     return null;
@@ -389,11 +513,53 @@ export function parseSSEEvent(raw: string): SSEEvent | null {
     };
   }
 
-  if (
-    !isNullableNonBlankString(radarId) ||
-    !isNonBlankString(sourceId) ||
-    !isNonBlankString(runId)
-  ) {
+  if (!isNullableNonBlankString(radarId) || !isNonBlankString(sourceId)) {
+    return null;
+  }
+
+  if (type === "explore.updated") {
+    const normalizedRunId = runId === undefined ? null : runId;
+    if (!isNullableNonBlankString(normalizedRunId)) {
+      return null;
+    }
+    const parsedPayload = parseExploreUpdatedPayload(payload);
+    if (parsedPayload === null) {
+      return null;
+    }
+    return {
+      v: 1,
+      event_id: eventId,
+      ts,
+      radar_id: radarId,
+      source_id: sourceId,
+      run_id: normalizedRunId,
+      type,
+      payload: parsedPayload,
+    };
+  }
+
+  if (type === "graduation.changed") {
+    const normalizedRunId = runId === undefined ? null : runId;
+    if (!isNullableNonBlankString(normalizedRunId)) {
+      return null;
+    }
+    const parsedPayload = parseGraduationChangedPayload(payload);
+    if (parsedPayload === null) {
+      return null;
+    }
+    return {
+      v: 1,
+      event_id: eventId,
+      ts,
+      radar_id: radarId,
+      source_id: sourceId,
+      run_id: normalizedRunId,
+      type,
+      payload: parsedPayload,
+    };
+  }
+
+  if (!isNonBlankString(runId)) {
     return null;
   }
 
@@ -507,6 +673,8 @@ export function parseHealthResponse(raw: unknown): HealthResponse | null {
   const dbJournalMode = raw["db_journal_mode"];
   const schemaVersion = raw["schema_version"];
   const rawDevLoopbackAllow = raw["dev_loopback_allow"];
+  const rawPinSource = raw["sandbox_image_pin_source"];
+  const rawLlmConfigured = raw["llm_configured"];
 
   if (status !== "ok") {
     return null;
@@ -529,12 +697,26 @@ export function parseHealthResponse(raw: unknown): HealthResponse | null {
     devLoopbackAllow = [...rawDevLoopbackAllow];
   }
 
+  const sandboxImagePinSource: SandboxImagePinSource =
+    rawPinSource === undefined ? "none" : (rawPinSource as SandboxImagePinSource);
+  if (!isSandboxImagePinSource(sandboxImagePinSource)) {
+    return null;
+  }
+
+  const llmConfigured =
+    rawLlmConfigured === undefined ? false : rawLlmConfigured;
+  if (typeof llmConfigured !== "boolean") {
+    return null;
+  }
+
   return {
     status,
     version,
     db_journal_mode: dbJournalMode,
     schema_version: schemaVersion,
     dev_loopback_allow: devLoopbackAllow,
+    sandbox_image_pin_source: sandboxImagePinSource,
+    llm_configured: llmConfigured,
   };
 }
 

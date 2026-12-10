@@ -9,6 +9,20 @@ export type ChangeEventsListResponse = components["schemas"]["ChangeEventsListRe
 export type RunTriggerResponse = components["schemas"]["RunTriggerResponse"];
 export type RecordSchema = components["schemas"]["RecordSchema"];
 export type FieldDef = components["schemas"]["FieldDef"];
+export type LatestRunSummaryDTO = components["schemas"]["LatestRunSummaryDTO"];
+export type CanaryDiffRowDTO = components["schemas"]["CanaryDiffRowDTO"];
+export type ProbationVerificationDTO = components["schemas"]["ProbationVerificationDTO"];
+export type ExploreCandidateSpecSummaryDTO =
+  components["schemas"]["ExploreCandidateSpecSummaryDTO"];
+export type ExploreSessionDTO = components["schemas"]["ExploreSessionDTO"];
+export type ExploreStartRequest = components["schemas"]["ExploreStartRequest"];
+export type ExploreStartResponse = components["schemas"]["ExploreStartResponse"];
+export type ExploreApproveResponse = components["schemas"]["ExploreApproveResponse"];
+export type ExploreRejectRequest = components["schemas"]["ExploreRejectRequest"];
+export type ExploreRejectResponse = components["schemas"]["ExploreRejectResponse"];
+export type ReExploreRequest = components["schemas"]["ReExploreRequest"];
+export type ProbationStatusResponse = components["schemas"]["ProbationStatusResponse"];
+export type Expectations = components["schemas"]["Expectations"];
 
 export type RecordStatusFilter = "active" | "gone" | "all";
 export type GraduationState = SourceSummaryDTO["graduation_state"];
@@ -18,6 +32,10 @@ export type RunStatus = RunTriggerResponse["status"];
 export type RecordStatus = RecordDTO["status"];
 export type ChangeKind = ChangeEventDTO["kind"];
 export type FieldType = FieldDef["type"];
+export type ExtractorKind = NonNullable<SourceSummaryDTO["extractor_kind"]>;
+export type ExploreSessionState = ExploreSessionDTO["state"];
+export type ProbationOutcome = ProbationVerificationDTO["outcome"];
+export type CanaryDiffStatus = CanaryDiffRowDTO["status"];
 
 export interface FetchSourceRecordsOptions {
   status?: RecordStatusFilter;
@@ -69,6 +87,7 @@ const RUN_ROW_STATUS_MAP: Record<RunRowStatus, true> = {
   quarantined: true,
   needs_attention: true,
   interrupted: true,
+  sandbox_unavailable: true,
 };
 
 const RUN_STATUS_MAP: Record<RunStatus, true> = {
@@ -78,6 +97,33 @@ const RUN_STATUS_MAP: Record<RunStatus, true> = {
   quarantined: true,
   needs_attention: true,
   interrupted: true,
+  sandbox_unavailable: true,
+};
+
+const EXTRACTOR_KIND_MAP: Record<ExtractorKind, true> = {
+  builtin: true,
+  code: true,
+};
+
+const EXPLORE_SESSION_STATE_MAP: Record<ExploreSessionState, true> = {
+  running: true,
+  awaiting_approval: true,
+  approved: true,
+  rejected: true,
+  failed: true,
+};
+
+const PROBATION_OUTCOME_MAP: Record<ProbationOutcome, true> = {
+  verified: true,
+  unchanged_skipped: true,
+  inconclusive: true,
+  failed: true,
+};
+
+const CANARY_DIFF_STATUS_MAP: Record<CanaryDiffStatus, true> = {
+  matched: true,
+  mismatch: true,
+  missing: true,
 };
 
 const RECORD_STATUS_MAP: Record<RecordStatus, true> = {
@@ -114,6 +160,10 @@ function isNullableNonBlankString(value: unknown): value is string | null {
   return value === null || isNonBlankString(value);
 }
 
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
 function isNonNegativeSafeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -122,8 +172,16 @@ function isPositiveSafeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
+function isNullablePositiveSafeInt(value: unknown): value is number | null {
+  return value === null || isPositiveSafeInt(value);
+}
+
 function isFiniteNonNegativeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isUnitIntervalNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
 function hasEnumKey<T extends string>(
@@ -164,6 +222,22 @@ function isFieldType(value: unknown): value is FieldType {
   return hasEnumKey(FIELD_TYPE_MAP, value);
 }
 
+function isExtractorKind(value: unknown): value is ExtractorKind {
+  return hasEnumKey(EXTRACTOR_KIND_MAP, value);
+}
+
+function isExploreSessionState(value: unknown): value is ExploreSessionState {
+  return hasEnumKey(EXPLORE_SESSION_STATE_MAP, value);
+}
+
+function isProbationOutcome(value: unknown): value is ProbationOutcome {
+  return hasEnumKey(PROBATION_OUTCOME_MAP, value);
+}
+
+function isCanaryDiffStatus(value: unknown): value is CanaryDiffStatus {
+  return hasEnumKey(CANARY_DIFF_STATUS_MAP, value);
+}
+
 function isAbortError(error: unknown): boolean {
   return (
     (error instanceof DOMException || error instanceof Error) &&
@@ -180,6 +254,7 @@ function parseFieldDef(raw: unknown): FieldDef | null {
   const type = raw["type"];
   const rawRequired = raw["required"];
   const rawTrackChanges = raw["track_changes"];
+  const rawLabel = raw["label"];
 
   const required = rawRequired === undefined ? true : rawRequired;
   const trackChanges = rawTrackChanges === undefined ? true : rawTrackChanges;
@@ -193,11 +268,380 @@ function parseFieldDef(raw: unknown): FieldDef | null {
     return null;
   }
 
+  if (rawLabel === undefined) {
+    return {
+      name,
+      type,
+      required,
+      track_changes: trackChanges,
+    };
+  }
+
+  if (rawLabel === null) {
+    return {
+      name,
+      type,
+      required,
+      track_changes: trackChanges,
+      label: null,
+    };
+  }
+
+  if (!isNonBlankString(rawLabel)) {
+    return null;
+  }
+
   return {
     name,
     type,
     required,
     track_changes: trackChanges,
+    label: rawLabel.trim(),
+  };
+}
+
+function parseUniqueNonBlankStringArray(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!isNonBlankString(item) || seen.has(item)) {
+      return null;
+    }
+    seen.add(item);
+    result.push(item);
+  }
+  return result;
+}
+
+export function parseLatestRunSummary(raw: unknown): LatestRunSummaryDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const newCount = raw["new_count"];
+  const changedCount = raw["changed_count"];
+  const goneCount = raw["gone_count"];
+  const totalEvents = raw["total_events"];
+
+  if (
+    !isNonNegativeSafeInt(newCount) ||
+    !isNonNegativeSafeInt(changedCount) ||
+    !isNonNegativeSafeInt(goneCount) ||
+    !isNonNegativeSafeInt(totalEvents)
+  ) {
+    return null;
+  }
+
+  if (totalEvents !== newCount + changedCount + goneCount) {
+    return null;
+  }
+
+  return {
+    new_count: newCount,
+    changed_count: changedCount,
+    gone_count: goneCount,
+    total_events: totalEvents,
+  };
+}
+
+export function parseCanaryDiffRow(raw: unknown): CanaryDiffRowDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const key = raw["key"];
+  const field = raw["field"];
+  const status = raw["status"];
+
+  if (
+    typeof key !== "string" ||
+    typeof field !== "string" ||
+    !isCanaryDiffStatus(status)
+  ) {
+    return null;
+  }
+
+  return {
+    key,
+    field,
+    canary_value: raw["canary_value"] === undefined ? null : raw["canary_value"],
+    extractor_value:
+      raw["extractor_value"] === undefined ? null : raw["extractor_value"],
+    status,
+  };
+}
+
+export function parseProbationVerification(
+  raw: unknown,
+): ProbationVerificationDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const verificationId = raw["verification_id"];
+  const sourceId = raw["source_id"];
+  const specVersion = raw["spec_version"];
+  const rawRunId = raw["run_id"];
+  const rawBundleId = raw["bundle_id"];
+  const fingerprint = raw["record_set_fingerprint"];
+  const outcome = raw["outcome"];
+  const rawOverlapScore = raw["overlap_score"];
+  const rawGroundedCount = raw["grounded_canary_count"];
+  const rawCanaryModel = raw["canary_model"];
+  const rawUsedDistinct = raw["used_distinct_model"];
+  const rawLlmCalls = raw["llm_calls"];
+  const rawTotalTokens = raw["total_tokens"];
+  const rawDiffTable = raw["diff_table"];
+  const rawDetail = raw["detail"];
+  const createdAt = raw["created_at"];
+
+  const runId = rawRunId === undefined ? null : rawRunId;
+  const bundleId = rawBundleId === undefined ? null : rawBundleId;
+  const overlapScore = rawOverlapScore === undefined ? null : rawOverlapScore;
+  const groundedCount = rawGroundedCount === undefined ? 0 : rawGroundedCount;
+  const canaryModel = rawCanaryModel === undefined ? null : rawCanaryModel;
+  const usedDistinct = rawUsedDistinct === undefined ? null : rawUsedDistinct;
+  const llmCalls = rawLlmCalls === undefined ? 0 : rawLlmCalls;
+  const totalTokens = rawTotalTokens === undefined ? 0 : rawTotalTokens;
+  const detail = rawDetail === undefined ? "" : rawDetail;
+
+  if (
+    !isNonBlankString(verificationId) ||
+    !isNonBlankString(sourceId) ||
+    !isPositiveSafeInt(specVersion) ||
+    !isNullableNonBlankString(runId) ||
+    !isNullableNonBlankString(bundleId) ||
+    !isNonBlankString(fingerprint) ||
+    !isProbationOutcome(outcome) ||
+    (overlapScore !== null && !isUnitIntervalNumber(overlapScore)) ||
+    !isNonNegativeSafeInt(groundedCount) ||
+    !isNullableNonBlankString(canaryModel) ||
+    (usedDistinct !== null && typeof usedDistinct !== "boolean") ||
+    !isNonNegativeSafeInt(llmCalls) ||
+    !isNonNegativeSafeInt(totalTokens) ||
+    typeof detail !== "string" ||
+    !isNonBlankString(createdAt)
+  ) {
+    return null;
+  }
+
+  const diffTable: CanaryDiffRowDTO[] = [];
+  if (rawDiffTable !== undefined && rawDiffTable !== null) {
+    if (!Array.isArray(rawDiffTable)) {
+      return null;
+    }
+    for (const row of rawDiffTable) {
+      const parsedRow = parseCanaryDiffRow(row);
+      if (parsedRow === null) {
+        return null;
+      }
+      diffTable.push(parsedRow);
+    }
+  }
+
+  return {
+    verification_id: verificationId,
+    source_id: sourceId,
+    spec_version: specVersion,
+    run_id: runId,
+    bundle_id: bundleId,
+    record_set_fingerprint: fingerprint,
+    outcome,
+    overlap_score: overlapScore,
+    grounded_canary_count: groundedCount,
+    canary_model: canaryModel,
+    used_distinct_model: usedDistinct,
+    llm_calls: llmCalls,
+    total_tokens: totalTokens,
+    diff_table: diffTable,
+    detail,
+    created_at: createdAt,
+  };
+}
+
+export function parseExpectations(raw: unknown): Expectations | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const minRecords = raw["min_records"] === undefined ? 1 : raw["min_records"];
+  const canBeEmpty =
+    raw["can_be_empty"] === undefined ? false : raw["can_be_empty"];
+  const maxDropRatio =
+    raw["max_drop_ratio"] === undefined ? 0.7 : raw["max_drop_ratio"];
+  const maxChurnRatio =
+    raw["max_churn_ratio"] === undefined ? 0.7 : raw["max_churn_ratio"];
+  const minKeyOverlap =
+    raw["min_key_overlap"] === undefined ? 0.6 : raw["min_key_overlap"];
+  const minFillRate =
+    raw["min_fill_rate"] === undefined ? 0.8 : raw["min_fill_rate"];
+  const rawSampleRecords = raw["sample_records"];
+
+  if (
+    !isNonNegativeSafeInt(minRecords) ||
+    typeof canBeEmpty !== "boolean" ||
+    !isUnitIntervalNumber(maxDropRatio) ||
+    !isUnitIntervalNumber(maxChurnRatio) ||
+    !isUnitIntervalNumber(minKeyOverlap) ||
+    !isUnitIntervalNumber(minFillRate)
+  ) {
+    return null;
+  }
+
+  const parsed: Expectations = {
+    min_records: minRecords,
+    can_be_empty: canBeEmpty,
+    max_drop_ratio: maxDropRatio,
+    max_churn_ratio: maxChurnRatio,
+    min_key_overlap: minKeyOverlap,
+    min_fill_rate: minFillRate,
+  };
+
+  if (rawSampleRecords !== undefined) {
+    if (!Array.isArray(rawSampleRecords)) {
+      return null;
+    }
+    const sampleRecords: Record<string, unknown>[] = [];
+    for (const item of rawSampleRecords) {
+      if (!isPlainObject(item)) {
+        return null;
+      }
+      sampleRecords.push({ ...item });
+    }
+    parsed.sample_records = sampleRecords;
+  }
+
+  return parsed;
+}
+
+export function parseExploreCandidateSpecSummary(
+  raw: unknown,
+): ExploreCandidateSpecSummaryDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const version = raw["version"];
+  const recordSchema = parseRecordSchema(raw["record_schema"]);
+  const recordKey = parseUniqueNonBlankStringArray(raw["record_key"]);
+  const expectations = parseExpectations(raw["expectations"]);
+  const extractorKind = raw["extractor_kind"];
+  const summary = raw["summary"] === undefined ? "" : raw["summary"];
+
+  if (
+    !isPositiveSafeInt(version) ||
+    recordSchema === null ||
+    recordKey === null ||
+    recordKey.length === 0 ||
+    expectations === null ||
+    !isExtractorKind(extractorKind) ||
+    typeof summary !== "string"
+  ) {
+    return null;
+  }
+
+  return {
+    version,
+    record_schema: recordSchema,
+    record_key: recordKey,
+    expectations,
+    extractor_kind: extractorKind,
+    summary,
+  };
+}
+
+export function parseExploreSession(raw: unknown): ExploreSessionDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const sessionId = raw["session_id"];
+  const sourceId = raw["source_id"];
+  const state = raw["state"];
+  const goal = raw["goal"] === undefined ? null : raw["goal"];
+  const feedbackNote =
+    raw["feedback_note"] === undefined ? null : raw["feedback_note"];
+  const confirmSchemaReset =
+    raw["confirm_schema_reset"] === undefined
+      ? false
+      : raw["confirm_schema_reset"];
+  const snapshotBundleId =
+    raw["snapshot_bundle_id"] === undefined ? null : raw["snapshot_bundle_id"];
+  const rawCandidateSpec = raw["candidate_spec"];
+  const rawPreviewRecords =
+    raw["preview_records"] === undefined ? [] : raw["preview_records"];
+  const previewRecordCount =
+    raw["preview_record_count"] === undefined ? 0 : raw["preview_record_count"];
+  const explorerModel =
+    raw["explorer_model"] === undefined ? null : raw["explorer_model"];
+  const turnsUsed = raw["turns_used"] === undefined ? 0 : raw["turns_used"];
+  const totalTokens =
+    raw["total_tokens"] === undefined ? 0 : raw["total_tokens"];
+  const failureReason =
+    raw["failure_reason"] === undefined ? null : raw["failure_reason"];
+  const startedAt = raw["started_at"];
+  const finishedAt =
+    raw["finished_at"] === undefined ? null : raw["finished_at"];
+  const updatedAt = raw["updated_at"];
+
+  if (
+    !isNonBlankString(sessionId) ||
+    !isNonBlankString(sourceId) ||
+    !isExploreSessionState(state) ||
+    !isNullableString(goal) ||
+    !isNullableString(feedbackNote) ||
+    typeof confirmSchemaReset !== "boolean" ||
+    !isNullableNonBlankString(snapshotBundleId) ||
+    !Array.isArray(rawPreviewRecords) ||
+    !isNonNegativeSafeInt(previewRecordCount) ||
+    !isNullableNonBlankString(explorerModel) ||
+    !isNonNegativeSafeInt(turnsUsed) ||
+    !isNonNegativeSafeInt(totalTokens) ||
+    !isNullableNonBlankString(failureReason) ||
+    !isNonBlankString(startedAt) ||
+    !isNullableNonBlankString(finishedAt) ||
+    !isNonBlankString(updatedAt)
+  ) {
+    return null;
+  }
+
+  let candidateSpec: ExploreCandidateSpecSummaryDTO | null = null;
+  if (rawCandidateSpec !== undefined && rawCandidateSpec !== null) {
+    candidateSpec = parseExploreCandidateSpecSummary(rawCandidateSpec);
+    if (candidateSpec === null) {
+      return null;
+    }
+  }
+
+  const previewRecords: Record<string, unknown>[] = [];
+  for (const item of rawPreviewRecords) {
+    if (!isPlainObject(item)) {
+      return null;
+    }
+    previewRecords.push({ ...item });
+  }
+
+  return {
+    session_id: sessionId,
+    source_id: sourceId,
+    state,
+    goal,
+    feedback_note: feedbackNote,
+    confirm_schema_reset: confirmSchemaReset,
+    snapshot_bundle_id: snapshotBundleId,
+    candidate_spec: candidateSpec,
+    preview_records: previewRecords,
+    preview_record_count: previewRecordCount,
+    explorer_model: explorerModel,
+    turns_used: turnsUsed,
+    total_tokens: totalTokens,
+    failure_reason: failureReason,
+    started_at: startedAt,
+    finished_at: finishedAt,
+    updated_at: updatedAt,
   };
 }
 
@@ -233,17 +677,31 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
   const sourceId = raw["source_id"];
   const name = raw["name"];
   const seedUrl = raw["seed_url"];
-  const activeSpecVersion = raw["active_spec_version"];
+  const rawActiveSpecVersion = raw["active_spec_version"];
+  const rawExtractorKind = raw["extractor_kind"];
   const graduationState = raw["graduation_state"];
   const healthState = raw["health_state"];
   const isStale = raw["is_stale"];
   const baselineEstablished = raw["baseline_established"];
   const consecutiveSuspectRuns = raw["consecutive_suspect_runs"];
   const activeRecordCount = raw["active_record_count"];
+  const rawProbationVerifiedRuns = raw["probation_verified_runs"];
+  const rawProbationRequiredRuns = raw["probation_required_runs"];
+  const rawLatestExploreState = raw["latest_explore_state"];
   const rawLastRunAt = raw["last_run_at"];
   const rawLastHealthyAt = raw["last_healthy_at"];
   const rawLastRunStatus = raw["last_run_status"];
 
+  const activeSpecVersion =
+    rawActiveSpecVersion === undefined ? null : rawActiveSpecVersion;
+  const extractorKind =
+    rawExtractorKind === undefined ? null : rawExtractorKind;
+  const probationVerifiedRuns =
+    rawProbationVerifiedRuns === undefined ? 0 : rawProbationVerifiedRuns;
+  const probationRequiredRuns =
+    rawProbationRequiredRuns === undefined ? 2 : rawProbationRequiredRuns;
+  const latestExploreState =
+    rawLatestExploreState === undefined ? null : rawLatestExploreState;
   const lastRunAt = rawLastRunAt === undefined ? null : rawLastRunAt;
   const lastHealthyAt = rawLastHealthyAt === undefined ? null : rawLastHealthyAt;
   const lastRunStatus = rawLastRunStatus === undefined ? null : rawLastRunStatus;
@@ -252,13 +710,18 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
     !isNonBlankString(sourceId) ||
     !isNonBlankString(name) ||
     !isNonBlankString(seedUrl) ||
-    !isPositiveSafeInt(activeSpecVersion) ||
+    !isNullablePositiveSafeInt(activeSpecVersion) ||
+    (extractorKind !== null && !isExtractorKind(extractorKind)) ||
     !isGraduationState(graduationState) ||
     !isHealthState(healthState) ||
     typeof isStale !== "boolean" ||
     typeof baselineEstablished !== "boolean" ||
     !isNonNegativeSafeInt(consecutiveSuspectRuns) ||
     !isNonNegativeSafeInt(activeRecordCount) ||
+    !isNonNegativeSafeInt(probationVerifiedRuns) ||
+    !isPositiveSafeInt(probationRequiredRuns) ||
+    (latestExploreState !== null &&
+      !isExploreSessionState(latestExploreState)) ||
     !isNullableNonBlankString(lastRunAt) ||
     !isNullableNonBlankString(lastHealthyAt)
   ) {
@@ -274,12 +737,16 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
     name,
     seed_url: seedUrl,
     active_spec_version: activeSpecVersion,
+    extractor_kind: extractorKind,
     graduation_state: graduationState,
     health_state: healthState,
     is_stale: isStale,
     baseline_established: baselineEstablished,
     consecutive_suspect_runs: consecutiveSuspectRuns,
     active_record_count: activeRecordCount,
+    probation_verified_runs: probationVerifiedRuns,
+    probation_required_runs: probationRequiredRuns,
+    latest_explore_state: latestExploreState,
     last_run_at: lastRunAt,
     last_healthy_at: lastHealthyAt,
     last_run_status: lastRunStatus,
@@ -308,36 +775,183 @@ export function parseSourceDetail(raw: unknown): SourceDetailDTO | null {
     return null;
   }
 
-  const recordSchema = parseRecordSchema(raw["record_schema"]);
-  const rawRecordKey = raw["record_key"];
+  const rawRecordSchema = raw["record_schema"];
+  let recordSchema: RecordSchema | null = null;
+  if (rawRecordSchema !== undefined && rawRecordSchema !== null) {
+    recordSchema = parseRecordSchema(rawRecordSchema);
+    if (recordSchema === null) {
+      return null;
+    }
+  }
+
+  const rawRecordKey =
+    raw["record_key"] === undefined && recordSchema === null
+      ? []
+      : raw["record_key"];
+  const recordKey = parseUniqueNonBlankStringArray(rawRecordKey);
+
+  const rawSchemaLocked = raw["schema_locked"];
+  const schemaLocked = rawSchemaLocked === undefined ? false : rawSchemaLocked;
+
   const rawLastErrorMessage = raw["last_error_message"];
   const lastErrorMessage =
     rawLastErrorMessage === undefined ? null : rawLastErrorMessage;
 
+  const rawLatestRunSummary = raw["latest_run_summary"];
+  let latestRunSummary: LatestRunSummaryDTO | null = null;
+  if (rawLatestRunSummary !== undefined && rawLatestRunSummary !== null) {
+    latestRunSummary = parseLatestRunSummary(rawLatestRunSummary);
+    if (latestRunSummary === null) {
+      return null;
+    }
+  }
+
+  const rawLatestProbationFailure = raw["latest_probation_failure"];
+  let latestProbationFailure: ProbationVerificationDTO | null = null;
   if (
-    recordSchema === null ||
-    !Array.isArray(rawRecordKey) ||
-    rawRecordKey.length === 0 ||
+    rawLatestProbationFailure !== undefined &&
+    rawLatestProbationFailure !== null
+  ) {
+    latestProbationFailure = parseProbationVerification(
+      rawLatestProbationFailure,
+    );
+    if (latestProbationFailure === null) {
+      return null;
+    }
+  }
+
+  if (
+    recordKey === null ||
+    (recordSchema !== null && recordKey.length === 0) ||
+    typeof schemaLocked !== "boolean" ||
     !isNullableNonBlankString(lastErrorMessage)
   ) {
     return null;
-  }
-
-  const recordKey: string[] = [];
-  const seenKeys = new Set<string>();
-  for (const item of rawRecordKey) {
-    if (!isNonBlankString(item) || seenKeys.has(item)) {
-      return null;
-    }
-    seenKeys.add(item);
-    recordKey.push(item);
   }
 
   return {
     ...summary,
     record_schema: recordSchema,
     record_key: recordKey,
+    schema_locked: schemaLocked,
     last_error_message: lastErrorMessage,
+    latest_run_summary: latestRunSummary,
+    latest_probation_failure: latestProbationFailure,
+  };
+}
+
+export function parseExploreStartResponse(
+  raw: unknown,
+): ExploreStartResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const source = parseSourceSummary(raw["source"]);
+  const session = parseExploreSession(raw["session"]);
+  if (source === null || session === null) {
+    return null;
+  }
+
+  return { source, session };
+}
+
+export function parseExploreApproveResponse(
+  raw: unknown,
+): ExploreApproveResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const source = parseSourceDetail(raw["source"]);
+  const session = parseExploreSession(raw["session"]);
+  if (source === null || session === null) {
+    return null;
+  }
+
+  return { source, session };
+}
+
+export function parseExploreRejectResponse(
+  raw: unknown,
+): ExploreRejectResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const rejectedSession = parseExploreSession(raw["rejected_session"]);
+  if (rejectedSession === null) {
+    return null;
+  }
+
+  const rawNextSession = raw["next_session"];
+  let nextSession: ExploreSessionDTO | null = null;
+  if (rawNextSession !== undefined && rawNextSession !== null) {
+    nextSession = parseExploreSession(rawNextSession);
+    if (nextSession === null) {
+      return null;
+    }
+  }
+
+  return {
+    rejected_session: rejectedSession,
+    next_session: nextSession,
+  };
+}
+
+export function parseProbationStatusResponse(
+  raw: unknown,
+): ProbationStatusResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const sourceId = raw["source_id"];
+  const activeSpecVersion =
+    raw["active_spec_version"] === undefined ? null : raw["active_spec_version"];
+  const graduationState = raw["graduation_state"];
+  const probationVerifiedRuns = raw["probation_verified_runs"];
+  const probationRequiredRuns = raw["probation_required_runs"];
+  const rawVerifications =
+    raw["verifications"] === undefined ? [] : raw["verifications"];
+  const rawLatestFailure = raw["latest_failure"];
+
+  if (
+    !isNonBlankString(sourceId) ||
+    !isNullablePositiveSafeInt(activeSpecVersion) ||
+    !isGraduationState(graduationState) ||
+    !isNonNegativeSafeInt(probationVerifiedRuns) ||
+    !isPositiveSafeInt(probationRequiredRuns) ||
+    !Array.isArray(rawVerifications)
+  ) {
+    return null;
+  }
+
+  const verifications: ProbationVerificationDTO[] = [];
+  for (const item of rawVerifications) {
+    const parsed = parseProbationVerification(item);
+    if (parsed === null) {
+      return null;
+    }
+    verifications.push(parsed);
+  }
+
+  let latestFailure: ProbationVerificationDTO | null = null;
+  if (rawLatestFailure !== undefined && rawLatestFailure !== null) {
+    latestFailure = parseProbationVerification(rawLatestFailure);
+    if (latestFailure === null) {
+      return null;
+    }
+  }
+
+  return {
+    source_id: sourceId,
+    active_spec_version: activeSpecVersion,
+    graduation_state: graduationState,
+    probation_verified_runs: probationVerifiedRuns,
+    probation_required_runs: probationRequiredRuns,
+    verifications,
+    latest_failure: latestFailure,
   };
 }
 
@@ -561,6 +1175,13 @@ function encodeSourceId(sourceId: string): string {
   return encodeURIComponent(sourceId);
 }
 
+function encodeSessionId(sessionId: string): string {
+  if (!isNonBlankString(sessionId)) {
+    throw new Error("sessionId must be a non-empty string");
+  }
+  return encodeURIComponent(sessionId);
+}
+
 function formatPositiveLimit(limit: number): string {
   if (!isPositiveSafeInt(limit)) {
     throw new RangeError("limit must be a positive safe integer");
@@ -747,37 +1368,154 @@ export async function fetchSourceChangeEvents(
   );
 }
 
+function buildJsonMutationInit(
+  method: "POST" | "DELETE",
+  body: string,
+  signal?: AbortSignal,
+): RequestInit {
+  return signal === undefined
+    ? {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body,
+        cache: "no-store",
+      }
+    : {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body,
+        cache: "no-store",
+        signal,
+      };
+}
+
 export async function triggerSourceRun(
   sourceId: string,
   signal?: AbortSignal,
 ): Promise<RunTriggerResponse> {
   const encodedId = encodeSourceId(sourceId);
-  const init: RequestInit =
-    signal === undefined
-      ? {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: "{}",
-          cache: "no-store",
-        }
-      : {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body: "{}",
-          cache: "no-store",
-          signal,
-        };
-
   return requestJson(
     `/api/sources/${encodedId}/run`,
-    init,
+    buildJsonMutationInit("POST", "{}", signal),
     parseRunTriggerResponse,
     "POST /api/sources/{source_id}/run",
   );
+}
+
+export async function startSourceExplore(
+  payload: ExploreStartRequest,
+  signal?: AbortSignal,
+): Promise<ExploreStartResponse> {
+  return requestJson(
+    "/api/sources/explore",
+    buildJsonMutationInit("POST", JSON.stringify(payload), signal),
+    parseExploreStartResponse,
+    "POST /api/sources/explore",
+  );
+}
+
+export async function fetchSourceExploreSession(
+  sourceId: string,
+  signal?: AbortSignal,
+): Promise<ExploreSessionDTO | null> {
+  const encodedId = encodeSourceId(sourceId);
+  const response = await fetch(
+    `/api/sources/${encodedId}/explore-session`,
+    buildGetInit(signal),
+  );
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    const detail = await extractErrorDetail(response);
+    throw new ApiError(response.status, detail);
+  }
+
+  const rawPayload = await readJsonPayload(
+    response,
+    "GET /api/sources/{source_id}/explore-session",
+  );
+  const parsed = parseExploreSession(rawPayload);
+  if (parsed === null) {
+    throw new ApiError(
+      response.status,
+      "Invalid GET /api/sources/{source_id}/explore-session response payload",
+    );
+  }
+  return parsed;
+}
+
+export async function approveExploreSession(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<ExploreApproveResponse> {
+  const encodedId = encodeSessionId(sessionId);
+  return requestJson(
+    `/api/explore-sessions/${encodedId}/approve`,
+    buildJsonMutationInit("POST", "{}", signal),
+    parseExploreApproveResponse,
+    "POST /api/explore-sessions/{session_id}/approve",
+  );
+}
+
+export async function rejectExploreSession(
+  sessionId: string,
+  payload: ExploreRejectRequest,
+  signal?: AbortSignal,
+): Promise<ExploreRejectResponse> {
+  const encodedId = encodeSessionId(sessionId);
+  return requestJson(
+    `/api/explore-sessions/${encodedId}/reject`,
+    buildJsonMutationInit("POST", JSON.stringify(payload), signal),
+    parseExploreRejectResponse,
+    "POST /api/explore-sessions/{session_id}/reject",
+  );
+}
+
+export async function reExploreSource(
+  sourceId: string,
+  payload: ReExploreRequest,
+  signal?: AbortSignal,
+): Promise<ExploreSessionDTO> {
+  const encodedId = encodeSourceId(sourceId);
+  return requestJson(
+    `/api/sources/${encodedId}/re-explore`,
+    buildJsonMutationInit("POST", JSON.stringify(payload), signal),
+    parseExploreSession,
+    "POST /api/sources/{source_id}/re-explore",
+  );
+}
+
+export async function fetchSourceProbation(
+  sourceId: string,
+  signal?: AbortSignal,
+): Promise<ProbationStatusResponse> {
+  const encodedId = encodeSourceId(sourceId);
+  return requestJson(
+    `/api/sources/${encodedId}/probation`,
+    buildGetInit(signal),
+    parseProbationStatusResponse,
+    "GET /api/sources/{source_id}/probation",
+  );
+}
+
+export async function deleteUnapprovedSource(
+  sourceId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const encodedId = encodeSourceId(sourceId);
+  const response = await fetch(
+    `/api/sources/${encodedId}`,
+    buildJsonMutationInit("DELETE", "{}", signal),
+  );
+  if (!response.ok) {
+    const detail = await extractErrorDetail(response);
+    throw new ApiError(response.status, detail);
+  }
 }

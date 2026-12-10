@@ -199,6 +199,7 @@ function renderOperationalHealthBanner(
 
     case "fetch_error":
     case "interrupted":
+    case "sandbox_unavailable":
     case "bulk_rotation":
     case "silent_baseline":
     case "pre_first_run":
@@ -247,22 +248,34 @@ export function StateBanner({
     const failureDetail = sanitizeSingleLineMessage(
       operationalState.runFailure.errorMessage,
     );
-    const isFetchError = operationalState.runFailure.status === "fetch_error";
+    const failureStatus = operationalState.runFailure.status;
+    const bannerAttr =
+      failureStatus === "fetch_error"
+        ? "fetch-error"
+        : failureStatus === "sandbox_unavailable"
+          ? "sandbox-unavailable"
+          : "interrupted";
 
     banners.push(
       <div
         key="run-failure"
         className="state-banner state-banner--warn"
         role="alert"
-        data-banner={isFetchError ? "fetch-error" : "interrupted"}
+        data-banner={bannerAttr}
       >
         <AlertTriangleIcon />
         <div className="state-banner-body">
-          {isFetchError ? (
+          {failureStatus === "fetch_error" ? (
             <p>
               <strong>Son kontrolde siteye ulaşılamadı.</strong> Kayıtlar
               değişmedi ve bu bir site değişikliği sayılmaz. Sonraki kontrolde
               yeniden denenir.
+            </p>
+          ) : failureStatus === "sandbox_unavailable" ? (
+            <p>
+              <strong>Docker sandbox ortamına ulaşılamadı.</strong> Kayıtlar
+              değişmedi ve bu bir site değişikliği sayılmaz. Docker çalışır
+              duruma geldiğinde yeniden deneyebilirsiniz.
             </p>
           ) : (
             <p>

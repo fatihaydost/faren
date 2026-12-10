@@ -153,12 +153,16 @@ function makeSummary(overrides: Partial<SourceSummaryDTO> = {}): SourceSummaryDT
     name: "Burs duyuruları",
     seed_url: "http://127.0.0.1:8765/announcements",
     active_spec_version: 1,
+    extractor_kind: "builtin",
     graduation_state: "scripted",
     health_state: "healthy",
     is_stale: false,
     baseline_established: true,
     consecutive_suspect_runs: 0,
     active_record_count: 3,
+    probation_verified_runs: 0,
+    probation_required_runs: 2,
+    latest_explore_state: null,
     last_run_at: T_V2,
     last_healthy_at: T_V2,
     last_run_status: "ok",
@@ -170,14 +174,20 @@ function makeDetail(overrides: Partial<SourceDetailDTO> = {}): SourceDetailDTO {
   const {
     record_key = ["id"],
     record_schema = SCHOLARSHIP_SCHEMA,
+    schema_locked = true,
     last_error_message = null,
+    latest_run_summary = null,
+    latest_probation_failure = null,
     ...summaryOverrides
   } = overrides;
   return {
     ...makeSummary(summaryOverrides),
     record_key,
     record_schema,
+    schema_locked,
     last_error_message,
+    latest_run_summary,
+    latest_probation_failure,
   };
 }
 

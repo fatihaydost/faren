@@ -2,12 +2,27 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   ApiError,
+  approveExploreSession,
+  deleteUnapprovedSource,
   fetchSourceChangeEvents,
   fetchSourceDetail,
+  fetchSourceExploreSession,
+  fetchSourceProbation,
   fetchSourceRecords,
   fetchSources,
+  reExploreSource,
+  rejectExploreSession,
+  startSourceExplore,
   triggerSourceRun,
   type ChangeEventDTO,
+  type ExploreApproveResponse,
+  type ExploreRejectRequest,
+  type ExploreRejectResponse,
+  type ExploreSessionDTO,
+  type ExploreStartRequest,
+  type ExploreStartResponse,
+  type ProbationStatusResponse,
+  type ReExploreRequest,
   type RecordDTO,
   type SourceDetailDTO,
   type SourceSummaryDTO,
@@ -28,6 +43,7 @@ export const RUN_CONFLICT_NOTICE_TR = "Kontrol zaten sürüyor";
 
 const FALLBACK_LOAD_ERROR_TR = "Veriler yüklenirken bir hata oluştu";
 const FALLBACK_RUN_ERROR_TR = "Kontrol başlatılamadı";
+const FALLBACK_EXPLORE_ACTION_ERROR_TR = "İnceleme işlemi tamamlanamadı";
 
 export interface SourceMonitorClient {
   readonly fetchSources: typeof fetchSources;
@@ -35,6 +51,13 @@ export interface SourceMonitorClient {
   readonly fetchSourceRecords: typeof fetchSourceRecords;
   readonly fetchSourceChangeEvents: typeof fetchSourceChangeEvents;
   readonly triggerSourceRun: typeof triggerSourceRun;
+  readonly startSourceExplore: typeof startSourceExplore;
+  readonly fetchSourceExploreSession: typeof fetchSourceExploreSession;
+  readonly approveExploreSession: typeof approveExploreSession;
+  readonly rejectExploreSession: typeof rejectExploreSession;
+  readonly reExploreSource: typeof reExploreSource;
+  readonly fetchSourceProbation: typeof fetchSourceProbation;
+  readonly deleteUnapprovedSource: typeof deleteUnapprovedSource;
 }
 
 export interface UseSourceMonitorOptions {
@@ -53,6 +76,8 @@ export interface UseSourceMonitorResult {
   readonly sources: readonly SourceSummaryDTO[];
   readonly selectedSourceId: string | null;
   readonly detail: SourceDetailDTO | null;
+  readonly exploreSession: ExploreSessionDTO | null;
+  readonly probation: ProbationStatusResponse | null;
   readonly records: readonly RecordDTO[];
   readonly recordsTotalCount: number;
   readonly recordsNextCursor: string | null;
@@ -67,11 +92,27 @@ export interface UseSourceMonitorResult {
   readonly isLoadingMoreRecords: boolean;
   readonly isLoadingMoreEvents: boolean;
   readonly isRunning: boolean;
+  readonly isMutatingExplore: boolean;
   readonly error: string | null;
   readonly runNotice: string | null;
   readonly selectSource: (sourceId: string) => void;
   readonly refresh: () => Promise<void>;
   readonly triggerRun: () => Promise<void>;
+  readonly startExplore: (
+    payload: ExploreStartRequest,
+  ) => Promise<ExploreStartResponse>;
+  readonly approveSession: (
+    sessionId: string,
+  ) => Promise<ExploreApproveResponse | null>;
+  readonly rejectSession: (
+    sessionId: string,
+    payload: ExploreRejectRequest,
+  ) => Promise<ExploreRejectResponse | null>;
+  readonly reExplore: (
+    sourceId: string,
+    payload: ReExploreRequest,
+  ) => Promise<ExploreSessionDTO | null>;
+  readonly deleteSource: (sourceId: string) => Promise<boolean>;
   readonly loadMoreRecords: () => Promise<void>;
   readonly loadMoreEvents: () => Promise<void>;
   readonly clearRunNotice: () => void;
@@ -90,6 +131,13 @@ const DEFAULT_CLIENT: SourceMonitorClient = {
   fetchSourceRecords,
   fetchSourceChangeEvents,
   triggerSourceRun,
+  startSourceExplore,
+  fetchSourceExploreSession,
+  approveExploreSession,
+  rejectExploreSession,
+  reExploreSource,
+  fetchSourceProbation,
+  deleteUnapprovedSource,
 };
 
 function isAbortError(error: unknown, signal?: AbortSignal): boolean {
@@ -140,6 +188,57 @@ interface SourceBundleResult {
   readonly detail: SourceDetailDTO;
   readonly records: Awaited<ReturnType<typeof fetchSourceRecords>>;
   readonly events: Awaited<ReturnType<typeof fetchSourceChangeEvents>>;
+  readonly exploreSession: ExploreSessionDTO | null;
+  readonly probation: ProbationStatusResponse | null;
+}
+
+function shouldFetchExploreSession(detail: SourceDetailDTO): boolean {
+  return (
+    detail.graduation_state === "exploring" ||
+    (detail.latest_explore_state !== null &&
+      detail.latest_explore_state !== undefined)
+  );
+}
+
+function shouldFetchProbation(detail: SourceDetailDTO): boolean {
+  return (
+    detail.graduation_state === "probation" ||
+    (detail.latest_probation_failure !== null &&
+      detail.latest_probation_failure !== undefined)
+  );
+}
+
+async function fetchM2cSidecars(
+  client: SourceMonitorClient,
+  detail: SourceDetailDTO,
+  signal: AbortSignal,
+): Promise<{
+  readonly exploreSession: ExploreSessionDTO | null;
+  readonly probation: ProbationStatusResponse | null;
+}> {
+  const needExplore = shouldFetchExploreSession(detail);
+  const needProbation = shouldFetchProbation(detail);
+  if (!needExplore && !needProbation) {
+    return { exploreSession: null, probation: null };
+  }
+
+  const [exploreSession, probation] = await Promise.all([
+    needExplore
+      ? client
+          .fetchSourceExploreSession(detail.source_id, signal)
+          .catch((err: unknown) => {
+            if (err instanceof ApiError && err.status === 404) {
+              return null;
+            }
+            throw err;
+          })
+      : Promise.resolve(null),
+    needProbation
+      ? client.fetchSourceProbation(detail.source_id, signal)
+      : Promise.resolve(null),
+  ]);
+
+  return { exploreSession, probation };
 }
 
 function appendUniqueByKey<T>(
@@ -187,7 +286,12 @@ async function fetchSourceBundle(
       signal,
     }),
   ]);
-  return { detail, records, events };
+  const { exploreSession, probation } = await fetchM2cSidecars(
+    client,
+    detail,
+    signal,
+  );
+  return { detail, records, events, exploreSession, probation };
 }
 
 function setsEqual(
@@ -222,6 +326,21 @@ function resolveClient(
       DEFAULT_CLIENT.fetchSourceChangeEvents,
     triggerSourceRun:
       overrides.triggerSourceRun ?? DEFAULT_CLIENT.triggerSourceRun,
+    startSourceExplore:
+      overrides.startSourceExplore ?? DEFAULT_CLIENT.startSourceExplore,
+    fetchSourceExploreSession:
+      overrides.fetchSourceExploreSession ??
+      DEFAULT_CLIENT.fetchSourceExploreSession,
+    approveExploreSession:
+      overrides.approveExploreSession ?? DEFAULT_CLIENT.approveExploreSession,
+    rejectExploreSession:
+      overrides.rejectExploreSession ?? DEFAULT_CLIENT.rejectExploreSession,
+    reExploreSource:
+      overrides.reExploreSource ?? DEFAULT_CLIENT.reExploreSource,
+    fetchSourceProbation:
+      overrides.fetchSourceProbation ?? DEFAULT_CLIENT.fetchSourceProbation,
+    deleteUnapprovedSource:
+      overrides.deleteUnapprovedSource ?? DEFAULT_CLIENT.deleteUnapprovedSource,
   };
 }
 
@@ -247,6 +366,11 @@ export function useSourceMonitor(
     initialPreferredSourceId,
   );
   const [detail, setDetail] = useState<SourceDetailDTO | null>(null);
+  const [exploreSession, setExploreSession] =
+    useState<ExploreSessionDTO | null>(null);
+  const [probation, setProbation] = useState<ProbationStatusResponse | null>(
+    null,
+  );
   const [records, setRecords] = useState<readonly RecordDTO[]>([]);
   const [recordsTotalCount, setRecordsTotalCount] = useState(0);
   const [recordsNextCursor, setRecordsNextCursor] = useState<string | null>(
@@ -267,6 +391,7 @@ export function useSourceMonitor(
   const [runningSourceIds, setRunningSourceIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [isMutatingExplore, setIsMutatingExplore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runNotice, setRunNotice] = useState<string | null>(null);
 
@@ -321,6 +446,8 @@ export function useSourceMonitor(
   const recordsMoreControllerRef = useRef<AbortController | null>(null);
   const eventsMoreControllerRef = useRef<AbortController | null>(null);
   const runControllersRef = useRef<Set<AbortController>>(new Set());
+  const mutationControllersRef = useRef<Set<AbortController>>(new Set());
+  const activeExploreMutationsRef = useRef(0);
 
   // Coalesced SSE invalidation timer & scope
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -387,6 +514,8 @@ export function useSourceMonitor(
     recordsNextCursorRef.current = null;
     eventsNextCursorRef.current = null;
     setDetail(null);
+    setExploreSession(null);
+    setProbation(null);
     setRecords([]);
     setRecordsTotalCount(0);
     setRecordsNextCursor(null);
@@ -394,6 +523,27 @@ export function useSourceMonitor(
     setChangeEvents([]);
     setEventsTotalCount(0);
     setEventsNextCursor(null);
+  }, []);
+
+  const beginExploreMutation = useCallback((): AbortController => {
+    const controller = new AbortController();
+    mutationControllersRef.current.add(controller);
+    activeExploreMutationsRef.current += 1;
+    if (mountedRef.current) {
+      setIsMutatingExplore(true);
+    }
+    return controller;
+  }, []);
+
+  const endExploreMutation = useCallback((controller: AbortController): void => {
+    mutationControllersRef.current.delete(controller);
+    activeExploreMutationsRef.current = Math.max(
+      0,
+      activeExploreMutationsRef.current - 1,
+    );
+    if (mountedRef.current && activeExploreMutationsRef.current === 0) {
+      setIsMutatingExplore(false);
+    }
   }, []);
 
   const applyServerRunningHintForDetail = useCallback(
@@ -519,11 +669,15 @@ export function useSourceMonitor(
         nextDetail: SourceDetailDTO,
         nextRecords: Awaited<ReturnType<typeof fetchSourceRecords>>,
         nextEvents: Awaited<ReturnType<typeof fetchSourceChangeEvents>>,
+        nextExploreSession: ExploreSessionDTO | null,
+        nextProbation: ProbationStatusResponse | null,
       ): void => {
         recordsNextCursorRef.current = nextRecords.next_cursor ?? null;
         eventsNextCursorRef.current = nextEvents.next_cursor ?? null;
 
         setDetail(nextDetail);
+        setExploreSession(nextExploreSession);
+        setProbation(nextProbation);
         setRecords(nextRecords.records);
         setRecordsTotalCount(nextRecords.total_count);
         setRecordsNextCursor(nextRecords.next_cursor ?? null);
@@ -580,7 +734,13 @@ export function useSourceMonitor(
             return;
           }
 
-          applySourceBundle(bundle.detail, bundle.records, bundle.events);
+          applySourceBundle(
+            bundle.detail,
+            bundle.records,
+            bundle.events,
+            bundle.exploreSession,
+            bundle.probation,
+          );
           return;
         }
 
@@ -655,7 +815,22 @@ export function useSourceMonitor(
             return;
           }
 
-          applySourceBundle(detailRes.value, recordsRes.value, eventsRes.value);
+          const sidecars = await fetchM2cSidecars(
+            clientRef.current,
+            detailRes.value,
+            controller.signal,
+          );
+          if (isStale()) {
+            return;
+          }
+
+          applySourceBundle(
+            detailRes.value,
+            recordsRes.value,
+            eventsRes.value,
+            sidecars.exploreSession,
+            sidecars.probation,
+          );
           return;
         }
 
@@ -687,6 +862,8 @@ export function useSourceMonitor(
           fallbackBundle.detail,
           fallbackBundle.records,
           fallbackBundle.events,
+          fallbackBundle.exploreSession,
+          fallbackBundle.probation,
         );
       } catch (err: unknown) {
         if (isStale() || isAbortError(err, controller.signal)) {
@@ -755,6 +932,8 @@ export function useSourceMonitor(
         eventsNextCursorRef.current = bundle.events.next_cursor ?? null;
 
         setDetail(bundle.detail);
+        setExploreSession(bundle.exploreSession);
+        setProbation(bundle.probation);
         setRecords(bundle.records.records);
         setRecordsTotalCount(bundle.records.total_count);
         setRecordsNextCursor(bundle.records.next_cursor ?? null);
@@ -857,6 +1036,31 @@ export function useSourceMonitor(
           scheduleInvalidation(resolveScope(event.source_id), true);
           return;
         }
+        case "explore.updated": {
+          if (event.source_id === selectedSourceIdRef.current) {
+            setExploreSession((prev) =>
+              prev !== null && prev.session_id === event.payload.session_id
+                ? {
+                    ...prev,
+                    state: event.payload.state,
+                    turns_used: event.payload.turns_used,
+                    total_tokens: event.payload.total_tokens,
+                    preview_record_count: event.payload.preview_record_count,
+                    failure_reason: event.payload.failure_reason,
+                  }
+                : prev,
+            );
+          }
+          scheduleInvalidation(
+            resolveScope(event.source_id),
+            event.payload.state !== "running",
+          );
+          return;
+        }
+        case "graduation.changed": {
+          scheduleInvalidation(resolveScope(event.source_id), true);
+          return;
+        }
         case "run.finished": {
           lastFinishedRunIdBySourceRef.current.set(
             event.source_id,
@@ -898,6 +1102,10 @@ export function useSourceMonitor(
         controller.abort();
       }
       runControllersRef.current.clear();
+      for (const controller of mutationControllersRef.current) {
+        controller.abort();
+      }
+      mutationControllersRef.current.clear();
       activeManualRunBySourceRef.current.clear();
     };
   }, [clearDebounceTimer, refreshAll]);
@@ -1128,6 +1336,35 @@ export function useSourceMonitor(
       if (isStale() || isAbortError(err, controller.signal)) {
         return;
       }
+      if (err instanceof ApiError && (err.status === 400 || err.status === 422)) {
+        recordsNextCursorRef.current = null;
+        setRecordsNextCursor(null);
+        try {
+          const headResponse = await clientRef.current.fetchSourceRecords(
+            targetSourceId,
+            {
+              status: "all",
+              limit: recordsPageLimitRef.current,
+              signal: controller.signal,
+            },
+          );
+          if (isStale()) {
+            return;
+          }
+          recordsNextCursorRef.current = headResponse.next_cursor ?? null;
+          setRecords(headResponse.records);
+          setRecordsTotalCount(headResponse.total_count);
+          setRecordsNextCursor(headResponse.next_cursor ?? null);
+          setRecordsIsStale(headResponse.is_stale);
+          setError(null);
+        } catch (fallbackErr: unknown) {
+          if (isStale() || isAbortError(fallbackErr, controller.signal)) {
+            return;
+          }
+          setError(formatErrorMessage(fallbackErr, FALLBACK_LOAD_ERROR_TR));
+        }
+        return;
+      }
       setError(formatErrorMessage(err, FALLBACK_LOAD_ERROR_TR));
     } finally {
       if (recordsMoreControllerRef.current === controller) {
@@ -1192,6 +1429,33 @@ export function useSourceMonitor(
       if (isStale() || isAbortError(err, controller.signal)) {
         return;
       }
+      if (err instanceof ApiError && (err.status === 400 || err.status === 422)) {
+        eventsNextCursorRef.current = null;
+        setEventsNextCursor(null);
+        try {
+          const headResponse = await clientRef.current.fetchSourceChangeEvents(
+            targetSourceId,
+            {
+              limit: eventsPageLimitRef.current,
+              signal: controller.signal,
+            },
+          );
+          if (isStale()) {
+            return;
+          }
+          eventsNextCursorRef.current = headResponse.next_cursor ?? null;
+          setChangeEvents(headResponse.events);
+          setEventsTotalCount(headResponse.total_count);
+          setEventsNextCursor(headResponse.next_cursor ?? null);
+          setError(null);
+        } catch (fallbackErr: unknown) {
+          if (isStale() || isAbortError(fallbackErr, controller.signal)) {
+            return;
+          }
+          setError(formatErrorMessage(fallbackErr, FALLBACK_LOAD_ERROR_TR));
+        }
+        return;
+      }
       setError(formatErrorMessage(err, FALLBACK_LOAD_ERROR_TR));
     } finally {
       if (eventsMoreControllerRef.current === controller) {
@@ -1204,6 +1468,216 @@ export function useSourceMonitor(
     }
   }, []);
 
+  const startExplore = useCallback(
+    async (payload: ExploreStartRequest): Promise<ExploreStartResponse> => {
+      const controller = beginExploreMutation();
+      try {
+        const res = await clientRef.current.startSourceExplore(
+          payload,
+          controller.signal,
+        );
+        if (!mountedRef.current || controller.signal.aborted) {
+          return res;
+        }
+
+        clearDebounceTimer();
+        sourceDataControllerRef.current?.abort();
+        abortPaginationRequests();
+        clearSelectedSourceData();
+
+        selectedSourceIdRef.current = res.source.source_id;
+        setSelectedSourceId(res.source.source_id);
+        setSources((prev) => {
+          const withoutDup = prev.filter(
+            (item) => item.source_id !== res.source.source_id,
+          );
+          return [...withoutDup, res.source];
+        });
+        setExploreSession(res.session);
+        setProbation(null);
+        setRunNotice(null);
+        setError(null);
+
+        await refreshAll();
+        return res;
+      } finally {
+        endExploreMutation(controller);
+      }
+    },
+    [
+      abortPaginationRequests,
+      beginExploreMutation,
+      clearDebounceTimer,
+      clearSelectedSourceData,
+      endExploreMutation,
+      refreshAll,
+    ],
+  );
+
+  const approveSession = useCallback(
+    async (sessionId: string): Promise<ExploreApproveResponse | null> => {
+      if (!mountedRef.current) {
+        return null;
+      }
+      const controller = beginExploreMutation();
+      setRunNotice(null);
+      setError(null);
+      try {
+        const res = await clientRef.current.approveExploreSession(
+          sessionId,
+          controller.signal,
+        );
+        if (!mountedRef.current || controller.signal.aborted) {
+          return null;
+        }
+        if (selectedSourceIdRef.current === res.source.source_id) {
+          setDetail(res.source);
+          setExploreSession(res.session);
+        }
+        await refreshAll();
+        return res;
+      } catch (err: unknown) {
+        if (!mountedRef.current || isAbortError(err, controller.signal)) {
+          return null;
+        }
+        setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+        if (err instanceof ApiError && err.isConflict) {
+          await refreshAll();
+        }
+        return null;
+      } finally {
+        endExploreMutation(controller);
+      }
+    },
+    [beginExploreMutation, endExploreMutation, refreshAll],
+  );
+
+  const rejectSession = useCallback(
+    async (
+      sessionId: string,
+      payload: ExploreRejectRequest,
+    ): Promise<ExploreRejectResponse | null> => {
+      if (!mountedRef.current) {
+        return null;
+      }
+      const controller = beginExploreMutation();
+      setRunNotice(null);
+      setError(null);
+      try {
+        const res = await clientRef.current.rejectExploreSession(
+          sessionId,
+          payload,
+          controller.signal,
+        );
+        if (!mountedRef.current || controller.signal.aborted) {
+          return null;
+        }
+        if (selectedSourceIdRef.current === res.rejected_session.source_id) {
+          setExploreSession(res.next_session ?? res.rejected_session);
+        }
+        await refreshAll();
+        return res;
+      } catch (err: unknown) {
+        if (!mountedRef.current || isAbortError(err, controller.signal)) {
+          return null;
+        }
+        setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+        if (err instanceof ApiError && err.isConflict) {
+          await refreshAll();
+        }
+        return null;
+      } finally {
+        endExploreMutation(controller);
+      }
+    },
+    [beginExploreMutation, endExploreMutation, refreshAll],
+  );
+
+  const reExplore = useCallback(
+    async (
+      sourceId: string,
+      payload: ReExploreRequest,
+    ): Promise<ExploreSessionDTO | null> => {
+      if (!mountedRef.current) {
+        return null;
+      }
+      const controller = beginExploreMutation();
+      setRunNotice(null);
+      setError(null);
+      try {
+        const res = await clientRef.current.reExploreSource(
+          sourceId,
+          payload,
+          controller.signal,
+        );
+        if (!mountedRef.current || controller.signal.aborted) {
+          return null;
+        }
+        if (selectedSourceIdRef.current === sourceId) {
+          setExploreSession(res);
+        }
+        await refreshAll();
+        return res;
+      } catch (err: unknown) {
+        if (!mountedRef.current || isAbortError(err, controller.signal)) {
+          return null;
+        }
+        setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+        if (err instanceof ApiError && err.isConflict) {
+          await refreshAll();
+        }
+        return null;
+      } finally {
+        endExploreMutation(controller);
+      }
+    },
+    [beginExploreMutation, endExploreMutation, refreshAll],
+  );
+
+  const deleteSource = useCallback(
+    async (sourceId: string): Promise<boolean> => {
+      if (!mountedRef.current) {
+        return false;
+      }
+      const controller = beginExploreMutation();
+      setRunNotice(null);
+      setError(null);
+      try {
+        await clientRef.current.deleteUnapprovedSource(
+          sourceId,
+          controller.signal,
+        );
+        if (!mountedRef.current || controller.signal.aborted) {
+          return false;
+        }
+        if (selectedSourceIdRef.current === sourceId) {
+          selectedSourceIdRef.current = null;
+          setSelectedSourceId(null);
+          clearSelectedSourceData();
+          await refreshAll();
+        } else {
+          await refreshSourcesOnly();
+        }
+        return true;
+      } catch (err: unknown) {
+        if (!mountedRef.current || isAbortError(err, controller.signal)) {
+          return false;
+        }
+        setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+        return false;
+      } finally {
+        endExploreMutation(controller);
+      }
+    },
+    [
+      beginExploreMutation,
+      clearSelectedSourceData,
+      endExploreMutation,
+      refreshAll,
+      refreshSourcesOnly,
+    ],
+  );
+
   const clearRunNotice = useCallback((): void => {
     setRunNotice(null);
   }, []);
@@ -1215,6 +1689,8 @@ export function useSourceMonitor(
     sources,
     selectedSourceId,
     detail,
+    exploreSession,
+    probation,
     records,
     recordsTotalCount,
     recordsNextCursor,
@@ -1229,11 +1705,17 @@ export function useSourceMonitor(
     isLoadingMoreRecords,
     isLoadingMoreEvents,
     isRunning,
+    isMutatingExplore,
     error,
     runNotice,
     selectSource,
     refresh,
     triggerRun,
+    startExplore,
+    approveSession,
+    rejectSession,
+    reExplore,
+    deleteSource,
     loadMoreRecords,
     loadMoreEvents,
     clearRunNotice,

@@ -1,13 +1,38 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { components } from "./generated";
+import * as sourcesClientModule from "./sourcesClient";
 import {
   ApiError,
+  approveExploreSession,
+  deleteUnapprovedSource,
   fetchSourceChangeEvents,
   fetchSourceDetail,
+  fetchSourceExploreSession,
+  fetchSourceProbation,
   fetchSourceRecords,
   fetchSources,
+  reExploreSource,
+  rejectExploreSession,
+  startSourceExplore,
   triggerSourceRun,
+  type CanaryDiffRowDTO,
+  type CanaryDiffStatus,
+  type Expectations,
+  type ExploreApproveResponse,
+  type ExploreCandidateSpecSummaryDTO,
+  type ExploreRejectRequest,
+  type ExploreRejectResponse,
+  type ExploreSessionDTO,
+  type ExploreSessionState,
+  type ExploreStartRequest,
+  type ExploreStartResponse,
+  type ExtractorKind,
+  type LatestRunSummaryDTO,
+  type ProbationOutcome,
+  type ProbationStatusResponse,
+  type ProbationVerificationDTO,
+  type ReExploreRequest,
 } from "./sourcesClient";
 
 type SourceSummaryDTO = components["schemas"]["SourceSummaryDTO"];
@@ -38,12 +63,16 @@ function makeSourceSummary(
     name: "Alpha Scholarships",
     seed_url: "http://127.0.0.1:8765/announcements",
     active_spec_version: 1,
+    extractor_kind: "builtin",
     graduation_state: "scripted",
     health_state: "healthy",
     is_stale: false,
     baseline_established: true,
     consecutive_suspect_runs: 0,
     active_record_count: 6,
+    probation_verified_runs: 0,
+    probation_required_runs: 2,
+    latest_explore_state: null,
     last_run_at: "2026-12-10T08:00:00Z",
     last_healthy_at: "2026-12-10T08:00:00Z",
     last_run_status: "ok",
@@ -66,7 +95,10 @@ function makeSourceDetail(
         { name: "url", type: "url", required: false, track_changes: true },
       ],
     },
+    schema_locked: true,
     last_error_message: null,
+    latest_run_summary: null,
+    latest_probation_failure: null,
     ...overrides,
   };
 }
@@ -236,6 +268,10 @@ describe("fetchSources", () => {
     expect(result).toEqual([
       {
         ...minimalItem,
+        extractor_kind: null,
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: null,
         last_run_at: null,
         last_healthy_at: null,
         last_run_status: null,
@@ -769,5 +805,569 @@ describe("triggerSourceRun", () => {
     await expect(triggerSourceRun("src_alpha")).rejects.toThrow(ApiError);
     await expect(triggerSourceRun("src_alpha")).rejects.toThrow(ApiError);
     await expect(triggerSourceRun("src_alpha")).rejects.toThrow(ApiError);
+  });
+
+  it("accepts 'sandbox_unavailable' status on RunTriggerResponse (m12)", async () => {
+    const expected = makeRunTriggerResponse({
+      status: "sandbox_unavailable",
+      records_extracted: 0,
+      changes_detected: 0,
+      health_state: "healthy",
+      is_stale: false,
+    });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(triggerSourceRun("src_alpha")).resolves.toEqual(expected);
+  });
+});
+
+function makeExpectations(overrides: Partial<Expectations> = {}): Expectations {
+  return {
+    min_records: 3,
+    can_be_empty: false,
+    max_drop_ratio: 0.7,
+    max_churn_ratio: 0.7,
+    min_key_overlap: 0.6,
+    min_fill_rate: 0.8,
+    sample_records: [{ id: "SCH-1", title: "Robotik Bursu" }],
+    ...overrides,
+  };
+}
+
+function makeCandidateSpec(
+  overrides: Partial<ExploreCandidateSpecSummaryDTO> = {},
+): ExploreCandidateSpecSummaryDTO {
+  return {
+    version: 1,
+    extractor_kind: "code",
+    record_key: ["id"],
+    record_schema: {
+      fields: [
+        { name: "id", type: "str", required: true, track_changes: false, label: "Kimlik" },
+        { name: "title", type: "str", required: true, track_changes: true, label: "Burs Adı" },
+      ],
+    },
+    expectations: makeExpectations(),
+    summary: "Burs tablosundaki başlık ve kimlik alanlarını okur.",
+    ...overrides,
+  };
+}
+
+function makeExploreSession(
+  overrides: Partial<ExploreSessionDTO> = {},
+): ExploreSessionDTO {
+  return {
+    session_id: "exp_01",
+    source_id: "src_new",
+    state: "awaiting_approval",
+    goal: "Bursları takip et",
+    feedback_note: null,
+    confirm_schema_reset: false,
+    snapshot_bundle_id: "bnd_01",
+    candidate_spec: makeCandidateSpec(),
+    preview_records: [{ id: "SCH-1", title: "Robotik Bursu" }],
+    preview_record_count: 1,
+    explorer_model: "openrouter/free-model",
+    turns_used: 3,
+    total_tokens: 4200,
+    failure_reason: null,
+    started_at: "2026-12-10T09:00:00Z",
+    finished_at: "2026-12-10T09:00:12Z",
+    updated_at: "2026-12-10T09:00:12Z",
+    ...overrides,
+  };
+}
+
+function makeCanaryDiffRow(
+  overrides: Partial<CanaryDiffRowDTO> = {},
+): CanaryDiffRowDTO {
+  return {
+    key: "SCH-1",
+    field: "stipend",
+    canary_value: 2500,
+    extractor_value: 1500,
+    status: "mismatch",
+    ...overrides,
+  };
+}
+
+function makeProbationVerification(
+  overrides: Partial<ProbationVerificationDTO> = {},
+): ProbationVerificationDTO {
+  return {
+    verification_id: "pv_01",
+    source_id: "src_new",
+    spec_version: 1,
+    run_id: "run_01",
+    bundle_id: "bnd_01",
+    record_set_fingerprint: "fp_abc123",
+    outcome: "verified",
+    overlap_score: 1.0,
+    grounded_canary_count: 5,
+    canary_model: "openrouter/canary-model",
+    used_distinct_model: true,
+    llm_calls: 1,
+    total_tokens: 950,
+    diff_table: [],
+    detail: "",
+    created_at: "2026-12-10T09:10:00Z",
+    ...overrides,
+  };
+}
+
+describe("M2c sourcesClient extensions (D5, m3, m12)", () => {
+  it("does NOT expose any replay UI client function (D5) and re-exports M2c types", () => {
+    const replayExports = Object.keys(sourcesClientModule).filter((key) =>
+      /replay/i.test(key),
+    );
+    expect(replayExports).toEqual([]);
+
+    // Compile-time type checks on re-exported M2c types
+    const kind: ExtractorKind = "code";
+    const sessionState: ExploreSessionState = "awaiting_approval";
+    const outcome: ProbationOutcome = "unchanged_skipped";
+    const diffStatus: CanaryDiffStatus = "missing";
+    const summary: LatestRunSummaryDTO = {
+      new_count: 1,
+      changed_count: 2,
+      gone_count: 0,
+      total_events: 3,
+    };
+    expect([kind, sessionState, outcome, diffStatus, summary.total_events]).toEqual([
+      "code",
+      "awaiting_approval",
+      "unchanged_skipped",
+      "missing",
+      3,
+    ]);
+  });
+
+  it("parses M2c SourceSummaryDTO fields including null active_spec_version, extractor_kind, probation counts, latest_explore_state, and sandbox_unavailable", async () => {
+    const expected: SourceSummaryDTO[] = [
+      makeSourceSummary({
+        source_id: "src_exploring",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "running",
+        last_run_status: null,
+      }),
+      makeSourceSummary({
+        source_id: "src_code_probation",
+        active_spec_version: 2,
+        extractor_kind: "code",
+        graduation_state: "probation",
+        probation_verified_runs: 1,
+        probation_required_runs: 2,
+        latest_explore_state: "approved",
+        last_run_status: "sandbox_unavailable",
+      }),
+    ];
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchSources()).resolves.toEqual(expected);
+  });
+
+  it("rejects invalid M2c SourceSummaryDTO fields", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        makeJsonResponse([{ ...makeSourceSummary(), extractor_kind: "llm" }]),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse([{ ...makeSourceSummary(), latest_explore_state: "paused" }]),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse([{ ...makeSourceSummary(), probation_verified_runs: -1 }]),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse([{ ...makeSourceSummary(), probation_required_runs: 0 }]),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchSources()).rejects.toThrow(ApiError);
+    await expect(fetchSources()).rejects.toThrow(ApiError);
+    await expect(fetchSources()).rejects.toThrow(ApiError);
+    await expect(fetchSources()).rejects.toThrow(ApiError);
+  });
+
+  it("parses FieldDef.label (m3), nullable record_schema/empty record_key, schema_locked, latest_run_summary, and latest_probation_failure on SourceDetailDTO", async () => {
+    const unapprovedDetail = makeSourceDetail({
+      source_id: "src_unapproved",
+      active_spec_version: null,
+      extractor_kind: null,
+      graduation_state: "exploring",
+      latest_explore_state: "running",
+      record_schema: null,
+      record_key: [],
+      schema_locked: false,
+      latest_run_summary: null,
+      latest_probation_failure: null,
+    });
+
+    const richDetail = makeSourceDetail({
+      source_id: "src_rich",
+      extractor_kind: "code",
+      graduation_state: "exploring",
+      schema_locked: true,
+      record_schema: {
+        fields: [
+          { name: "id", type: "str", required: true, track_changes: false, label: null },
+          {
+            name: "title",
+            type: "str",
+            required: true,
+            track_changes: true,
+            label: "Burs Adı",
+          },
+          { name: "stipend", type: "int", required: false, track_changes: true },
+        ],
+      },
+      latest_run_summary: {
+        new_count: 10,
+        changed_count: 45,
+        gone_count: 5,
+        total_events: 60,
+      },
+      latest_probation_failure: makeProbationVerification({
+        source_id: "src_rich",
+        outcome: "failed",
+        overlap_score: 0.25,
+        diff_table: [makeCanaryDiffRow()],
+        detail: "Canary mismatch on stipend",
+      }),
+    });
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(unapprovedDetail))
+      .mockResolvedValueOnce(makeJsonResponse(richDetail));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchSourceDetail("src_unapproved")).resolves.toEqual(unapprovedDetail);
+    await expect(fetchSourceDetail("src_rich")).resolves.toEqual(richDetail);
+  });
+
+  it("rejects blank or non-string FieldDef.label and inconsistent latest_run_summary on SourceDetailDTO", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          ...makeSourceDetail(),
+          record_schema: {
+            fields: [
+              { name: "id", type: "str", required: true, track_changes: true, label: "   " },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          ...makeSourceDetail(),
+          record_schema: {
+            fields: [
+              { name: "id", type: "str", required: true, track_changes: true, label: 42 },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          ...makeSourceDetail(),
+          latest_run_summary: {
+            new_count: 1,
+            changed_count: 2,
+            gone_count: 0,
+            total_events: 99,
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          ...makeSourceDetail(),
+          schema_locked: "yes",
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchSourceDetail("src_alpha")).rejects.toThrow(ApiError);
+    await expect(fetchSourceDetail("src_alpha")).rejects.toThrow(ApiError);
+    await expect(fetchSourceDetail("src_alpha")).rejects.toThrow(ApiError);
+    await expect(fetchSourceDetail("src_alpha")).rejects.toThrow(ApiError);
+  });
+
+  it("startSourceExplore sends POST /api/sources/explore with JSON headers/body and parses 202 response", async () => {
+    const controller = new AbortController();
+    const payload: ExploreStartRequest = {
+      name: "Yeni Burslar",
+      seed_url: "https://example.edu.tr/burslar",
+      goal: "Burs adları ve son tarihler",
+    };
+    const expected: ExploreStartResponse = {
+      source: makeSourceSummary({
+        source_id: "src_new",
+        name: "Yeni Burslar",
+        seed_url: "https://example.edu.tr/burslar",
+        active_spec_version: null,
+        extractor_kind: null,
+        graduation_state: "exploring",
+        latest_explore_state: "running",
+      }),
+      session: makeExploreSession({
+        state: "running",
+        candidate_spec: null,
+        preview_records: [],
+        preview_record_count: 0,
+        finished_at: null,
+      }),
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected, 202));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await startSourceExplore(payload, controller.signal);
+
+    expect(result).toEqual(expected);
+    expect(fetchMock).toHaveBeenCalledWith("/api/sources/explore", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      signal: controller.signal,
+    });
+  });
+
+  it("fetchSourceExploreSession returns null on 404, parses 200 session, and throws ApiError on 500", async () => {
+    const controller = new AbortController();
+    const expected = makeExploreSession();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse({ detail: "Not found" }, 404))
+      .mockResolvedValueOnce(makeJsonResponse(expected, 200))
+      .mockResolvedValueOnce(makeJsonResponse({ detail: "DB error" }, 500));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      fetchSourceExploreSession("src/new", controller.signal),
+    ).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/sources/src%2Fnew/explore-session",
+      {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    );
+
+    await expect(fetchSourceExploreSession("src_new")).resolves.toEqual(expected);
+    await expect(fetchSourceExploreSession("src_new")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 500,
+      detail: "DB error",
+    });
+    await expect(fetchSourceExploreSession("  ")).rejects.toThrow(/sourceId/i);
+  });
+
+  it("approveExploreSession sends POST /api/explore-sessions/{id}/approve with '{}' body and parses response", async () => {
+    const controller = new AbortController();
+    const expected: ExploreApproveResponse = {
+      source: makeSourceDetail({
+        source_id: "src_new",
+        extractor_kind: "code",
+        graduation_state: "probation",
+        probation_verified_runs: 0,
+        probation_required_runs: 2,
+        latest_explore_state: "approved",
+        schema_locked: true,
+      }),
+      session: makeExploreSession({ state: "approved" }),
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected, 200));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await approveExploreSession("exp/01", controller.signal);
+
+    expect(result).toEqual(expected);
+    expect(fetchMock).toHaveBeenCalledWith("/api/explore-sessions/exp%2F01/approve", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: "{}",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    await expect(approveExploreSession("  ")).rejects.toThrow(/sessionId/i);
+  });
+
+  it("rejectExploreSession sends POST /api/explore-sessions/{id}/reject with JSON payload and parses nullable next_session", async () => {
+    const controller = new AbortController();
+    const payload: ExploreRejectRequest = {
+      retry: true,
+      feedback_note: "Başlık alanını düzelt",
+    };
+    const expected: ExploreRejectResponse = {
+      rejected_session: makeExploreSession({
+        session_id: "exp_01",
+        state: "rejected",
+        feedback_note: "Başlık alanını düzelt",
+      }),
+      next_session: makeExploreSession({
+        session_id: "exp_02",
+        state: "running",
+        candidate_spec: null,
+        preview_records: [],
+        preview_record_count: 0,
+        finished_at: null,
+      }),
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected, 200))
+      .mockResolvedValueOnce(
+        makeJsonResponse({ rejected_session: expected.rejected_session, next_session: null }, 200),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const retryResult = await rejectExploreSession("exp_01", payload, controller.signal);
+    expect(retryResult).toEqual(expected);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/explore-sessions/exp_01/reject", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    const cancelResult = await rejectExploreSession("exp_01", { retry: false });
+    expect(cancelResult.next_session).toBeNull();
+  });
+
+  it("reExploreSource sends POST /api/sources/{id}/re-explore with JSON payload and parses 202 ExploreSessionDTO", async () => {
+    const controller = new AbortController();
+    const payload: ReExploreRequest = {
+      confirm_schema_reset: false,
+      feedback_note: "Yeni tablo yapısını kullan",
+    };
+    const expected = makeExploreSession({
+      session_id: "exp_03",
+      state: "running",
+      confirm_schema_reset: false,
+      candidate_spec: null,
+      preview_records: [],
+      preview_record_count: 0,
+      finished_at: null,
+    });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected, 202));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await reExploreSource("src/new", payload, controller.signal);
+    expect(result).toEqual(expected);
+    expect(fetchMock).toHaveBeenCalledWith("/api/sources/src%2Fnew/re-explore", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      signal: controller.signal,
+    });
+  });
+
+  it("fetchSourceProbation fetches GET /api/sources/{id}/probation and validates verification rows", async () => {
+    const controller = new AbortController();
+    const failure = makeProbationVerification({
+      verification_id: "pv_fail",
+      outcome: "failed",
+      overlap_score: 0.4,
+      diff_table: [makeCanaryDiffRow()],
+      detail: "Mismatch detected",
+    });
+    const expected: ProbationStatusResponse = {
+      source_id: "src_new",
+      active_spec_version: 1,
+      graduation_state: "probation",
+      probation_verified_runs: 1,
+      probation_required_runs: 2,
+      verifications: [makeProbationVerification(), failure],
+      latest_failure: failure,
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected, 200))
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          ...expected,
+          verifications: [{ ...makeProbationVerification(), overlap_score: 1.5 }],
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      fetchSourceProbation("src/new", controller.signal),
+    ).resolves.toEqual(expected);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/sources/src%2Fnew/probation", {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    await expect(fetchSourceProbation("src_new")).rejects.toThrow(ApiError);
+  });
+
+  it("deleteUnapprovedSource sends DELETE with JSON '{}' body for LocalhostGuardMiddleware and resolves void on 204", async () => {
+    const controller = new AbortController();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(
+        makeJsonResponse({ detail: "Source is already approved" }, 409, "Conflict"),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      deleteUnapprovedSource("src/unapproved", controller.signal),
+    ).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/sources/src%2Funapproved", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: "{}",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    await expect(deleteUnapprovedSource("src_approved")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+      isConflict: true,
+      detail: "Source is already approved",
+    });
+    await expect(deleteUnapprovedSource("   ")).rejects.toThrow(/sourceId/i);
   });
 });
