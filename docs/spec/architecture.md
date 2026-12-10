@@ -1,7 +1,7 @@
-# Faren — Architecture Specification (Approved v1.3)
+# Faren — Architecture Specification (Approved v1.4)
 
-- **Status:** Approved v1.3 (Fable 5.2 `APPROVE` + Opus 5.5 M1 checklist A1–A7 + Fable R1–R4 refinements)
-- **Date:** 2026-12-09
+- **Status:** Draft v1.4 (pending Fable 5.2 delta review; v1.3 approved; incorporates Opus 5.5 M2 checklist A1–A9)
+- **Date:** 2026-12-10
 - **Repository:** `github.com/fatihaydost/faren` (private, MIT — independent implementation, zero code reuse from `stonith404/umpteenth`)
 - **Local Workspace:** `<repo-root>`
 - **Local Secrets:** `~/.config/faren/.env` (mode `0600`, never committed)
@@ -56,9 +56,9 @@ SourceSpec (active immutable version vN)
   │        │
   │        ├──(Tier 2 PDF: raw PDF parsed inside --network=none sandbox via pdfplumber/pypdfium2)
   │        ▼
-  └── Extractor Code (stateless Python: SnapshotBundle -> Record[])
-           │  [Hardened Docker Sandbox: --network=none, RO rootfs, UID 1000]
-           │  [Thin in-sandbox SDK: read_snapshot(), emit(records), log()]
+  └── Extractor Code (stateless Python: def extract(reader, log) -> list[dict])
+           │  [Hardened Docker Sandbox: --network=none, RO rootfs, UID 10001]
+           │  [Baked-in harness: read-only SnapshotReader + log() -> /out/output.json]
            ▼
     Records & Diff Engine (Host, deterministic)
       - First run = baseline (no alerts)
@@ -79,9 +79,9 @@ SourceSpec (active immutable version vN)
 ### 2.2 Selected Tech Stack & Rationale
 - **Backend:** Python 3.12+, `uv`, `ruff`, `mypy --strict` (with Pydantic plugin), FastAPI, Pydantic v2, SQLite (WAL mode + numbered SQL migrations), SSE real-time event stream, `httpx`, `beautifulsoup4` + `lxml`, `pdfplumber` (MIT) / `pypdfium2` (Apache-2.0), official `openai` async SDK for OpenAI-compatible / OpenRouter providers (zero LangChain; native Anthropic SDK deferred out of v1 per `ADR-002` R4), official `mcp` Python SDK (wired in M6).
 - **Sandbox & Browser:**
-  - `SandboxRunner` ABC/Protocol carrying a discriminated `ExtractorSpec = BuiltinExtractorRef | ExtractorCode` (`kind: "builtin" | "code"`) on `SandboxRequest.extractor` (each runner accepts **only** its own `kind` and rejects the other with `SandboxConfigurationError`):
+  - `SandboxRunner` ABC/Protocol carrying a discriminated `ExtractorSpec = BuiltinExtractorRef | ExtractorCode` (`kind: "builtin" | "code"`) on `SandboxRequest.extractor`, fronted at runtime by a single `DispatchingSandboxRunner` that routes `"builtin" -> BuiltinExtractorRunner` and `"code" -> DockerSandboxRunner` (each runner accepts **only** its own `kind` and rejects the other with `SandboxConfigurationError`):
     - `BuiltinExtractorRunner` (M1): accepts only `BuiltinExtractorRef(kind="builtin", builtin_id=...)` resolved strictly from a closed, statically registered in-code registry (NEVER `importlib` or dynamic import from a DB string). LLM-authored code NEVER reaches `BuiltinExtractorRunner` or host `exec()` per `ADR-002` R6.
-    - `DockerSandboxRunner` (default for untrusted/LLM extractors, M2): accepts only `ExtractorCode(kind="code", source=...)` inside hardened containers behind the same `SandboxRunner` interface, verified against the shared `SandboxRunner` contract test suite started in M1.
+    - `DockerSandboxRunner` (default for untrusted/LLM extractors, M2a): accepts only `ExtractorCode(kind="code", source=...)` inside hardened containers behind the same `SandboxRunner` interface, verified against the shared `SandboxRunner` contract test suite started in M1. Production code under `backend/faren/` (excluding `faren/testing/`) contains zero `exec(`, `eval(`, `compile(`, or `importlib` calls.
     - `LocalTestRunner` (`faren/testing/`): L1 unit-test double strictly for hand-authored test callables.
   - Dedicated `faren-browser` Chromium container (`Playwright`, wired in M4) behind a host SSRF egress proxy.
   - **Host-side agent loops:** Explorer, Repairer, and Analyst all execute in the host Python process—not inside the sandbox—using one thin structured-action loop over `LLMRouter.complete_structured` with role-specific prompts and typed Pydantic action envelopes (`ADR-002` R4).
@@ -102,7 +102,7 @@ Each `SourceSpec` contains:
 - `expectations: Expectations` — `min_records: int`, `can_be_empty: bool`, `max_drop_ratio: float` (default `0.7`), `max_churn_ratio: float` (default `0.7`), `min_key_overlap: float` (default `0.6`), `min_fill_rate: float` (default `0.8`), plus approved sample records.
 - `extractor: BuiltinExtractorRef | ExtractorCode` — discriminated union on `kind`:
   - `BuiltinExtractorRef(kind="builtin", builtin_id: str)`: references a closed, statically registered repository-resident Python extractor (never resolved via `importlib`/dynamic import from DB).
-  - `ExtractorCode(kind="code", source: str)`: stateless Python source implementing `extract(bundle) -> list[dict]` executed strictly inside `DockerSandboxRunner` (M2+).
+  - `ExtractorCode(kind="code", source: str)`: stateless Python source implementing `def extract(reader, log) -> list[dict]` (exact 2 positional parameters, verified by `validate_extractor_ast` per `ADR-002 Amendment 1`) executed strictly inside `DockerSandboxRunner` (M2a+).
 - `learnings: list[Learning]` — concise technical notes captured by Explorer/Repairer (capped at `20` active learnings per `SourceSpec`).
 - `author: Literal["explore", "repair", "manual", "rollback"]` & `summary: str` (`<= 500` chars).
 
@@ -111,10 +111,11 @@ Each `SourceSpec` contains:
 ### 3.2 `SnapshotBundle` & Pure Stateless Extractor Contract (Resolves B1, B2, B7)
 - **Host produces `SnapshotBundle`:** Executing `FetchPlan` yields an immutable multi-document bundle (`bundle_id`, `source_id`, `fetched_at`, `documents: list[SnapshotDoc]` where each doc has `url`, `content_type`, `status_code`, `sha256`, `raw_bytes_path`, optional `captured_xhr: list[CapturedXHR]`).
 - **Retention policy:** Keep snapshots for **30 days or the latest 50 snapshots per source (whichever retains more)**; snapshots referenced by any active/probation `SourceSpec` or Explore approval are pinned against pruning.
-- **Strict sandbox boundary:** Because agent loops, fetching, state, diff, LLM calls, and MCP live on the host, the sandbox SDK is minimal and pure:
-  - `read_snapshot() -> SnapshotBundle` (read-only access to the current run's bundle)
-  - `emit(records: list[dict])` (validated by Pydantic against `RecordSchema`)
-  - `log(level, message)`
+- **Strict sandbox boundary & unified Extractor ABI (`A1`):** Because agent loops, fetching, state, diff, LLM calls, and MCP live on the host, both built-in extractors and untrusted `ExtractorCode` share one pure, stateless Python ABI:
+  - Entrypoint: synchronous top-level `def extract(reader: SnapshotReader, log: Callable[[str, str], None]) -> list[dict[str, Any]]` (exact 2 positional arguments; enforced by `validate_extractor_ast` per `ADR-002 Amendment 1`).
+  - `reader`: immutable read-only `SnapshotReader` exposing `reader.bundle` (`SnapshotBundle` metadata), `reader.read_bytes(doc_or_rel_path)`, and `reader.read_text(doc_or_rel_path, encoding="utf-8")`. Extractors never receive host paths or direct filesystem write access to `/in`.
+  - `log(level, message)`: records structured `debug | info | warn | error` log entries.
+  - **Baked-in container harness:** Inside `DockerSandboxRunner`, the image-resident harness (`/opt/faren/harness.py`, copied from `backend/faren/sandbox/image/harness.py` at build time—never bind-mounted) builds `SnapshotReader` from `/in/manifest.json` + `/in/files/...`, loads `/in/extractor.py`, invokes `extract(reader, log)`, and writes `/out/output.json` and `/out/logs.jsonl` itself. Untrusted extractor code never sees `emit()` or host paths; direct writes to `/out/output.json` remain bounded by kernel `RLIMIT_FSIZE` and hardened host validation.
   - No `fetch`, no `state.get/set`, no `llm`, and no `mcp.call` inside the sandbox. Scripted mode has **strictly `0` LLM calls** (semantic classification belongs exclusively to the change-triggered Analyst on the host).
 - **Untrusted PDF safety:** Raw PDF bytes fetched by the host are converted to text/tables inside the `--network=none` sandbox using `pdfplumber` (MIT) / `pypdfium2` (Apache-2.0) so untrusted PDFs never parse inside the host process.
 
@@ -130,7 +131,13 @@ Each `SourceSpec` contains:
   - Non-colliding non-root `--user 10001:10001` (`run_dir` `0700`, `/in` `0755`/`0644`, output files `0666`)
   - `--memory=512m --memory-swap=512m`, `--cpus=1`, `--pids-limit=64`, `--ulimit fsize=10485760:10485760`
   - Omit `--rm`; enforce host wall-clock timeout, inspect `State.OOMKilled` unconditionally (even on `exit_code == 0`), and `finally: docker rm -f`.
-- **Global Host Concurrency Semaphore:** Max **1 active browser fetch** and max **2 active sandboxes** simultaneously.
+- **Reproducible sandbox image, license audit & digest pinning (`A2`):**
+  - `backend/faren/sandbox/image/Dockerfile` and its hash-pinned `requirements.lock` are committed in-repo. `uv run faren sandbox build` builds the image tagged `faren-sandbox:<short-git-sha>` (and `faren-sandbox:latest` alias when configured) and runs an automated build-time license audit over `importlib.metadata` that fails the build if any GPL/AGPL package is installed.
+  - `DockerSandboxRunner` verifies the local image exists and matches any configured pinned image digest (`FAREN_SANDBOX_IMAGE_DIGEST`) before running; it **never** auto-pulls or auto-builds images at runtime and surfaces an actionable error (`uv run faren sandbox build`) on missing/mismatched images.
+  - **Mandatory CI L3 gate:** GitHub Actions runs a dedicated `l3-docker` job on `ubuntu-latest` (real Docker + cgroup v2, cached image build) executing `uv run pytest -m docker -v -rs` with **`0 skipped`** (including the `704 MiB` `--memory-swap=512m` regression test; any CI runner swap/cgroup anomaly must be empirically measured and documented in `ADR-001`, never skipped).
+- **Global Host Concurrency Semaphore, Lifecycle Reaper & Docker-Unavailable Degradation (`A7`):**
+  - App lifespan instantiates a single shared `asyncio.Semaphore(2)` for `DockerSandboxRunner` (and max **1 active browser fetch** in M4), runs a startup orphan reaper (`docker ps -aq --filter label=faren.sandbox=1` → `docker rm -f`), and forcibly cleans up any active sandbox containers on shutdown.
+  - **Runtime dispatch & graceful degradation without Docker:** `DispatchingSandboxRunner` routes `"builtin"` to `BuiltinExtractorRunner` and `"code"` to `DockerSandboxRunner`. If the Docker daemon is unreachable/stopped, Faren still starts cleanly and runs `builtin` sources normally; `code` sources return `SandboxStatus = "sandbox_unavailable"`. The orchestrator handles `sandbox_unavailable` like a transient infrastructure/fetch error: `health_state` and `consecutive_suspect_runs` stay unchanged (never classified as extraction drift), and the run finishes with `RunStatus = "interrupted"` and a sanitized `"sandbox_unavailable: ..."` `error_message` (preserving existing `0002` SQLite constraints and OpenAPI schemas in M2a/M2b).
 
 ### 3.4 Fetch Tiers, Dedicated `browser` Container & SSRF Guard
 - **Tier 1 (`static_http` / `feed`):** Host `httpx` with full SSRF transport (resolved IP pinning with SNI/Host preservation—validated early in M1).
@@ -156,13 +163,28 @@ The `records/` engine owns all diff semantics:
 
 **Axis 1 — Graduation (`source.graduation_state`):**
 ```text
-exploring ──(user approves preview + schema/key lock)──► probation ──(N verified runs)──► scripted
-    ▲                                                                                         │
-    └───────────────────────────(manual pin_to_agent / re-explore)────────────────────────────┘
+exploring ──(Explorer finish)──► awaiting_approval ──(user approves + Schema Lock)──► probation (k/2) ──(2 distinct-hash verified runs)──► scripted
+    ▲                                    │                                                   │                                                 │
+    ├────────(user rejects / feedback)───┘                                                   │                                                 │
+    ├───────────────────────────────(verification / canary failure)──────────────────────────┘                                                 │
+    └────────────────────────────────────────(manual pin_to_agent / re-explore)────────────────────────────────────────────────────────────────┘
 ```
-- **Unified `probation` replaces overlapping `assisted`/`probation`:**
-  - During **Explore**, the Explorer Agent fetches a snapshot, proposes `SourceSpec v1` (`FetchPlan`, `RecordSchema`, `record_key`, `Expectations`, `extractor: ExtractorCode`), and runs it inside the sandbox. The user approves the preview table, locking `RecordSchema` and `record_key`.
-  - **Replay Verification (fast graduation):** Against the approved preview + an independent code-free LLM extraction sample on stored snapshots, Faren replays `extractor` (`ExtractorCode.source`) deterministically. Passing schema validity, key overlap (`>= 0.6`), and tolerant field match enters **`probation`** (default `N = 2` live/replay runs with canary sample checks), then promotes to **`scripted`** (`$0.00`, 0 agent turns). UI shows exact progress (e.g., `Probation 1/2`).
+*(Note: `awaiting_approval` and exploration session tables land in SQLite migration `0004` during M2c; M1a/M2a/M2b retain `0002` unchanged.)*
+- **Bounded Explorer Action Loop (`A4`):**
+  - Explorer runs in the host process over `LLMRouter.complete_structured` using a closed discriminated action union:
+    - `inspect(selector: str | None, text_range: tuple[int, int] | None)`: host-side read-only bounded slice of the cleaned snapshot DOM/text.
+    - `propose_spec(record_schema, record_key, expectations, extractor_code, summary)`: proposes candidate `SourceSpec v1` (`FetchPlan` fixed to single-page `static_http` on the user-provided seed URL in M2; no pagination).
+    - `dry_run()`: executes the latest candidate `ExtractorCode` inside `DockerSandboxRunner` against the fetched snapshot and returns bounded sample records plus schema, AST, and literal-memorization diagnostics.
+    - `finish(reason)`: transitions the session to `awaiting_approval` once `dry_run` succeeds.
+    - `give_up(reason)`: aborts exploration cleanly without persisting any partial `SourceSpec`.
+  - **No `fetch` action:** The user supplies the seed URL and the host fetches it once under full SSRF protection; Explorer can never choose or fetch new URLs.
+  - **Hard session caps:** Max **8 turns**, **60,000 total tokens**, and a per-session wall-clock deadline; hitting any cap forces `give_up` with zero partial spec saved.
+  - **Context hygiene & prompt-injection defense:** Host strips `<script>`, `<style>`, and `<svg>`, selects the primary content subtree, and caps initial context at `24,000` chars (initial turn provides DOM skeleton + excerpts; detail is pulled via `inspect`). Untrusted snapshot content is wrapped inside an explicit untrusted-data delimiter block; Explorer holds zero write tools, its sole output is a preview awaiting user approval, and Explorer-authored code runs strictly inside `DockerSandboxRunner`.
+  - **Preview approval & Schema Lock:** In `awaiting_approval`, the user reviews sample records, `RecordSchema`, and `record_key`. Approving permanently locks `RecordSchema` and `record_key` (Schema Lock enforced at API and repository layers) and enters `probation (0/2)`. Rejecting either cancels or starts a fresh exploration pass with one optional free-text feedback note from the user.
+- **Anti-Memorization, Independent Canary & Probation (`A5`, `A6`):**
+  - **Distinct content-hash probation (`N = 2`):** Probation verification requires `N = 2` passing runs over snapshots with **distinct document SHA-256 content hashes**; re-running the same unchanged snapshot never increments probation count (the local breakable fixture adds a `v1b` mode with identical structure and distinct items). Because the background scheduler arrives in M3, M2 advances probation explicitly via user-triggered "Run now" or deterministic replay over stored distinct-hash snapshots (if only 1 distinct snapshot exists, the source remains cleanly at `probation 1/2`).
+  - **AST literal-memorization gate (M2):** Reject any candidate `ExtractorCode` whose AST string literals embed `> 20%` of the non-trivial field values emitted in sample records (extended by M4's full literal-ratio heuristic).
+  - **Minimal independent canary verification:** Runs code-free against normalized snapshot text in a fresh context that **never receives Explorer's code or output**, extracting up to `K = 5` sample records. Prefers a **distinct model target** on the `canary` role chain (falling back to a distinct prompt and isolated context only if no second free model is configured). Every canary field value must satisfy a **grounding filter** (must appear in normalized snapshot text; ungrounded hallucinated canary records are dropped). Passing requires normalized key overlap `>= 0.6` with the extractor output plus tolerant tracked-field matching (whitespace, date format, currency normalization). Failure returns the source to `exploring` and shows the diff table to the user; passing `2/2` promotes to **`scripted`** (`$0.00`, 0 LLM calls, proven via `ForbiddenLLM`). UI shows exact progress (e.g., `Probation 1/2`).
 
 **Axis 2 — Health (`source.health_state`):**
 ```text
@@ -194,9 +216,15 @@ healthy ──(anomaly/quarantine)──► suspect ──(confirmed)──► c
 - **Dual-Loop Preference Learning:** Every record/change card exposes `👍 Relevant / 👎 Irrelevant` (+ optional one-line note). M3 records feedback; M7 feeds recent feedback into Analyst scoring and distills recurring patterns into explicit user-editable `PreferenceRule`s (pushing deterministic filters to `$0`).
 - **Non-Blocking MCP HITL & Skills (M6):** `ToolRegistry` unifies built-in read tools and connected MCP servers (`stdio` / HTTP+SSE). Any `side_effect: write` proposal becomes a `PendingAction` row; the run finishes cleanly, and execution happens only after explicit user **Approve / Edit / Reject** with audit logging. Portable Markdown+YAML `Skills` back both the template gallery and user-defined skills.
 
-### 3.8 Resilient `LLMRouter` (Zero LangChain, Locked in `ADR-002`)
+### 3.8 Resilient `LLMRouter` (Zero LangChain, Locked in `ADR-002` + Amendment 1)
 - Thin async router on `Pydantic v2` + official `openai.AsyncOpenAI` (`max_retries=0`, plain `float` timeout for `openai>=3` / `httpx2` compatibility) so all retry/failover timing is owned strictly by `LLMRouter`.
-- Role-based model chains (`explorer`, `repairer`, `analyst`, `canary`) with ordered failover on `429`, `5xx`, `provider_error` (HTTP 200 error body / empty `choices`), timeout, or truncation (`finish_reason=length` / `stop_reason=max_tokens`), bounded total attempts (`<= chain_len * 2`), **per-call total deadline (`call_deadline_s`)**, per-target circuit breaker with **immediate open on permanent `401`/`402`/`404`**, **async `validator`** with narrow self-correction feedback (only `PatchError`/`ValidationError`/`LLMValidationError`; infra errors propagate), per-target `extra_body` reasoning budgets, **reserve-then-settle** per-source/global daily token budgets, per-key RPM token bucket limiter (M2), `Retry-After`-aware pass-2 skipping of `429` (M2), and capability flag for fenced-JSON + Pydantic fallback when a model lacks native structured output.
+- Role-based model chains (`explorer`, `repairer`, `analyst`, `canary`) with ordered failover on `429`, `5xx`, `provider_error` (HTTP 200 error body / empty `choices`), timeout, or truncation (`finish_reason=length` / `stop_reason=max_tokens`), bounded total attempts (`<= chain_len * 2`), **per-call total deadline (`call_deadline_s`)**, per-target circuit breaker with **immediate open on permanent `401`/`402`/`404`**, **async `validator`** with narrow self-correction feedback (only `ModelCorrectableError`/`ValidationError`; infra errors propagate), per-target `extra_body` reasoning budgets, and capability flag for fenced-JSON + Pydantic fallback when a model lacks native structured output.
+- **M2b Budget Ledger, Rate Limiter, `Retry-After` & Safety Guards (`A3`):**
+  - **SQLite reserve-then-settle ledger (`0003_llm_budget.sql`):** `llm_budget_ledger` (`reservation_id`, `scope` [`"source"` | `"global"`], `budget_key`, `reserved_tokens`, `settled_tokens`, `state` [`"reserved"` | `"settled"` | `"released"`], `created_at`, `day_utc`) plus `model_configs`. Reservations check and write both per-source and global daily token limits atomically inside one SQLite `BEGIN IMMEDIATE` transaction; day boundaries are strictly **UTC** (`YYYY-MM-DD`). Startup crash recovery sweeps any stale `state='reserved'` rows to `state='released'` so killed processes never leak quota.
+  - **In-memory per-API-key RPM token bucket:** Because v1 is single-process, RPM pacing lives strictly in memory (not SQLite) keyed by API key fingerprint, with an injectable monotonic clock for deterministic L1 tests.
+  - **`Retry-After` & pass-2 discipline:** Parses both integer delta-seconds and HTTP-date `Retry-After` headers. If wait duration exceeds remaining `call_deadline_s`, skip that target for the rest of the call without sleeping. On `429` without `Retry-After`, skip that target in pass 2 (fast pass-2 retries apply only to `5xx`, timeout, and connection failures).
+  - **Paid-model billing guard (`ADR-002 Amendment 1`):** By default, non-`fake` targets MUST use `:free`-suffixed model slugs. Any non-`:free` slug is rejected at config load unless `FAREN_ALLOW_PAID_MODELS=1` is explicitly set in the environment.
+  - **API key sourcing & redaction:** In M2, provider API keys load exclusively from `~/.config/faren/.env` / process env (Fernet DB secret storage arrives in M5). A dedicated L1 redaction test verifies synthetic key strings never leak into logs, SSE payloads, `AttemptRecord` telemetry, exception strings, or L2 cassettes.
 - Failed and truncated attempts are accounted in token/cost telemetry.
 
 ### 3.9 Backend → Frontend SSE Event Contract
@@ -237,7 +265,14 @@ Endpoint: `GET /api/events` (optional `?radar_id=...` filter). Every SSE message
 | `api/` | FastAPI routers, Pydantic DTOs, SSE stream, OpenAPI schema export |
 
 ### 4.2 Core SQLite Tables (WAL Mode)
-`radars`, `sources`, `source_specs`, `snapshots`, `records`, `change_events`, `runs`, `run_events`, `feedback`, `preference_rules`, `skills`, `mcp_servers`, `pending_actions`, `secrets`, `model_configs`, `audit_log`.
+`radars`, `sources`, `source_specs`, `snapshots`, `records`, `change_events`, `runs`, `run_events`, `llm_budget_ledger`, `model_configs`, `explore_sessions`, `feedback`, `preference_rules`, `skills`, `mcp_servers`, `pending_actions`, `secrets`, `audit_log`.
+
+- **Migration & OpenAPI/Codegen Ownership across Parallel Tracks (`A9`):**
+  - `0001_initial.sql` (M0): `schema_migrations` bootstrap.
+  - `0002_core_tables.sql` (M1a): `sources`, `source_specs`, `snapshots`, `records`, `change_events`, `runs`.
+  - `M2a`: **no SQLite migrations** and **no OpenAPI/frontend edits**.
+  - `0003_llm_budget.sql` (M2b): `llm_budget_ledger`, `model_configs`. **No OpenAPI/frontend edits.**
+  - `0004_graduation_explorer.sql` (M2c, starting only after `M1b` + `M2a` + `M2b` merge): `awaiting_approval` graduation state, `explore_sessions`, preview approvals, plus M2c API routes and regenerated `frontend/openapi.json` / `frontend/src/api/generated.ts`.
 
 ---
 
@@ -245,7 +280,7 @@ Endpoint: `GET /api/events` (optional `?radar_id=...` filter). Every SSE message
 
 ### 5.1 Five Test Layers (Zero Fake Greens)
 - **L1 (Deterministik Çekirdek — Strict TDD):** Pure `pytest` + `FakeLLM` covering `records/`, diff, mass-churn guard, state machines, SSRF validator, crypto, `LLMRouter` fallback/circuit-breaker, patch application.
-- **L2 (Kayıtlı LLM Sözleşmeleri — Contract TDD):** Recorded real LLM responses replayed in CI (`@pytest.mark.llm_live` refreshes recordings).
+- **L2 (Kayıtlı LLM Sözleşmeleri — Contract TDD, `A8`):** Recorded real OpenRouter responses stored under `backend/tests/l2_cassettes/*.json` and replayed offline in CI. Each cassette carries a metadata header (`recorded_at`, `model`, `command`) and normalized request payloads (volatile IDs/timestamps stripped; `Authorization` headers and API keys never recorded). Cassettes are refreshed **exclusively** via `@pytest.mark.llm_live` (never hand-edited), and any prompt modification must re-record affected cassettes in the same commit. L2 verifies wire/envelope/parser/router contracts; live agent quality is measured separately by L5-lite (`docs/evals/M2-live.md`).
 - **L3 (Gerçek Docker Güvenliği — Mocking Forbidden):** Real Docker `@pytest.mark.docker` negative tests (outbound TCP/DNS, RO rootfs, host env/secrets, >64 PIDs, 1 GB OOM, infinite loop timeout). Skips are printed visibly; `0 skipped` required to close Docker milestones.
 - **L4 (Yerel Kırılabilir Fixture Sitesi — Zero Internet):** Local FastAPI/HTML/JS fixture app with toggleable modes (`v1` baseline → `v2` content change → `v3` layout break / silent empty drift / key drift) testing HTTP, Playwright, PDF, and drift end-to-end.
 - **L5 (Canlı Ajan Eval'i — Measurement):** Live LLM runs against fixture sites measuring graduation rate, repair rate, tokens, and latency (feeds final presentation metrics).
@@ -279,9 +314,11 @@ Endpoint: `GET /api/events` (optional `?radar_id=...` filter). Every SSE message
   - *`M1a` Scope (Backend Pipeline & Fixture Site):* Close M0 debts (forbid `float`/`bool` in `record_key`, shared `UtcDatetime` with fixed-width SQLite UTC format, discriminated `ExtractorSpec = BuiltinExtractorRef | ExtractorCode` on `SourceSpec` & `SandboxRequest`, discriminated SSE payload union for M1 types + narrowed TS codegen, `frozen=True` on `SourceSpec`/`SandboxRequest`, prune dead `db.py` `autocommit=True` branch); SQLite migration `0002_core_tables.sql` (`sources`, `source_specs`, `snapshots`, `records`, `change_events`, `runs`); Tier 1 HTTP/Feed fetcher + full SSRF validator/transport (`httpx` IP pinning with SNI/Host preservation, redirect hop re-validation, startup-only `FetchPolicy.dev_loopback_allow` via literal `ip:port` `FAREN_DEV_LOOPBACK_ORIGINS` rejecting self-port); snapshot bundle store & retention (30 days / latest 50 / pinned protection); standalone deterministic local breakable fixture FastAPI app (`v1` baseline / `v2` content changes / `v3-layout` / `v3-empty` / `v3-keydrift` / `bulk-rotation` / `fetch-error`, mode switch strictly on fixture port); hand-written typed extractor + `BuiltinExtractorRunner` (closed in-code registry, never `importlib` or LLM code); pure deterministic `records/` diff engine (silent baseline, zero-record initial run handling, `track_changes`, `gone` semantics, deterministic mass-churn quarantine with both LLM-free exit paths: non-key match → confirmed key drift → `needs_attention` without alert storm, non-match → single `bulk_summary` → `healthy`, plus `v3-empty` & `v3-layout` → diff skipped, `suspect` with stale records preserved, escalating to `needs_attention` after `N = 3` consecutive suspect runs); M1 health subset (`healthy`/`suspect`/`needs_attention`); single-run orchestrator (manual trigger only—no background scheduler until M3; commit-before-publish SSE ordering; zero LLM proven via `ForbiddenLLM`); REST API (`POST /api/sources/{id}/run` and all writes requiring allowlisted `Origin` derived from `{bind_port, 5173}` + `Content-Type: application/json`, read-only `GET` source/records/change-events) + SSE invalidation events; `L4` end-to-end tests (`@pytest.mark.fixture`, 0 skipped) + local M1 demo launcher.
   - *`M1b` Scope (Brand Tokens & Live Table UI):* Pre-plan static design preview checkpoint (`docs/design/M1-live-table.md`) approved by owner before coding; wire Set A (`Offset`) semantic tokens in `tokens.css` (with `#E0304E` non-text contrast guard + `ΔE >= 10` danger separation) and self-hosted `Atkinson Hyperlegible Next` `.woff2` fonts (zero external network calls); React Live Table + Change Cards crafted with narrow `design-taste-frontend` brief (no marketing landing chrome, no scheduler/X-Ray/feedback/dark-mode); REST hydration + coalesced SSE invalidation refetch + full reconnect refetch; mobile card-list layout (`>= 44px` tap targets, zero horizontal scroll) verified in Brave (automated MCP), Firefox (`tr-TR`), DevTools mobile, and real phone via `adb reverse`.
   - *Exit Criteria (Full M1):* `L1 + L4` (`@pytest.mark.fixture`) green with `0 skipped` in local + CI; `0` LLM calls enforced via `ForbiddenLLM`; toggling fixture `v1 -> v2` updates Live Table live without refresh; key-drift fixture triggers quarantine → `needs_attention` (`<= 1` user event, prior records kept active); bulk rotation emits one `bulk_summary` event → `healthy`; `v3-empty` and `v3-layout` skip diff → `suspect` with stale badge (escalating to `needs_attention` after 3 consecutive suspect runs, and recovering to `healthy` on return to `v1`); fetch errors never trigger drift; SSE disconnect/reconnect loses zero changes; zero external network requests; desktop + mobile accessibility & visual audit passed.
-- **M2 — Hardened Sandbox, `LLMRouter`, Explorer & Replay Graduation:**
-  - *Scope:* `DockerSandboxRunner` per `ADR-001`; real `LLMRouter` per `ADR-002`; Explorer Agent proposing `SourceSpec v1` + user preview approval (locking `RecordSchema` & `record_key`); deterministic replay verification + **minimal canary sample verification** → `probation` → `scripted` (`$0`, `0` turns) with transparent progress UI.
-  - *Exit Criteria:* `L1 + L2 + L3 (0 skipped) + L4` green; live demo graduates fixture source `exploring -> probation -> scripted` showing token/time collapse to `0`.
+- **M2 — Hardened Sandbox, `LLMRouter`, Explorer & Replay Graduation (Split into `M2a` + `M2b` + `M2c`):**
+  - *`M2a` Scope (Hardened Docker Sandbox & Dispatch — no migrations, no API/UI changes):* Unified `def extract(reader, log)` harness (`backend/faren/sandbox/image/harness.py`) & AST 2-arg gate (`ADR-002 Amendment 1`); reproducible `Dockerfile` + hash-pinned `requirements.lock` + build-time GPL/AGPL license audit + `uv run faren sandbox build` + image digest verification; pure `build_docker_argv` golden tests matching `ADR-001` verbatim; run-dir permissions (`0700`/`0755`/`0644`/`0666`); host output reader & JSON hardening (`ADR-001` R3); `DockerSandboxRunner` (`timeout`, unconditional `OOMKilled` incl. child-OOM exit `0`, `finally: docker rm -f`, 64 KiB pipe cap, `sandbox_unavailable`); app-wide `asyncio.Semaphore(2)` + startup orphan reaper + shutdown cleanup; `DispatchingSandboxRunner` & orchestrator `sandbox_unavailable` handling (no drift); join `DockerSandboxRunner` to the shared `SandboxRunner` contract test suite; full L3 real-Docker security suite (`backend/tests/l3_docker/`, 0 skipped) + mandatory GitHub Actions `l3-docker` job.
+  - *`M2b` Scope (Real `LLMRouter`, SQLite Budget Ledger & L2 Cassettes — no API/UI changes):* Official `openai.AsyncOpenAI(max_retries=0, timeout=float)` transport + local offline HTTP fault-injection stub; `Retry-After` (seconds + HTTP-date) & pass-2 `429` discipline; in-memory per-key RPM token bucket with injectable clock; SQLite `0003_llm_budget.sql` (`llm_budget_ledger`, `model_configs`), atomic reserve-then-settle across concurrent callers, startup stale-reservation crash recovery, UTC day boundaries; default `:free` model chains with `extra_body.reasoning` + paid-model guard (`FAREN_ALLOW_PAID_MODELS`); full API-key redaction audit; L2 cassette infrastructure (`backend/tests/l2_cassettes/`) + initial `:free`-guarded recorded contracts.
+  - *`M2c` Scope (Explorer, Independent Canary, Replay Graduation & UI — starts after `M1b` + `M2a` + `M2b` merge):* Closed Explorer action union (no `fetch`, 8-turn/60k/time caps, 24k cleaned DOM, untrusted-data framing); preview approval (`awaiting_approval`) + Schema Lock; AST literal-memorization gate + distinct-hash `probation (k/2)` (adding `v1b` fixture mode); independent grounded canary (`K=5`, key overlap `>= 0.6`); deterministic replay; `0004_graduation_explorer.sql`; Explorer/approval API + UI progress (`Probation 1/2`); L4 end-to-end graduation (`DockerSandboxRunner` + `ForbiddenLLM` on `scripted`); L5-lite live demo report (`docs/evals/M2-live.md`).
+  - *Exit Criteria (Full M2):* `L1 + L2 + L3 (0 skipped, local + CI l3-docker) + L4` green; live demo graduates fixture source `exploring -> awaiting_approval -> probation (1/2 -> 2/2) -> scripted` showing token/time collapse to `0` under `ForbiddenLLM`.
 - **M3 — Change-Triggered Analyst & Multi-Source Radar:**
   - *Scope:* Multi-source Radar orchestration; Analyst Agent waking *only* on confirmed non-empty diff (zero write tools); cross-source brief + priority scores; `👍/👎` feedback storage; host-templated Web notifications.
   - *Exit Criteria:* Unchanged run costs `0` LLM calls; changed run wakes Analyst and renders synthesized change cards with verified record URLs. *(Course-passing live demo is complete here.)*

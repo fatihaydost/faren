@@ -249,3 +249,26 @@ During the pre-benchmark catalog probe of OpenRouter's 12 `:free` models (2026-1
 - **Positive:** Zero LangChain overhead; deterministic `< 60ms` local failover latency after `429`; 25–31% lower repair token consumption under `patch_extractor_blocks`; zero partial state corruption under truncation, syntax errors, or runtime crashes.
 - **Risk — OpenRouter `:free` churn & reasoning defaults:** Free-tier model slugs and default reasoning policies change frequently upstream. **Mitigation:** Model chains and per-target `extra_body` live in SQLite `model_configs` (editable via UI in M5) rather than hardcoded constants, and the router fails over automatically on `429`/`5xx`/truncation.
 - **Risk — Very large extractors (> 250 lines):** Even with `search_replace`, multi-page + PDF extractors must keep repair context concise. **Mitigation:** Truncate raw HTML snapshots sent to the Repairer to the relevant main DOM subtree (stripping `<script>`/`<style>`/`<svg>`) while preserving exact `extractor_code` verbatim for block matching.
+
+---
+
+## 7. Amendment 1 (Pre-M2 ABI Unification & Paid-Model Safety Guard — 2026-12-10)
+
+Added before M2 planning (closing Opus M2 checklist items `A1` and `A3`) without rewriting historical Spike 2 evidence above:
+
+1. **Unified Extractor Entrypoint ABI (`validate_extractor_ast`, supersedes §2.3 step 2):**
+   - All extractors—both repository built-ins (`BuiltinExtractorRunner`) and LLM-authored `ExtractorCode` (`DockerSandboxRunner`)—implement the single synchronous entrypoint:
+     ```python
+     def extract(reader: SnapshotReader, log: Callable[[str, str], None]) -> list[dict[str, Any]]:
+         ...
+     ```
+   - `validate_extractor_ast(code)` MUST require a top-level synchronous `def extract(reader, log):` accepting **exactly two positional arguments** (`len(posonlyargs) + len(args) == 2`, `vararg is None`, and zero required keyword-only arguments without defaults). Single-argument `def extract(bundle):`, zero-argument, 3+-argument, `*args`, or `async def extract(...)` signatures MUST fail with `PatchSyntaxError`.
+   - Inside `DockerSandboxRunner`, the baked-in container harness (`/opt/faren/harness.py`) constructs a read-only `SnapshotReader` over `/in/manifest.json` and `/in/files/...`, invokes `extract(reader, log)`, and writes `/out/output.json` and `/out/logs.jsonl`.
+2. **Default `:free`-Only Paid-Model Safety Guard (`A3`):**
+   - For all non-`fake` provider targets (`openrouter`, `openai_compat`), `RouterConfig` / model-config validation MUST reject any model slug that does not end with `:free` unless `FAREN_ALLOW_PAID_MODELS=1` is explicitly set in the environment.
+   - This prevents accidental paid-tier API billing during unattended runs, automated tests, or upstream free-tier catalog edits.
+3. **M2b Concrete `LLMRouter` Contracts (`A3`):**
+   - SQLite migration `0003_llm_budget.sql` introduces `llm_budget_ledger` (atomic `BEGIN IMMEDIATE` reserve-then-settle for both per-source and global UTC daily caps, with startup sweep releasing stale `state='reserved'` crash rows) and `model_configs`.
+   - Per-API-key RPM token bucket pacing runs strictly in memory (single-process v1) with an injectable monotonic clock.
+   - `Retry-After` (delta-seconds and HTTP-date) skips a target for the remainder of the call whenever its wait exceeds remaining `call_deadline_s`; `429` without `Retry-After` skips that target in pass 2 (fast pass-2 retries remain restricted to `5xx`/timeout/connection errors).
+   - Synthetic API key redaction MUST be verified by L1 tests across logs, SSE events, `AttemptRecord` telemetry, exception strings, and L2 cassettes.
