@@ -35,7 +35,7 @@ The first live run on `bcd76cc` (`2026-12-11T06:43:53Z`–`06:45:44Z`) **failed 
 
 The coordinator fixed it in `6a5478b`. The fix adds explicit JSON action shapes to the prompt, makes `RepairActionEnvelope` accept both flat and nested forms under strict `extra="forbid"`, and stops counting pre-network attempts as LLM calls. That run's full telemetry is kept verbatim in the results JSON (`initial_run_at_bcd76cc`).
 
-**Residual prompt defect observed in this rerun (reported, not fixed here):** the new prompt's `replace_extractor_code` example uses the key `"source"`, but `ReplaceExtractorCodeOp` requires `code` (`extra="forbid"`). In Scenario 3 Attempt 2, muse-ember followed the example and hit `replace_extractor_code.code Field required`. The router's self-correction recovered on the next network attempt. The defect costs one extra call and `3,498` tokens whenever a full rewrite is proposed.
+**Residual prompt defect observed in this rerun (fixed post-eval in `4e6713e`):** the new prompt's `replace_extractor_code` example used the key `"source"`, whereas `ReplaceExtractorCodeOp` requires `code` (`extra="forbid"`). In Scenario 3 Attempt 2, muse-ember followed the example and hit `replace_extractor_code.code Field required`. The router's self-correction recovered on the next network attempt. The defect cost one extra call and `3,498` tokens whenever a full rewrite was proposed; `4e6713e` aligns the prompt field to `"code"` and adds a regression test validating all four prompt JSON examples verbatim against `RepairActionEnvelope`.
 
 ### 1.2 `p8` disclosure — `v3_redesign` is the easiest scenario
 
@@ -193,5 +193,5 @@ Per-attempt prompt, completion and reasoning tokens, latency, `finish_reason`, t
 
 ## 7. Follow-ups
 
-1. Change the `replace_extractor_code` example in `_build_repair_system_prompt` from `"source"` to `"code"`, and add a test that parses every prompt example into `RepairActionEnvelope`.
+1. ~~Change the `replace_extractor_code` example in `_build_repair_system_prompt` from `"source"` to `"code"`, and add a test that parses every prompt example into `RepairActionEnvelope`.~~ Resolved post-eval in `4e6713e` (`test_agent_repairer.py` parses all 4 prompt JSON examples verbatim).
 2. Measure harder Repairer cases live: renamed keys (`overlap < 1.0`), partial breakage, and attribute-only redesigns. `v3_redesign` only covers the verbatim-key happy path (`p8`).
