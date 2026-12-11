@@ -283,7 +283,7 @@ export function McpServersTab({
       .catch((err: unknown) => {
         const status = err instanceof ApiError ? err.status : null;
         const detail = err instanceof ApiError ? err.detail : null;
-        setError(formatMcpErrorMessage(status, detail, locale));
+        setError(formatMcpErrorMessage(status, detail, localeRef.current));
         setCreating(false);
       });
   };
@@ -351,7 +351,7 @@ export function McpServersTab({
       .catch((err: unknown) => {
         const status = err instanceof ApiError ? err.status : null;
         const detail = err instanceof ApiError ? err.detail : null;
-        setError(formatMcpErrorMessage(status, detail, locale));
+        setError(formatMcpErrorMessage(status, detail, localeRef.current));
         setSavingEdit(false);
       });
   };
@@ -373,7 +373,7 @@ export function McpServersTab({
       .catch((err: unknown) => {
         const status = err instanceof ApiError ? err.status : null;
         const detail = err instanceof ApiError ? err.detail : null;
-        setError(formatMcpErrorMessage(status, detail, locale));
+        setError(formatMcpErrorMessage(status, detail, localeRef.current));
         setDeletingId(null);
       });
   };
@@ -405,7 +405,7 @@ export function McpServersTab({
       .catch((err: unknown) => {
         const status = err instanceof ApiError ? err.status : null;
         const detail = err instanceof ApiError ? err.detail : null;
-        setError(formatMcpErrorMessage(status, detail, locale));
+        setError(formatMcpErrorMessage(status, detail, localeRef.current));
         setDiscoveringId(null);
         loadServers();
       });
@@ -438,7 +438,7 @@ export function McpServersTab({
       .catch((err: unknown) => {
         const status = err instanceof ApiError ? err.status : null;
         const detail = err instanceof ApiError ? err.detail : null;
-        setError(formatMcpErrorMessage(status, detail, locale));
+        setError(formatMcpErrorMessage(status, detail, localeRef.current));
         setSavingPoliciesId(null);
       });
   };
@@ -491,7 +491,7 @@ export function McpServersTab({
       .catch((err: unknown) => {
         const status = err instanceof ApiError ? err.status : null;
         const detail = err instanceof ApiError ? err.detail : null;
-        setError(formatMcpErrorMessage(status, detail, locale));
+        setError(formatMcpErrorMessage(status, detail, localeRef.current));
         setTestingKey(null);
       });
   };

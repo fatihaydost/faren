@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import ssl
 import time
@@ -85,17 +86,26 @@ def _has_forbidden_header_value_chars(value: str) -> bool:
     return any((ord(ch) < 0x20 and ch != "\t") or 0x7F <= ord(ch) <= 0x9F for ch in value)
 
 
+def _is_matching_request_id(candidate: Any, request_id: int) -> bool:
+    """Strictly match integer JSON-RPC ``id`` while rejecting booleans (``True == 1``)."""
+    return (
+        not isinstance(candidate, bool) and isinstance(candidate, int) and candidate == request_id
+    )
+
+
 def _match_jsonrpc_message(payload: Any, request_id: int) -> dict[str, Any] | None:
     """Return the JSON-RPC object matching ``request_id`` from an object or batch list."""
     if isinstance(payload, dict):
-        if payload.get("id") == request_id and ("result" in payload or "error" in payload):
+        if _is_matching_request_id(payload.get("id"), request_id) and (
+            "result" in payload or "error" in payload
+        ):
             return cast(dict[str, Any], payload)
         return None
     if isinstance(payload, list):
         for item in payload:
             if (
                 isinstance(item, dict)
-                and item.get("id") == request_id
+                and _is_matching_request_id(item.get("id"), request_id)
                 and ("result" in item or "error" in item)
             ):
                 return cast(dict[str, Any], item)
@@ -348,9 +358,26 @@ class McpClientManager:
         *,
         request_id: int,
     ) -> dict[str, Any]:
-        """Incrementally parse ``text/event-stream`` and stop immediately on matching ``id``."""
+        """Incrementally decode UTF-8 ``text/event-stream`` and stop immediately on ``id``."""
         total_bytes = 0
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        pending_cr = False
         buffer = ""
+
+        def _normalize_sse_piece(piece: str) -> str:
+            nonlocal pending_cr
+            if not piece:
+                return ""
+            if pending_cr:
+                pending_cr = False
+                if piece.startswith("\n"):
+                    piece = piece[1:]
+                    if not piece:
+                        return ""
+            normalized = piece.replace("\r\n", "\n")
+            if normalized.endswith("\r"):
+                pending_cr = True
+            return normalized.replace("\r", "\n")
 
         async for chunk in response.aiter_bytes():
             if response.num_bytes_downloaded > self._max_response_bytes:
@@ -364,7 +391,8 @@ class McpClientManager:
                     "response_too_large",
                     f"MCP SSE stream exceeded {self._max_response_bytes} bytes",
                 )
-            buffer += chunk.decode("utf-8", errors="replace").replace("\r\n", "\n")
+            decoded_piece = decoder.decode(chunk, final=False)
+            buffer += _normalize_sse_piece(decoded_piece)
 
             while "\n\n" in buffer:
                 block, buffer = buffer.split("\n\n", 1)
@@ -378,6 +406,23 @@ class McpClientManager:
                 matched = _match_jsonrpc_message(parsed, request_id)
                 if matched is not None:
                     return matched
+
+        tail_piece = decoder.decode(b"", final=True)
+        if tail_piece:
+            buffer += _normalize_sse_piece(tail_piece)
+
+        while "\n\n" in buffer:
+            block, buffer = buffer.split("\n\n", 1)
+            data_payload = _parse_sse_event_block(block)
+            if not data_payload:
+                continue
+            try:
+                parsed = json.loads(data_payload)
+            except ValueError:
+                continue
+            matched = _match_jsonrpc_message(parsed, request_id)
+            if matched is not None:
+                return matched
 
         # Handle final unterminated SSE block when the server closes cleanly without trailing \n\n.
         if buffer.strip():
@@ -491,7 +536,12 @@ class McpClientManager:
         except McpClientError:
             raise
         except httpx.TimeoutException as exc:
-            raise McpClientError("timeout", f"MCP request timed out: {exc}") from exc
+            scrubbed = redact_and_truncate_utf8(
+                str(exc),
+                max_bytes=MCP_TOOL_CALL_ERROR_MAX_BYTES,
+                secrets=self._collect_secrets(session_secrets),
+            )
+            raise McpClientError("timeout", f"MCP request timed out: {scrubbed}") from exc
         except httpx.HTTPError as exc:
             scrubbed = redact_and_truncate_utf8(
                 str(exc),

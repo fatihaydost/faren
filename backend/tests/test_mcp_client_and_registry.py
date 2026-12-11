@@ -872,3 +872,141 @@ async def test_per_server_lock_rejects_concurrent_mutation_and_single_timeout_ap
             assert "timed out" in reloaded.last_error
         finally:
             await db.close()
+
+
+class _ChunkedAsyncStream(httpx.AsyncByteStream):
+    """Yields exact byte chunks (optionally hanging after the last chunk to test early-stop)."""
+
+    def __init__(self, chunks: list[bytes], *, hang_after: bool = False) -> None:
+        self._chunks = chunks
+        self._hang_after = hang_after
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for chunk in self._chunks:
+            yield chunk
+        if self._hang_after:
+            await asyncio.sleep(30.0)
+
+
+async def test_sse_split_crlf_early_stop_and_bool_id_rejection() -> None:
+    """I1/m1: SSE boundary split across \\r\\n\\r + \\n returns early and rejects bool id=True."""
+    policy = FetchPolicy()
+    resolver = _StubDNSResolver({"mcp.example.com": ["93.184.216.34"]})
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        method = payload.get("method")
+        if method == "initialize":
+            # First event has id=True (MUST NOT match id=1!), second event has id=1 with \r\n\r+\n!
+            chunks = [
+                b'data: {"jsonrpc":"2.0","id":true,"result":{"protocolVersion":"bad"}}\r\n\r',
+                b"\n",
+                b'data: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}\r\n\r',
+                b"\n",
+            ]
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                stream=_ChunkedAsyncStream(chunks, hang_after=True),
+            )
+        if method == "notifications/initialized":
+            return httpx.Response(204)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            json={
+                "jsonrpc": "2.0",
+                "id": payload["id"],
+                "result": {
+                    "tools": [
+                        {
+                            "name": "ping",
+                            "description": "ok",
+                            "inputSchema": {"type": "object"},
+                        }
+                    ]
+                },
+            },
+        )
+
+    client = McpClientManager(
+        policy=policy,
+        resolver=resolver,
+        transport=httpx.MockTransport(_handler),
+    )
+    row = McpServerRow(
+        server_id="mcp_crlf",
+        name="CRLF SSE",
+        endpoint_url="https://mcp.example.com/mcp",
+        timeout_s=2.0,
+        created_at=_T0,
+        updated_at=_T0,
+    )
+    t0 = time.monotonic()
+    tools = await client.discover_tools(row)
+    assert time.monotonic() - t0 < 1.5
+    assert [t.name for t in tools] == ["ping"]
+
+
+async def test_sse_incremental_utf8_decodes_split_turkish_characters_losslessly() -> None:
+    """I1: 1-byte SSE chunks splitting multi-byte Turkish UTF-8 never produce U+FFFD."""
+    turkish_desc = "Burs çağrısı: Öğrenci ödenekleri şubat 2027 (İĞÜŞÖÇ ığüşöç)"
+    policy = FetchPolicy()
+    resolver = _StubDNSResolver({"mcp.example.com": ["93.184.216.34"]})
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        method = payload.get("method")
+        if method == "initialize":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json"},
+                json={"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26"}},
+            )
+        if method == "notifications/initialized":
+            return httpx.Response(204)
+        sse_bytes = (
+            "data: "
+            + json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": payload["id"],
+                    "result": {
+                        "tools": [
+                            {
+                                "name": "turkish_tool",
+                                "description": turkish_desc,
+                                "inputSchema": {"type": "object"},
+                            }
+                        ]
+                    },
+                },
+                ensure_ascii=False,
+            )
+            + "\r\n\r\n"
+        ).encode("utf-8")
+        # Deliver 1 byte at a time so every multi-byte UTF-8 char and \r\n is split!
+        byte_chunks = [bytes([b]) for b in sse_bytes]
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            stream=_ChunkedAsyncStream(byte_chunks, hang_after=True),
+        )
+
+    client = McpClientManager(
+        policy=policy,
+        resolver=resolver,
+        transport=httpx.MockTransport(_handler),
+    )
+    row = McpServerRow(
+        server_id="mcp_utf8",
+        name="UTF8 SSE",
+        endpoint_url="https://mcp.example.com/mcp",
+        timeout_s=3.0,
+        created_at=_T0,
+        updated_at=_T0,
+    )
+    tools = await client.discover_tools(row)
+    assert len(tools) == 1
+    assert tools[0].description == turkish_desc
+    assert "\ufffd" not in tools[0].description

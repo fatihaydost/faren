@@ -167,7 +167,7 @@ cd frontend && npm run typecheck && npm test && npm run build
 | **M6b** | Non-blocking HITL action approval queue (`PendingAction` + `action.pending` SSE), user-defined Skills CRUD & Analyst integration | Planned | — |
 | **M7** | Feedback-driven preference learning loop, Telegram notifications, template gallery, L5 evals | Planned | — |
 
-See [`STATUS.md`](STATUS.md) for detailed open follow-ups and test counts, [`docs/spec/architecture.md`](docs/spec/architecture.md) for the full technical specification (`v1.9`), and [`docs/adr/`](docs/adr/) for architecture decision records.
+See [`STATUS.md`](STATUS.md) for detailed open follow-ups and test counts, [`docs/spec/architecture.md`](docs/spec/architecture.md) for the full technical specification (`v2.0`), and [`docs/adr/`](docs/adr/) for architecture decision records.
 
 ---
 
