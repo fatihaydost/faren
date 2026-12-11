@@ -14,6 +14,7 @@ import {
   formatAlertSeverity,
   formatBriefProvenance,
   isSafeHttpUrl,
+  localizeProbationBadge,
 } from "../lib/recordView";
 import { FeedbackControls } from "./FeedbackControls";
 import {
@@ -116,7 +117,10 @@ export function BriefCard({
 }: BriefCardProps) {
   const { locale, tx } = useLocale();
   const provenance = formatBriefProvenance(brief, locale);
-  const probationBadge = sanitizeBadgeText(brief.probation_badge);
+  const probationBadge = localizeProbationBadge(
+    sanitizeBadgeText(brief.probation_badge),
+    locale,
+  );
   const uniqueSourceIds = Array.from(new Set(brief.source_ids));
   const isMissingSourceId =
     brief.source_id === null || brief.source_id === undefined;

@@ -32,6 +32,7 @@ import { StateBanner } from "../components/StateBanner";
 import {
   deriveLatestRunDiffs,
   deriveSourceOperationalState,
+  localizeProbationBadge,
   type ChangeEventDTO,
   type RecordDTO,
 } from "../lib/recordView";
@@ -325,6 +326,43 @@ describe("locale detection and AppShell live switcher", () => {
     expect(
       detectInitialLocale({ search: "", navigatorLanguage: "de-DE" }),
     ).toBe("en");
+  });
+
+  it("handles SecurityError when accessing window.localStorage getter without crashing", () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "localStorage",
+    );
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException(
+          "The operation is insecure.",
+          "SecurityError",
+        );
+      },
+    });
+    try {
+      expect(
+        detectInitialLocale({ search: "", navigatorLanguage: "en-US" }),
+      ).toBe("en");
+      expect(
+        detectInitialLocale({ search: "", navigatorLanguage: "tr-TR" }),
+      ).toBe("tr");
+      expect(
+        detectInitialLocale({ search: "?lang=en", navigatorLanguage: "tr-TR" }),
+      ).toBe("en");
+    } finally {
+      if (originalDescriptor !== undefined) {
+        Object.defineProperty(window, "localStorage", originalDescriptor);
+      }
+    }
+  });
+
+  it("localizes server probation badge text for EN while keeping TR intact", () => {
+    expect(localizeProbationBadge("Doğrulama 1/2", "en")).toBe("Verifying 1/2");
+    expect(localizeProbationBadge("Doğrulama 1/2", "tr")).toBe("Doğrulama 1/2");
+    expect(localizeProbationBadge(null, "en")).toBeNull();
   });
 
   it("switches live between TR and EN in AppShell, updates html lang, and persists to localStorage", () => {

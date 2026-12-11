@@ -63,21 +63,21 @@ export function detectInitialLocale(options: DetectLocaleOptions = {}): Locale {
     }
   }
 
-  const storage =
-    options.storage !== undefined
-      ? options.storage
-      : typeof window !== "undefined"
-        ? window.localStorage
-        : null;
-  if (storage !== null) {
-    try {
+  try {
+    const storage =
+      options.storage !== undefined
+        ? options.storage
+        : typeof window !== "undefined"
+          ? window.localStorage
+          : null;
+    if (storage !== null) {
       const fromStorage = normalizeLocale(storage.getItem(LOCALE_STORAGE_KEY));
       if (fromStorage !== null) {
         return fromStorage;
       }
-    } catch {
-      // Ignore storage read errors in restricted contexts.
     }
+  } catch {
+    // Ignore SecurityError / storage access errors in restricted browsers.
   }
 
   const navLang =

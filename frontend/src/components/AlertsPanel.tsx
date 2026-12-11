@@ -8,7 +8,11 @@ import type {
 import type { AlertsFilterUpdate } from "../hooks/useRadarsAndAlerts";
 import { type Locale, useLocale } from "../i18n";
 import { formatCount, formatTimestampTr } from "../lib/format";
-import { formatAlertSeverity, isSafeHttpUrl } from "../lib/recordView";
+import {
+  formatAlertSeverity,
+  isSafeHttpUrl,
+  localizeProbationBadge,
+} from "../lib/recordView";
 import {
   AlertOctagonIcon,
   AlertTriangleIcon,
@@ -375,7 +379,10 @@ export function AlertsPanel({
           {alerts.map((alert) => {
             const isUnread =
               alert.read_at === null || alert.read_at === undefined;
-            const probationBadge = sanitizeText(alert.probation_badge);
+            const probationBadge = localizeProbationBadge(
+              sanitizeText(alert.probation_badge),
+              locale,
+            );
             const radarName =
               alert.radar_id !== null && alert.radar_id !== undefined
                 ? (radarNameById.get(alert.radar_id) ?? null)

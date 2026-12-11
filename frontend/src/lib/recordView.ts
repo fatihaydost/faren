@@ -1610,3 +1610,29 @@ export function formatRepairErrorMessage(
 
   return localizeApiErrorDetailTr(status, detail, effectiveFallback, locale);
 }
+
+const PROBATION_BADGE_TR_RE = /^Doğrulama\s+(\d+)\s*\/\s*(\d+)$/i;
+
+/**
+ * Localizes server-emitted probation badge text (e.g. "Doğrulama 1/2") into
+ * the active UI locale ("Verifying 1/2" in EN) while preserving unknown values.
+ */
+export function localizeProbationBadge(
+  badge: string | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string | null {
+  if (typeof badge !== "string") {
+    return null;
+  }
+  const trimmed = badge.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (locale === "en") {
+    const match = PROBATION_BADGE_TR_RE.exec(trimmed);
+    if (match !== null) {
+      return `Verifying ${match[1]}/${match[2]}`;
+    }
+  }
+  return trimmed;
+}

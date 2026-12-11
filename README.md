@@ -25,11 +25,13 @@ Faren is a local-first, self-healing web radar that turns web pages into live st
 1. **Explore & Schema Lock:** Point Faren at a URL. A bounded Explorer agent (max 8 turns / 120k tokens / 180s) inspects the cleaned primary DOM, writes a stateless Python extractor, tests it in an offline Docker sandbox, and shows you sample rows. Approving locks the record schema and record key so future runs stay consistent.
 2. **Independent Verification (Probation):** Before graduating to $0 steady state, an independent verifier checks extractor outputs against the live snapshot across consecutive runs (preferring a distinct model). Mismatches return the source to inspection with a field-level diff table.
 3. **$0 Scripted Steady State:** Graduated sources run deterministically inside a hardened `--network=none` Docker sandbox with SQLite diffing, silent baseline establishment, bulk-rotation summarization, and zero LLM calls on unchanged or routine runs.
-4. **Radars, Change-Triggered Analyst & Self-Healing:** Group sources into scheduled **Radars**. The Analyst wakes only when real record changes occur, producing consolidated briefings and web alerts with host-verified links and one-click `👍 / 👎` feedback. If an extractor breaks or returns unexpected counts, a grounded **Health Canary** distinguishes real site updates (`empty_ok` / `count_ok`) from layout drift (`confirmed_drift`), then a bounded **Repairer** generates a narrow patch, validates it via shadow replay against the last healthy snapshot, and graduates the repaired spec (`v2`) cleanly while preserving last healthy records.
+4. **Radars, Change-Triggered Analyst & Self-Healing:** Group sources into scheduled **Radars**. The Analyst wakes only when real record changes occur, producing consolidated briefings and web alerts with host-verified links and one-click `👍 / 👎` feedback. If an extractor breaks or returns unexpected counts, a grounded **Health Canary** distinguishes real site updates (`empty_ok` / `count_ok`) from layout drift (`confirmed_drift`), then a bounded **Repairer** generates a narrow patch, validates it via shadow replay on the failing snapshot (checking key overlap against the last healthy snapshot when compatible), and graduates the repaired spec (`v2`) cleanly while preserving last healthy records.
 
 ---
 
 ## Product Views
+
+> **Note:** The screenshots below were captured from the live local Faren app using seeded sample data. The entire web interface (navigation, tables, banners, dates, numbers, and error messages) supports **Turkish (`TR`)** and **English (`EN`)** live switching. Server-generated LLM Analyst summaries and host fallback alert templates currently emit Turkish prose (localized Analyst/template output is tracked for `M5`).
 
 ### Multi-Source Radars & Consolidated Briefings
 Group related sources under one Radar, run scheduled or manual checks, and read prioritized change summaries with verified record links.
@@ -37,7 +39,7 @@ Group related sources under one Radar, run scheduled or manual checks, and read 
 ![Academic Funding Radar with linked sources and consolidated AI summary](docs/screenshots/radar-briefs-en-light.png)
 
 ### Self-Healing Verification & Native Bilingual UI (`TR | EN`)
-Switch between **Turkish (`TR`)** and **English (`EN`)** live from the topbar (desktop) or header bar (mobile), via `?lang=tr|en`, or automatically from browser language. Below: a source automatically repaired to `v2` under post-repair verification (`Doğrulama 1/2`) with preserved records.
+Switch between **Turkish (`TR`)** and **English (`EN`)** live from the topbar (desktop) or header bar (mobile), via `?lang=tr|en`, or automatically from browser language. Below: a source automatically repaired to `v2` while awaiting post-repair verification (`Doğrulama 1/2`), keeping its last healthy records visible as stale until the first live check completes.
 
 ![Turkish interface showing post-repair self-healing verification v2 and TR/EN switcher](docs/screenshots/self-healing-tr-light.png)
 
