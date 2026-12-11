@@ -1,6 +1,6 @@
-# Faren — Architecture Specification (Approved v1.6)
+# Faren — Architecture Specification (Approved v1.6 + M4a-1 rebaseline addendum)
 
-- **Status:** Approved v1.6 (v1.5 + M3 Analyst, Multi-Source Radar, Scheduler, Feedback & Host-Templated Web Alerts amendments — technical gate + product approval by Fable under owner delegation, owner veto open)
+- **Status:** Approved v1.6 + M4a-1 rebaseline addendum (v1.5 + M3 Analyst/Radar/Scheduler/Alerts + M4a-1 §3.6 manual `rebaseline` — technical gate + product approval by Fable under owner delegation, owner veto open; Slice 2 `M4a-2` advances spec to `v1.7` per `n8`)
 - **Date:** 2026-12-11
 - **Repository:** `github.com/fatihaydost/faren` (private, MIT — independent implementation, zero code reuse from `stonith404/umpteenth`)
 - **Local Workspace:** `<repo-root>`
