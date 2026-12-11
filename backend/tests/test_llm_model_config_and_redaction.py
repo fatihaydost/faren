@@ -25,6 +25,7 @@ from faren.llm.model_config import (
     DEFAULT_OPENROUTER_BASE_URL,
     DEFAULT_SECRETS_ENV_PATH,
     FAREN_ALLOW_PAID_MODELS_ENV,
+    FAREN_SECRETS_PATH_ENV,
     OPENROUTER_API_KEY_ENV,
     ModelConfigRepository,
     ModelConfigRow,
@@ -34,6 +35,7 @@ from faren.llm.model_config import (
     is_loopback_base_url,
     is_openrouter_host,
     load_openrouter_api_key,
+    resolve_secrets_env_path,
 )
 from faren.llm.models import (
     CircuitBreakerConfig,
@@ -1143,6 +1145,56 @@ def test_load_openrouter_api_key_reads_tmp_env_file_without_logging(
         "sk-or-v1-SYNTHETIC-UNQUOTED",
     ):
         assert secret not in combined_output
+
+
+def test_load_openrouter_api_key_honors_faren_secrets_path_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAREN_SECRETS_PATH overrides the default secrets path; explicit secrets_path wins."""
+    import faren.llm.model_config as model_config_mod
+
+    assert FAREN_SECRETS_PATH_ENV == "FAREN_SECRETS_PATH"
+    override_file = tmp_path / "override.env"
+    override_file.write_text("OPENROUTER_API_KEY=sk-or-v1-SYNTHETIC-OVERRIDE\n", encoding="utf-8")
+    default_file = tmp_path / "default.env"
+    default_file.write_text("OPENROUTER_API_KEY=sk-or-v1-SYNTHETIC-DEFAULT\n", encoding="utf-8")
+    explicit_file = tmp_path / "explicit.env"
+    explicit_file.write_text("OPENROUTER_API_KEY=sk-or-v1-SYNTHETIC-EXPLICIT\n", encoding="utf-8")
+    monkeypatch.setattr(model_config_mod, "DEFAULT_SECRETS_ENV_PATH", default_file)
+
+    # Unset or blank override falls back to the default path.
+    assert resolve_secrets_env_path(env={}) == default_file
+    assert resolve_secrets_env_path(env={FAREN_SECRETS_PATH_ENV: "   "}) == default_file
+    assert load_openrouter_api_key(env={}) == "sk-or-v1-SYNTHETIC-DEFAULT"
+    assert (
+        load_openrouter_api_key(env={FAREN_SECRETS_PATH_ENV: " "}) == "sk-or-v1-SYNTHETIC-DEFAULT"
+    )
+
+    # Non-blank override is used when no explicit path is passed.
+    override_env = {FAREN_SECRETS_PATH_ENV: str(override_file)}
+    assert resolve_secrets_env_path(env=override_env) == override_file
+    assert load_openrouter_api_key(env=override_env) == "sk-or-v1-SYNTHETIC-OVERRIDE"
+
+    # Explicit secrets_path wins over the override; OPENROUTER_API_KEY env wins over both.
+    assert (
+        load_openrouter_api_key(env=override_env, secrets_path=explicit_file)
+        == "sk-or-v1-SYNTHETIC-EXPLICIT"
+    )
+    assert (
+        load_openrouter_api_key(
+            env={**override_env, OPENROUTER_API_KEY_ENV: "sk-or-v1-SYNTHETIC-ENV"},
+        )
+        == "sk-or-v1-SYNTHETIC-ENV"
+    )
+
+    # Missing override file yields None rather than falling back to the default file.
+    missing_env = {FAREN_SECRETS_PATH_ENV: str(tmp_path / "missing.env")}
+    assert load_openrouter_api_key(env=missing_env) is None
+
+    # The process environment is honored when env is omitted.
+    monkeypatch.setenv(FAREN_SECRETS_PATH_ENV, str(override_file))
+    assert load_openrouter_api_key() == "sk-or-v1-SYNTHETIC-OVERRIDE"
 
 
 async def test_invoke_time_guard_blocks_mutated_target_before_http_budget_or_rpm(

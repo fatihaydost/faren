@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (Spike 2 **PASS** — Fable 5.2 **APPROVE** with mandatory refinements R1–R6 & M4 notes integrated)
 - **Date:** 2026-12-09
-- **Spike Branch:** `spike/02-llm-patch-router` (throwaway worktree `<worktree>`)
+- **Spike Branch:** `spike/02-llm-patch-router` (throwaway worktree `../faren-spike-2`)
 - **Architecture Spec:** `docs/spec/architecture.md` (§3.1, §3.8, §6 Spike 2)
 - **Evidence Artifacts:** `spike/schema.py`, `spike/router.py`, `spike/stub_server.py`, `spike/fixtures.py`, `tests/test_spike2.py`, `spike/results/live_benchmark_results.json`
 

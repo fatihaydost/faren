@@ -106,6 +106,7 @@ from faren.llm.model_config import (
     ModelConfigRepository,
     default_free_router_config,
     load_openrouter_api_key,
+    resolve_secrets_env_path,
 )
 from faren.llm.models import ModelTarget, ProviderKind, RoleName, RouterConfig
 from faren.llm.openai_transport import OpenAICompatTransport
@@ -764,7 +765,7 @@ def create_app(
                     resolved_secrets_path = (
                         secrets_env_path
                         if secrets_env_path is not None
-                        else DEFAULT_SECRETS_ENV_PATH
+                        else resolve_secrets_env_path(default=DEFAULT_SECRETS_ENV_PATH)
                     )
                     api_key = load_openrouter_api_key(secrets_path=resolved_secrets_path)
                     router_config = await db.run(

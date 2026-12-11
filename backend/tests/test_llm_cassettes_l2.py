@@ -1104,7 +1104,8 @@ def _require_live_recording_env() -> str:
     if not api_key:
         pytest.fail(
             "OpenRouter API key not found via load_openrouter_api_key(); "
-            "configure OPENROUTER_API_KEY in ~/.config/faren/.env or environment"
+            "configure OPENROUTER_API_KEY in ~/.config/faren/.env, FAREN_SECRETS_PATH, "
+            "or environment"
         )
     return api_key
 

@@ -1360,8 +1360,8 @@ async def test_app_health_pin_source_separate_rundir_lock_and_cli_lock_error(
 async def test_default_create_app_in_non_live_tests_is_isolated_from_host_secrets(
     tmp_path: Path,
 ) -> None:
-    """Critical #1: default create_app in non-llm_live tests never reads host ~/.config/faren/.env."""  # noqa: E501
-    from faren.llm.model_config import DEFAULT_SECRETS_ENV_PATH
+    """Critical #1: default create_app in non-llm_live tests never reads the host secrets file."""
+    from faren.llm import DEFAULT_SECRETS_ENV_PATH
 
     assert DEFAULT_SECRETS_ENV_PATH == Path("~/.config/faren/.env")
     app = create_app(db_path=tmp_path / "isolated_default.db")
