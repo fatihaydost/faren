@@ -4,25 +4,30 @@ from __future__ import annotations
 
 import ast
 from typing import Annotated, Literal, assert_never
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from faren.errors import ModelCorrectableError
 from faren.sources.models import (
     MAX_ACTIVE_LEARNINGS,
+    MAX_BROWSER_ACTIONS,
     MAX_LEARNING_NOTE_LENGTH,
     MAX_RETIRED_REASON_LENGTH,
     MAX_SUMMARY_LENGTH,
     BuiltinExtractorRef,
     ExtractorCode,
     ExtractorSpec,
+    FetchPlan,
     Learning,
     LearningCategory,
     SourceSpec,
     SpecAuthor,
+    UrlTemplatePagination,
 )
 
 MAX_EXTRACTOR_CODE_CHARS: int = 100_000
+MAX_AGENT_PATCH_PAGES: int = 10
 
 
 def _require_non_blank(value: str, field_name: str) -> str:
@@ -126,8 +131,21 @@ class RetireLearningOp(BaseModel):
         return _require_non_blank(value, "reason")
 
 
+class UpdateFetchPlanOp(BaseModel):
+    """Replace the SourceSpec FetchPlan (tier, seed_urls, actions, pagination) atomically."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    op: Literal["update_fetch_plan"] = "update_fetch_plan"
+    fetch_plan: FetchPlan
+
+
 PatchOperation = Annotated[
-    ReplaceExtractorCodeOp | PatchExtractorBlocksOp | AddLearningOp | RetireLearningOp,
+    ReplaceExtractorCodeOp
+    | PatchExtractorBlocksOp
+    | UpdateFetchPlanOp
+    | AddLearningOp
+    | RetireLearningOp,
     Field(discriminator="op"),
 ]
 
@@ -146,7 +164,7 @@ class SourceSpecPatch(BaseModel):
         return _require_non_blank(value, "summary")
 
     @model_validator(mode="after")
-    def _validate_at_most_one_code_op(self) -> SourceSpecPatch:
+    def _validate_operation_uniqueness(self) -> SourceSpecPatch:
         code_ops = sum(
             1
             for operation in self.operations
@@ -157,7 +175,50 @@ class SourceSpecPatch(BaseModel):
                 "SourceSpecPatch allows at most one code-modifying operation "
                 "('replace_extractor_code' or 'patch_extractor_blocks')"
             )
+        fetch_plan_ops = sum(
+            1 for operation in self.operations if isinstance(operation, UpdateFetchPlanOp)
+        )
+        if fetch_plan_ops > 1:
+            raise ValueError("SourceSpecPatch allows at most one 'update_fetch_plan' operation")
         return self
+
+
+def _normalized_url_host_and_port(url: str) -> tuple[str, int | None]:
+    """Return ``(normalized_host, non_default_port_or_none)`` for domain/port comparison."""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    scheme = (parsed.scheme or "").lower()
+    port = parsed.port
+    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        return (host, None)
+    return (host, port)
+
+
+def _extract_fetch_plan_host_ports(plan: FetchPlan) -> frozenset[tuple[str, int | None]]:
+    origins: set[tuple[str, int | None]] = {
+        _normalized_url_host_and_port(url) for url in plan.seed_urls
+    }
+    if isinstance(plan.pagination, UrlTemplatePagination):
+        sample_url = plan.pagination.template.replace("{page}", str(plan.pagination.start_page))
+        origins.add(_normalized_url_host_and_port(sample_url))
+    return frozenset(origins)
+
+
+def extract_fetch_plan_hosts(plan: FetchPlan) -> frozenset[str]:
+    """Return all normalized hostnames referenced by ``plan.seed_urls`` and URL pagination."""
+    return frozenset(host for host, _ in _extract_fetch_plan_host_ports(plan))
+
+
+def url_changes_domain(base_url: str, candidate_url: str) -> bool:
+    """Return True if ``candidate_url`` points to a different host or non-default port."""
+    return _normalized_url_host_and_port(base_url) != _normalized_url_host_and_port(candidate_url)
+
+
+def fetch_plan_changes_domain(old_plan: FetchPlan, new_plan: FetchPlan) -> bool:
+    """Return True if ``new_plan`` adds a host or non-default port absent from ``old_plan``."""
+    old_origins = _extract_fetch_plan_host_ports(old_plan)
+    new_origins = _extract_fetch_plan_host_ports(new_plan)
+    return not new_origins.issubset(old_origins)
 
 
 def validate_extractor_ast(code: str) -> ast.Module:
@@ -215,6 +276,7 @@ def apply_patch_operations(
     patch: SourceSpecPatch,
     *,
     author: SpecAuthor = "repair",
+    allow_domain_change: bool = False,
 ) -> SourceSpec:
     """Apply a ``SourceSpecPatch`` copy-on-write and return immutable ``vN+1``.
 
@@ -229,6 +291,7 @@ def apply_patch_operations(
     else:
         assert_never(spec.extractor)
 
+    candidate_fetch_plan: FetchPlan = spec.fetch_plan.model_copy(deep=True)
     candidate_learnings = [item.model_copy(deep=True) for item in spec.learnings]
 
     for op in patch.operations:
@@ -257,6 +320,39 @@ def apply_patch_operations(
                         "expected a unique match (1)"
                     )
                 candidate_code = candidate_code.replace(block.search, block.replace, 1)
+        elif isinstance(op, UpdateFetchPlanOp):
+            is_autonomous = author in {"repair", "explore"}
+            if is_autonomous and spec.fetch_plan.secret_header_refs:
+                raise PatchOperationError(
+                    "Autonomous 'update_fetch_plan' is forbidden on sources with "
+                    "secret_header_refs (C2)"
+                )
+            if (
+                is_autonomous
+                and op.fetch_plan.secret_header_refs != spec.fetch_plan.secret_header_refs
+            ):
+                raise PatchOperationError(
+                    "Autonomous 'update_fetch_plan' cannot add or modify secret_header_refs (C2)"
+                )
+            if not allow_domain_change and fetch_plan_changes_domain(
+                spec.fetch_plan, op.fetch_plan
+            ):
+                raise PatchOperationError(
+                    "update_fetch_plan cannot change target host/domain without explicit user "
+                    "approval (C1)"
+                )
+            if is_autonomous and op.fetch_plan.max_pages > MAX_AGENT_PATCH_PAGES:
+                raise PatchOperationError(
+                    f"Agent-authored update_fetch_plan max_pages ({op.fetch_plan.max_pages}) "
+                    f"exceeds maximum allowed ({MAX_AGENT_PATCH_PAGES})"
+                )
+            if is_autonomous and len(op.fetch_plan.actions) > MAX_BROWSER_ACTIONS:
+                action_count = len(op.fetch_plan.actions)
+                raise PatchOperationError(
+                    f"Agent-authored update_fetch_plan actions count ({action_count}) "
+                    f"exceeds maximum allowed ({MAX_BROWSER_ACTIONS})"
+                )
+            candidate_fetch_plan = op.fetch_plan.model_copy(deep=True)
         elif isinstance(op, AddLearningOp):
             if any(item.id == op.id for item in candidate_learnings):
                 raise PatchOperationError(f"Learning ID {op.id!r} already exists in SourceSpec")
@@ -305,7 +401,7 @@ def apply_patch_operations(
 
     return SourceSpec(
         version=spec.version + 1,
-        fetch_plan=spec.fetch_plan.model_copy(deep=True),
+        fetch_plan=candidate_fetch_plan,
         record_schema=spec.record_schema.model_copy(deep=True),
         record_key=list(spec.record_key),
         expectations=spec.expectations.model_copy(deep=True),
@@ -317,6 +413,7 @@ def apply_patch_operations(
 
 
 __all__ = [
+    "MAX_AGENT_PATCH_PAGES",
     "MAX_EXTRACTOR_CODE_CHARS",
     "AddLearningOp",
     "PatchDryRunError",
@@ -329,6 +426,10 @@ __all__ = [
     "RetireLearningOp",
     "SearchReplaceBlock",
     "SourceSpecPatch",
+    "UpdateFetchPlanOp",
     "apply_patch_operations",
+    "extract_fetch_plan_hosts",
+    "fetch_plan_changes_domain",
+    "url_changes_domain",
     "validate_extractor_ast",
 ]

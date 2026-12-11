@@ -427,18 +427,23 @@ async def test_fetcher_revalidates_redirects_enforces_decoded_byte_cap_and_total
         assert status_exc.value.code == "http_status"
         assert status_exc.value.status_code == status
 
-    # 5. Unsupported FetchPlan tiers ("browser", "pdf")
+    # 5. Unsupported FetchPlan tier ("browser") and invalid PDF magic rejection ("pdf")
     tier_fetcher = Tier1HttpFetcher(
         policy=FetchPolicy(),
         resolver=_MappingResolver({"tier.example.test": ["93.184.216.34"]}),
         transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=b"never")),
     )
-    for bad_tier in ("browser", "pdf"):
-        plan = FetchPlan(seed_urls=["https://tier.example.test/page"], tier=bad_tier)
-        with pytest.raises(FetchError) as tier_exc:
-            await tier_fetcher.fetch_plan(plan)
-        assert tier_exc.value.code == "unsupported_tier"
-        assert tier_exc.value.url == "https://tier.example.test/page"
+    browser_plan = FetchPlan(seed_urls=["https://tier.example.test/page"], tier="browser")
+    with pytest.raises(FetchError) as tier_exc:
+        await tier_fetcher.fetch_plan(browser_plan)
+    assert tier_exc.value.code == "unsupported_tier"
+    assert tier_exc.value.url == "https://tier.example.test/page"
+
+    pdf_plan = FetchPlan(seed_urls=["https://tier.example.test/page"], tier="pdf")
+    with pytest.raises(FetchError) as pdf_exc:
+        await tier_fetcher.fetch_plan(pdf_plan)
+    assert pdf_exc.value.code == "invalid_content_type"
+    assert pdf_exc.value.url == "https://tier.example.test/page"
 
 
 async def test_fetcher_follows_valid_redirects_revalidates_dns_rebinding_and_caps_hops() -> None:

@@ -17,15 +17,23 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from faren.fetch.http_fetcher import FetchedDocument
+from faren.fetch.http_fetcher import FetchedDocument, FetchedXHR
 from faren.ids import new_ulid
 from faren.sandbox.base import SnapshotReader
-from faren.sources.models import SnapshotBundle, SnapshotDoc, validate_relative_snapshot_path
+from faren.sources.models import (
+    CapturedXHR,
+    SnapshotBundle,
+    SnapshotDoc,
+    validate_relative_snapshot_path,
+)
 from faren.storage.repositories import SnapshotRepository, SnapshotRow, SourceRepository
 from faren.time import validate_utc_datetime
 
 DEFAULT_RETENTION_DAYS: int = 30
 DEFAULT_MIN_KEEP_SNAPSHOTS: int = 50
+MAX_CAPTURED_XHR_PER_DOC: int = 16
+MAX_CAPTURED_XHR_ITEM_BYTES: int = 1_048_576
+MAX_CAPTURED_XHR_TOTAL_BYTES: int = 4_194_304
 SAFE_SEGMENT_PATTERN: str = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
 
 _SAFE_SEGMENT_RE: re.Pattern[str] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", re.ASCII)
@@ -268,6 +276,45 @@ class SnapshotStore:
                 raise TypeError(
                     f"Expected FetchedDocument at index {idx}, got {type(doc).__name__}"
                 )
+            if len(doc.captured_xhr) > MAX_CAPTURED_XHR_PER_DOC:
+                raise ValueError(
+                    f"Document {idx} has {len(doc.captured_xhr)} captured_xhr entries, "
+                    f"exceeding cap ({MAX_CAPTURED_XHR_PER_DOC})"
+                )
+
+            saved_xhrs: list[CapturedXHR] = []
+            total_xhr_bytes = 0
+            for xhr_idx, xhr in enumerate(doc.captured_xhr):
+                if not isinstance(xhr, FetchedXHR):
+                    raise TypeError(
+                        f"Expected FetchedXHR at doc {idx} captured_xhr[{xhr_idx}], "
+                        f"got {type(xhr).__name__}"
+                    )
+                item_size = len(xhr.raw_bytes)
+                if item_size > MAX_CAPTURED_XHR_ITEM_BYTES:
+                    raise ValueError(
+                        f"Document {idx} captured_xhr[{xhr_idx}] size ({item_size} bytes) "
+                        f"exceeds per-item byte cap ({MAX_CAPTURED_XHR_ITEM_BYTES})"
+                    )
+                total_xhr_bytes += item_size
+                if total_xhr_bytes > MAX_CAPTURED_XHR_TOTAL_BYTES:
+                    raise ValueError(
+                        f"Document {idx} total captured_xhr size ({total_xhr_bytes} bytes) "
+                        f"exceeds per-document total cap ({MAX_CAPTURED_XHR_TOTAL_BYTES})"
+                    )
+                xhr_rel_path = f"doc_{idx:03d}_xhr_{xhr_idx:03d}.bin"
+                saved_xhrs.append(
+                    CapturedXHR(
+                        url=xhr.url,
+                        method=xhr.method,
+                        status_code=xhr.status_code,
+                        content_type=xhr.content_type,
+                        body_sha256=xhr.body_sha256,
+                        raw_bytes_path=xhr_rel_path,
+                    )
+                )
+                raw_payloads.append((xhr_rel_path, xhr.raw_bytes))
+
             rel_path = f"doc_{idx:03d}.bin"
             snapshot_docs.append(
                 SnapshotDoc(
@@ -276,6 +323,7 @@ class SnapshotStore:
                     status_code=doc.status_code,
                     sha256=doc.sha256,
                     raw_bytes_path=rel_path,
+                    captured_xhr=saved_xhrs,
                 )
             )
             raw_payloads.append((rel_path, doc.raw_bytes))
@@ -304,6 +352,27 @@ class SnapshotStore:
             raise
 
         return bundle
+
+    def stage_ephemeral_bundle(
+        self,
+        source_id: str,
+        documents: Sequence[FetchedDocument],
+        *,
+        fetched_at: datetime,
+        bundle_id: str | None = None,
+    ) -> SnapshotBundle:
+        """Write an ephemeral disk-only bundle without creating any SQLite ``snapshots`` row (C7).
+
+        Intended for Repairer shadow re-fetches and Explorer pre-approval previews. Callers MUST
+        hold ``pin_bundle(bundle.bundle_id)`` while the bundle is in use and unlink disk files via
+        ``delete_bundle_files`` if the candidate is rejected, cancelled, or not committed.
+        """
+        return self.save_bundle(
+            source_id,
+            documents,
+            fetched_at=fetched_at,
+            bundle_id=bundle_id,
+        )
 
     def open_reader(self, bundle: SnapshotBundle) -> SnapshotReader:
         """Create a read-only ``SnapshotReader`` strictly confined to ``bundle``'s directory."""
@@ -480,6 +549,9 @@ class SnapshotStore:
 __all__ = [
     "DEFAULT_MIN_KEEP_SNAPSHOTS",
     "DEFAULT_RETENTION_DAYS",
+    "MAX_CAPTURED_XHR_ITEM_BYTES",
+    "MAX_CAPTURED_XHR_PER_DOC",
+    "MAX_CAPTURED_XHR_TOTAL_BYTES",
     "SAFE_SEGMENT_PATTERN",
     "SnapshotMeta",
     "SnapshotStore",

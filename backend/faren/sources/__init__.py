@@ -15,6 +15,7 @@ from faren.sources.health import (
 )
 from faren.sources.models import (
     MAX_ACTIVE_LEARNINGS,
+    MAX_BROWSER_ACTIONS,
     MAX_LEARNING_NOTE_LENGTH,
     MAX_PAGES_LIMIT,
     MAX_RETIRED_REASON_LENGTH,
@@ -39,6 +40,7 @@ from faren.sources.models import (
     validate_relative_snapshot_path,
 )
 from faren.sources.patch import (
+    MAX_AGENT_PATCH_PAGES,
     AddLearningOp,
     PatchDryRunError,
     PatchError,
@@ -50,7 +52,11 @@ from faren.sources.patch import (
     RetireLearningOp,
     SearchReplaceBlock,
     SourceSpecPatch,
+    UpdateFetchPlanOp,
     apply_patch_operations,
+    extract_fetch_plan_hosts,
+    fetch_plan_changes_domain,
+    url_changes_domain,
     validate_extractor_ast,
 )
 from faren.sources.probation import (
@@ -66,6 +72,8 @@ __all__ = [
     "DEFAULT_SUSPECT_ESCALATION_THRESHOLD",
     "FIXTURE_ANNOUNCEMENTS_EXTRACTOR_ID",
     "MAX_ACTIVE_LEARNINGS",
+    "MAX_AGENT_PATCH_PAGES",
+    "MAX_BROWSER_ACTIONS",
     "MAX_LEARNING_NOTE_LENGTH",
     "MAX_PAGES_LIMIT",
     "MAX_RETIRED_REASON_LENGTH",
@@ -103,6 +111,7 @@ __all__ = [
     "SourceSpec",
     "SourceSpecPatch",
     "SpecAuthor",
+    "UpdateFetchPlanOp",
     "UrlTemplatePagination",
     "apply_patch_operations",
     "build_fixture_announcements_schema",
@@ -110,8 +119,11 @@ __all__ = [
     "compute_next_health",
     "compute_record_set_fingerprint",
     "create_default_builtin_registry",
+    "extract_fetch_plan_hosts",
     "extract_fixture_announcements",
+    "fetch_plan_changes_domain",
     "select_probation_fingerprint_fields",
+    "url_changes_domain",
     "validate_extractor_ast",
     "validate_relative_snapshot_path",
 ]
