@@ -22,6 +22,7 @@ from faren.agent.dom_inspector import (
     UNTRUSTED_END,
     UNTRUSTED_START,
     CleanedDomResult,
+    DomParseCache,
     escape_untrusted_delimiters,
     inspect_snapshot,
     load_and_clean_primary_document,
@@ -146,6 +147,7 @@ class _ExploreState:
     turns_used: int = 0
     total_tokens: int = 0
     traces: list[ExplorerTurnTrace] = field(default_factory=list)
+    dom_cache: DomParseCache = field(default_factory=lambda: DomParseCache())
 
 
 def _require_non_blank(value: str, field_name: str) -> str:
@@ -517,6 +519,7 @@ class ExplorerAgent:
                 text_range=action.text_range,
                 doc_index=action.doc_index,
                 timeout_s=inspect_timeout,
+                cache=state.dom_cache,
             )
         except ModelCorrectableError as inspect_exc:
             expired = await self._abort_if_deadline_exceeded(
@@ -1098,6 +1101,13 @@ class ExplorerAgent:
             on_progress=on_progress,
         )
 
+        try:
+            return await self._run_turns(state, budget_key=budget_key)
+        finally:
+            # m6/m10: release the session-scoped parsed DOM trees deterministically.
+            state.dom_cache.clear()
+
+    async def _run_turns(self, state: _ExploreState, *, budget_key: str) -> ExplorerOutcome:
         for turn in range(1, self._max_turns + 1):
             if state.total_tokens >= self._max_total_tokens:
                 return self._make_failed_outcome(

@@ -712,3 +712,59 @@ def test_faren_urls_leaf_module_and_cold_subprocess_import_orders() -> None:
             check=False,
         )
         assert proc.returncode == 0, f"Cold import failed for {stmt!r}: {proc.stderr}"
+
+
+def test_userinfo_url_rejected_in_alert_links_and_item_scores_but_allowed_in_record_validation() -> (  # noqa: E501
+    None
+):
+    from faren.records.models import validate_record_batch
+    from faren.urls import is_safe_clickable_http_url, is_valid_http_url
+
+    userinfo_urls = (
+        "https://user:pass@example.com/item",
+        "https://user@example.com/item",
+        "http://:pass@example.com/item",
+        "http://@example.com/item",
+    )
+    for url in userinfo_urls:
+        # Record-layer validation stays permissive (D5): no false validation_error/drift.
+        assert is_valid_http_url(url) is True
+        # Link layer rejects any userinfo.
+        assert is_safe_clickable_http_url(url) is False
+        assert extract_verified_record_url({"url": url}) is None
+        with pytest.raises(ValidationError):
+            AlertLink(label="Kayıt", url=url, source_id="src", record_key="k")
+        with pytest.raises(ValidationError):
+            ItemScore(
+                source_id="src",
+                record_key="k",
+                title="Başlık",
+                priority="low",
+                score=0.5,
+                reason="Neden",
+                url=url,
+            )
+
+    schema = RecordSchema(
+        fields=[FieldDef(name="id", type="str"), FieldDef(name="link", type="url")]
+    )
+    validated, fill_rate, errors = validate_record_batch(
+        [{"id": "1", "link": "https://user:pass@example.com/item"}], schema, ["id"]
+    )
+    assert errors == []
+    assert fill_rate == 1.0
+    assert len(validated) == 1
+    # Schema url field with userinfo is skipped; a safe fallback key still wins.
+    assert (
+        extract_verified_record_url(
+            {"id": "1", "link": "https://user@example.com/item", "url": "https://example.com/ok"},
+            schema,
+        )
+        == "https://example.com/ok"
+    )
+
+    for safe in ("https://example.com/item", "http://127.0.0.1:8765/items/2?q=a@b"):
+        assert is_safe_clickable_http_url(safe) is True
+        AlertLink(label="Kayıt", url=safe, source_id="src", record_key="k")
+    for unsafe in ("javascript:alert(1)", "/relative", "", "https://exa mple.com"):
+        assert is_safe_clickable_http_url(unsafe) is False

@@ -1,4 +1,10 @@
-"""Folded-AST substring literal-memorization gate for candidate extractors (C10, n5)."""
+"""Folded-AST substring literal-memorization gate for candidate extractors (C10, n5).
+
+The folder statically evaluates string/bytes constants, ``+`` chains, f-strings, constant
+``join``/``decode`` calls, and simple reversed slices (``expr[::-1]``, W3). Dynamic runtime
+transforms (``join`` over computed values, ``chr`` arithmetic, ``base64``, ...) are out of scope
+here: probation's second distinct-snapshot verification remains the primary defense (m9).
+"""
 
 from __future__ import annotations
 
@@ -220,6 +226,23 @@ def _flush_fstring_run(
     run_child_ids.clear()
 
 
+def _is_reverse_slice(node: ast.Subscript) -> bool:
+    """Return True iff ``node`` is ``expr[::-1]`` (no lower/upper bound, literal step ``-1``)."""
+    slc = node.slice
+    if not isinstance(slc, ast.Slice) or slc.lower is not None or slc.upper is not None:
+        return False
+    step = slc.step
+    if isinstance(step, ast.Constant):
+        return type(step.value) is int and step.value == -1
+    return (
+        isinstance(step, ast.UnaryOp)
+        and isinstance(step.op, ast.USub)
+        and isinstance(step.operand, ast.Constant)
+        and type(step.operand.value) is int
+        and step.operand.value == 1
+    )
+
+
 def _parse_decode_call_args(
     node: ast.Call,
     folded: dict[int, _FoldedValue],
@@ -265,7 +288,7 @@ def _collect_folded_literals(
     *,
     max_literal_chars: int = MAX_FOLDED_LITERAL_CHARS,
 ) -> list[str]:
-    """Iteratively fold string/bytes constants, ``+`` chains, f-strings, and constant ``join``s."""
+    """Iteratively fold string/bytes constants, ``+`` chains, f-strings, ``join``s, ``[::-1]``."""
     folded: dict[int, _FoldedValue] = {}
     extra_literals: list[str] = []
 
@@ -288,6 +311,19 @@ def _collect_folded_literals(
             elif isinstance(node.value, bytes):
                 bpiece = node.value[:max_literal_chars]
                 folded[node_id] = _FoldedBytes(deque((bpiece,)), len(bpiece))
+            continue
+
+        if isinstance(node, ast.Subscript) and _is_reverse_slice(node):
+            sub_id = id(node.value)
+            sub_val = folded.get(sub_id)
+            if isinstance(sub_val, _FoldedStr):
+                folded.pop(sub_id, None)
+                reversed_str = sub_val.materialize()[::-1]
+                folded[node_id] = _FoldedStr(deque((reversed_str,)), len(reversed_str))
+            elif isinstance(sub_val, _FoldedBytes):
+                folded.pop(sub_id, None)
+                reversed_bytes = sub_val.materialize()[::-1]
+                folded[node_id] = _FoldedBytes(deque((reversed_bytes,)), len(reversed_bytes))
             continue
 
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):

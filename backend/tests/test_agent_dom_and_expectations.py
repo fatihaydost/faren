@@ -674,7 +674,8 @@ def test_clamp_explorer_expectations_and_static_fetch_plan() -> None:
     dry_run_samples[0]["meta"]["tags"].append("mutated")
     assert clamped.sample_records[0]["meta"]["tags"] == ["t0"]
 
-    # Stricter proposed bounds are preserved; overly high min_records capped to len(sample).
+    # Stricter proposed bounds are preserved; overly high min_records capped to
+    # max(1, len(sample) // 2) (m11).
     strict_proposed = Expectations(
         min_records=20,
         can_be_empty=False,
@@ -691,18 +692,18 @@ def test_clamp_explorer_expectations_and_static_fetch_plan() -> None:
     assert clamped_strict.max_drop_ratio == 0.4
     assert clamped_strict.min_key_overlap == 0.85
     assert clamped_strict.min_fill_rate == 0.95
-    assert clamped_strict.min_records == 2
+    assert clamped_strict.min_records == 1
 
     # Single sample with proposed min_records=0 -> max(1, 1 // 2) = 1.
     single_sample = clamp_explorer_expectations(loose_proposed, sample_records=[{"id": "ONLY"}])
     assert single_sample.min_records == 1
 
-    # In-range proposed min_records is preserved.
+    # Proposed min_records within the half-sample cap is preserved.
     in_range = clamp_explorer_expectations(
-        Expectations(min_records=4),
+        Expectations(min_records=2),
         sample_records=[{"id": str(i)} for i in range(6)],
     )
-    assert in_range.min_records == 4
+    assert in_range.min_records == 2
 
     # allow_empty_confirmed=True honors proposed.can_be_empty=True and allows min_records=0.
     allowed_empty = clamp_explorer_expectations(
@@ -963,3 +964,127 @@ def test_clamp_explorer_expectations_validates_sample_records_type_and_all_items
     bad_tail: list[Any] = [{"id": str(i)} for i in range(6)] + ["not-a-mapping"]
     with pytest.raises(TypeError, match=r"sample_records\[6\]"):
         clamp_explorer_expectations(proposed, sample_records=bad_tail)
+
+
+async def test_dom_inspector_session_cache_avoids_reparsing_and_clears_on_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import faren.agent.dom_inspector as dom_mod
+    from faren.agent.dom_inspector import DOM_PARSE_CACHE_MAX_ENTRIES, DomParseCache
+
+    assert DOM_PARSE_CACHE_MAX_ENTRIES == 4
+    page = (
+        b"<html><body><main><ul>"
+        + b"".join(b'<li class="item"><a href="/i/%d">Item %d</a></li>' % (i, i) for i in range(20))
+        + b"</ul></main></body></html>"
+    )
+    extra = [
+        (f"https://example.org/p{i}", page.replace(b"Item", f"P{i}".encode()), "text/html")
+        for i in range(1, 6)
+    ]
+    reader = _make_reader(page, extra_docs=extra)
+
+    parse_calls: list[int] = []
+    real_bs = BeautifulSoup
+
+    def _counting_bs(*args: Any, **kwargs: Any) -> BeautifulSoup:
+        parse_calls.append(1)
+        return real_bs(*args, **kwargs)
+
+    monkeypatch.setattr(dom_mod, "BeautifulSoup", _counting_bs)
+
+    cache = DomParseCache()
+    first = await inspect_snapshot(reader, selector="li.item", cache=cache)
+    second = await inspect_snapshot(reader, selector="li.item a", cache=cache)
+    third = await inspect_snapshot(reader, cache=cache)
+    assert len(parse_calls) == 1
+    assert len(cache) == 1
+    assert first.match_count == 20
+    assert second.match_count == 20
+    assert "Item 0" in third.content
+
+    # Cached results equal uncached results (cache never changes semantics).
+    uncached = await inspect_snapshot(reader, selector="li.item")
+    assert uncached == first
+    assert len(parse_calls) == 2
+
+    # Bounded LRU: 6 documents through a 4-entry cache keeps only the 4 most recent.
+    parse_calls.clear()
+    for idx in range(6):
+        await inspect_snapshot(reader, selector="li", doc_index=idx, cache=cache)
+    assert len(cache) == DOM_PARSE_CACHE_MAX_ENTRIES
+    assert len(parse_calls) == 5  # doc 0 was already cached
+    parse_calls.clear()
+    await inspect_snapshot(reader, selector="li", doc_index=5, cache=cache)
+    assert parse_calls == []
+    await inspect_snapshot(reader, selector="li", doc_index=0, cache=cache)
+    assert parse_calls == [1]  # doc 0 was evicted
+
+    cache.clear()
+    assert len(cache) == 0
+
+    with pytest.raises(ValueError):
+        DomParseCache(max_entries=0)
+
+
+def test_clamp_explorer_expectations_caps_min_records_at_half_sample() -> None:
+    # Explorer locking min_records == sample_count would flag drift on a 1-item dip (m11).
+    cases = [
+        (6, 6, 3),
+        (6, 4, 3),
+        (6, 50, 3),
+        (6, 3, 3),
+        (6, 1, 1),
+        (7, 7, 3),
+        (2, 2, 1),
+        (1, 1, 1),
+        (1, 9, 1),
+    ]
+    for sample_count, proposed_min, expected in cases:
+        samples = [{"id": str(i)} for i in range(sample_count)]
+        clamped = clamp_explorer_expectations(
+            Expectations(min_records=proposed_min), sample_records=samples
+        )
+        assert clamped.min_records == expected, (sample_count, proposed_min)
+        assert clamped.can_be_empty is False
+
+
+def test_memorization_gate_catches_reversed_slice_literals() -> None:
+    from faren.agent import LiteralMemorizationError, check_literal_memorization
+
+    records: list[tuple[str, dict[str, Any]]] = [
+        ("1", {"id": "1", "title": "Graduate Robotics Fellowship"}),
+        ("2", {"id": "2", "title": "Undergraduate Research Grant"}),
+    ]
+    rev_a = "Graduate Robotics Fellowship"[::-1]
+    rev_b = "Undergraduate Research Grant"[::-1]
+
+    str_code = (
+        "def extract(reader, log):\n"
+        f"    return [{{'id': '1', 'title': {rev_a!r}[::-1]}},\n"
+        f"            {{'id': '2', 'title': {rev_b!r}[::-1]}}]\n"
+    )
+    with pytest.raises(LiteralMemorizationError) as str_exc:
+        check_literal_memorization(str_code, records)
+    assert str_exc.value.report.memorized_values == (
+        "graduate robotics fellowship",
+        "undergraduate research grant",
+    )
+
+    bytes_code = (
+        "def extract(reader, log):\n"
+        f"    a = {rev_a.encode()!r}[::-1].decode()\n"
+        f"    b = ({rev_b[:10].encode()!r} + {rev_b[10:].encode()!r})[::-1].decode('utf-8')\n"
+        "    return [{'id': '1', 'title': a}, {'id': '2', 'title': b}]\n"
+    )
+    with pytest.raises(LiteralMemorizationError) as bytes_exc:
+        check_literal_memorization(bytes_code, records)
+    assert bytes_exc.value.report.memorized_ratio == 1.0
+
+    # Non-reversing slices are not folded as reversals and do not false-positive.
+    other_slice_code = (
+        f"def extract(reader, log):\n    x = {rev_a!r}[::2]\n    y = {rev_b!r}[1:]\n    return []\n"
+    )
+    report = check_literal_memorization(other_slice_code, records)
+    assert report.rejected is False
+    assert report.memorized_values == ()

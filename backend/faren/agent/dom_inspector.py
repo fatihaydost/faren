@@ -7,7 +7,7 @@ import html as html_lib
 import math
 import re
 import threading
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -35,6 +35,7 @@ MAX_INSPECT_SERIALIZE_CHARS: int = 250_000
 INSPECT_TIMEOUT_S: float = 2.0
 UNTRUSTED_START: str = "<<<UNTRUSTED_SNAPSHOT_DATA>>>"
 UNTRUSTED_END: str = "<<<END_UNTRUSTED_SNAPSHOT_DATA>>>"
+DOM_PARSE_CACHE_MAX_ENTRIES: int = 4
 
 _ESCAPED_DELIMITER_TOKEN: str = "[ESCAPED_DELIMITER]"
 _TRUNCATION_MARKER: str = "\n<!-- truncated -->"
@@ -211,6 +212,46 @@ class InspectResult:
     raw_chars: int
     truncated: bool
     match_count: int | None
+
+
+class DomParseCache:
+    """Bounded, thread-safe LRU of cleaned inspect soups scoped to ONE agent session (m6/m10).
+
+    Keys are ``(raw_bytes_path, sha256)`` from the immutable bundle manifest, so a cache hit
+    skips both the snapshot read and the BeautifulSoup parse. Cached trees are only read
+    (``select`` / bounded rendering) after insertion. The owning session must ``clear()`` it.
+    """
+
+    __slots__ = ("_entries", "_lock", "_max_entries")
+
+    def __init__(self, max_entries: int = DOM_PARSE_CACHE_MAX_ENTRIES) -> None:
+        if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
+            raise ValueError(f"max_entries must be an integer >= 1, got {max_entries!r}")
+        self._max_entries: int = max_entries
+        self._entries: OrderedDict[tuple[str, str], BeautifulSoup] = OrderedDict()
+        self._lock: threading.Lock = threading.Lock()
+
+    def get(self, key: tuple[str, str]) -> BeautifulSoup | None:
+        with self._lock:
+            soup = self._entries.get(key)
+            if soup is not None:
+                self._entries.move_to_end(key)
+            return soup
+
+    def put(self, key: tuple[str, str], soup: BeautifulSoup) -> None:
+        with self._lock:
+            self._entries[key] = soup
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
 
 
 def escape_untrusted_delimiters(text: str) -> str:
@@ -772,18 +813,26 @@ def _sync_inspect_snapshot(
     text_range: tuple[int, int] | None,
     doc_index: int,
     cancel_event: threading.Event | None = None,
+    cache: DomParseCache | None = None,
 ) -> InspectResult:
     _check_cancelled(cancel_event)
     doc = reader.bundle.documents[doc_index]
-    raw_bytes = reader.read_bytes(doc)
-    _check_cancelled(cancel_event)
-    html_text = decode_snapshot_bytes(raw_bytes, content_type=doc.content_type)
-    _check_cancelled(cancel_event)
+    cache_key = (doc.raw_bytes_path, doc.sha256.lower())
+    cached = cache.get(cache_key) if cache is not None else None
+    if cached is not None:
+        soup = cached
+    else:
+        raw_bytes = reader.read_bytes(doc)
+        _check_cancelled(cancel_event)
+        html_text = decode_snapshot_bytes(raw_bytes, content_type=doc.content_type)
+        _check_cancelled(cancel_event)
 
-    soup = BeautifulSoup(html_text, "lxml")
-    _check_cancelled(cancel_event)
-    _strip_noise_tags_and_comments(soup, cancel_event=cancel_event)
-    _strip_non_semantic_attrs(soup, cancel_event=cancel_event)
+        soup = BeautifulSoup(html_text, "lxml")
+        _check_cancelled(cancel_event)
+        _strip_noise_tags_and_comments(soup, cancel_event=cancel_event)
+        _strip_non_semantic_attrs(soup, cancel_event=cancel_event)
+        if cache is not None:
+            cache.put(cache_key, soup)
 
     if text_range is None:
         serialize_limit = MAX_INSPECT_OUTPUT_CHARS + 1
@@ -845,8 +894,12 @@ async def inspect_snapshot(
     text_range: tuple[int, int] | None = None,
     doc_index: int = 0,
     timeout_s: float = INSPECT_TIMEOUT_S,
+    cache: DomParseCache | None = None,
 ) -> InspectResult:
-    """Inspect a cleaned snapshot document under strict selector, output, and timeout bounds."""
+    """Inspect a cleaned snapshot document under strict selector, output, and timeout bounds.
+
+    Pass a session-scoped ``DomParseCache`` to reuse the cleaned tree across repeated calls.
+    """
     validated_selector, validated_range, validated_doc_index, validated_timeout = (
         _validate_inspect_inputs(
             reader,
@@ -867,6 +920,7 @@ async def inspect_snapshot(
                 text_range=validated_range,
                 doc_index=validated_doc_index,
                 cancel_event=cancel_event,
+                cache=cache,
             ),
             timeout=validated_timeout,
         )
@@ -897,6 +951,7 @@ def load_and_clean_primary_document(
 
 
 __all__ = [
+    "DOM_PARSE_CACHE_MAX_ENTRIES",
     "INSPECT_TIMEOUT_S",
     "MAX_INITIAL_DOM_CHARS",
     "MAX_INSPECT_OUTPUT_CHARS",
@@ -905,6 +960,7 @@ __all__ = [
     "UNTRUSTED_END",
     "UNTRUSTED_START",
     "CleanedDomResult",
+    "DomParseCache",
     "InspectResult",
     "clean_html_for_agent",
     "decode_snapshot_bytes",

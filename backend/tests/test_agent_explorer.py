@@ -1949,3 +1949,77 @@ async def test_explorer_dom_cleaning_offloads_to_thread_without_blocking_event_l
     assert len(read_threads) == 1
     assert read_threads[0] != loop_thread_id
     assert ticks >= 3
+
+
+@pytest.mark.parametrize("ending", ["give_up", "llm_error"])
+async def test_explorer_session_dom_cache_reuses_parse_and_clears_at_session_end(
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+) -> None:
+    from bs4 import BeautifulSoup
+
+    import faren.agent.dom_inspector as dom_mod
+    import faren.agent.explorer as explorer_mod
+
+    created: list[dom_mod.DomParseCache] = []
+    cleared: list[int] = []
+
+    class _SpyCache(dom_mod.DomParseCache):
+        __slots__ = ()
+
+        def __init__(self, max_entries: int = dom_mod.DOM_PARSE_CACHE_MAX_ENTRIES) -> None:
+            super().__init__(max_entries)
+            created.append(self)
+
+        def clear(self) -> None:
+            cleared.append(len(self))
+            super().clear()
+
+    parse_calls: list[int] = []
+    real_bs = BeautifulSoup
+
+    def _counting_bs(*args: Any, **kwargs: Any) -> Any:
+        parse_calls.append(1)
+        return real_bs(*args, **kwargs)
+
+    monkeypatch.setattr(explorer_mod, "DomParseCache", _SpyCache)
+    monkeypatch.setattr(dom_mod, "BeautifulSoup", _counting_bs)
+
+    bundle, reader = _make_bundle_and_reader()
+    final_step: BaseModel | Exception = (
+        GiveUpAction(reason="Enough inspection for this test.")
+        if ending == "give_up"
+        else RuntimeError("unexpected crash mid-session")
+    )
+    llm = _ScriptedLLM(
+        [
+            InspectAction(selector="article.card"),
+            InspectAction(selector="article.card h2"),
+            InspectAction(),
+            final_step,
+        ]
+    )
+    agent = ExplorerAgent(llm=llm, sandbox_runner=_StubSandboxRunner([]), clock=_ManualClock())
+
+    async def _run() -> ExplorerOutcome:
+        return await agent.explore(
+            source_id="src_scholarships",
+            seed_url="https://scholarships.example.org/list",
+            bundle=bundle,
+            reader=reader,
+            budget_key="src_scholarships",
+        )
+
+    if ending == "give_up":
+        outcome = await _run()
+        assert [t.action for t in outcome.traces][:3] == ["inspect", "inspect", "inspect"]
+        assert all(t.succeeded for t in outcome.traces[:3])
+    else:
+        with pytest.raises(RuntimeError, match="unexpected crash"):
+            await _run()
+
+    # 1 parse for the initial cleaned DOM + exactly 1 for all three inspect turns.
+    assert len(parse_calls) == 2
+    assert len(created) == 1
+    assert cleared == [1]
+    assert len(created[0]) == 0
