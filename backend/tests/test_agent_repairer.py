@@ -1295,3 +1295,195 @@ async def test_repair_prompt_flat_nested_envelope_pre_network_calls_and_crash_re
         assert att.detail is not None and "unexpected_repair_error" in att.detail
     finally:
         await db.close()
+
+
+async def test_repairer_queued_second_source_gets_fresh_deadline_and_all_failure_paths_settle(
+    tmp_path: Path,
+) -> None:
+    """I1 / F1 / W3 / m5 / m6: semaphore-after deadline, commit-error & cap-exhausted settling."""
+    db = Database(tmp_path / "queue_deadline.db")
+    await db.initialize()
+    store = SnapshotStore(tmp_path / "snapshots")
+    sandbox = _CodeExecSandboxRunner(store)
+    locks = SourceLockRegistry()
+    spy = _SpyEventPublisher()
+
+    try:
+        # 1. Queue starvation regression (I1 / F1): two sources break simultaneously; while
+        # src-a holds global Semaphore(1), virtual clock advances +250s (> 240s job_deadline_s).
+        # src-b MUST start its own 240s job_deadline AFTER acquiring the semaphore and succeed!
+        b_a, h_a, _ = await _setup_source(
+            db,
+            store,
+            source_id="src-a",
+            broken_html=render_fixture_html("v3_redesign"),
+            healthy_html=render_fixture_html("v1"),
+        )
+        b_b, h_b, _ = await _setup_source(
+            db,
+            store,
+            source_id="src-b",
+            broken_html=render_fixture_html("v3_redesign"),
+            healthy_html=render_fixture_html("v1"),
+        )
+
+        now_monotonic = [1000.0]
+
+        async def _advance_on_call(call_num: int) -> None:
+            # First repair occupies the semaphore for 250s (> 240s job_deadline_s).
+            if call_num == 1:
+                now_monotonic[0] += 250.0
+            else:
+                now_monotonic[0] += 5.0
+
+        llm = _ScriptedRepairLLM(
+            [_make_patch_v1_to_redesign(), _make_patch_v1_to_redesign()],
+            on_call=_advance_on_call,
+        )
+        service = RepairerService(
+            db=db,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            llm=llm,
+            lock_registry=locks,
+            event_publisher=spy,
+            now_fn=lambda: _TS1,
+            clock=lambda: now_monotonic[0],
+            job_deadline_s=240.0,
+        )
+        assert service.enqueue_repair(
+            source_id="src-a",
+            from_spec_version=1,
+            broken_bundle_id=b_a,
+            trigger_reason="empty_drift",
+            last_healthy_bundle_id=h_a,
+        )
+        assert service.enqueue_repair(
+            source_id="src-b",
+            from_spec_version=1,
+            broken_bundle_id=b_b,
+            trigger_reason="empty_drift",
+            last_healthy_bundle_id=h_b,
+        )
+        await service.wait_idle()
+
+        assert llm.call_count == 2
+        src_a = await db.run(lambda c: SourceRepository.get(c, "src-a"))
+        src_b = await db.run(lambda c: SourceRepository.get(c, "src-b"))
+        att_b = await db.run(lambda c: RepairAttemptRepository.latest_for_source(c, "src-b"))
+        assert src_a is not None and src_a.health_state == "probation"
+        assert src_b is not None and src_b.health_state == "probation"
+        assert src_b.active_spec_version == 2
+        assert att_b is not None and att_b.status == "succeeded"
+
+        # 2. Commit DB exception never leaves source wedged in repairing or attempt in running (I1).
+        b_c, h_c, _ = await _setup_source(
+            db,
+            store,
+            source_id="src-commit-err",
+            broken_html=render_fixture_html("v3_redesign"),
+            healthy_html=render_fixture_html("v1"),
+        )
+        service_err = RepairerService(
+            db=db,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            llm=_ScriptedRepairLLM([_make_patch_v1_to_redesign()]),
+            lock_registry=locks,
+            event_publisher=spy,
+            now_fn=lambda: _TS1,
+            clock=lambda: now_monotonic[0],
+        )
+
+        async def _boom_commit(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("simulated sqlite commit error")
+
+        service_err._commit_success = _boom_commit  # type: ignore[method-assign]
+        assert service_err.enqueue_repair(
+            source_id="src-commit-err",
+            from_spec_version=1,
+            broken_bundle_id=b_c,
+            trigger_reason="key_drift",
+            last_healthy_bundle_id=h_c,
+        )
+        await service_err.wait_idle()
+        src_c = await db.run(lambda c: SourceRepository.get(c, "src-commit-err"))
+        att_c = await db.run(
+            lambda c: RepairAttemptRepository.latest_for_source(c, "src-commit-err")
+        )
+        events_c = await db.run(
+            lambda c: ChangeEventRepository.list_paginated(c, "src-commit-err", limit=20).items
+        )
+        assert src_c is not None and src_c.health_state == "needs_attention"
+        assert att_c is not None and att_c.status == "failed"
+        assert any(
+            ev.kind == "incident"
+            and ev.after is not None
+            and ev.after.get("reason") == "repair_exhausted"
+            and ev.after.get("trigger_reason") == "key_drift"
+            for ev in events_c
+        )
+
+        # 3. Pre-exhausted claim path records incident with trigger_reason + real previous_state
+        #    and radar_id in health.changed SSE (Fable m5 + Opus W3).
+        b_d, h_d, _ = await _setup_source(
+            db,
+            store,
+            source_id="src-cap-claim",
+            broken_html=render_fixture_html("v3_redesign"),
+            healthy_html=render_fixture_html("v1"),
+            repair_attempts_for_incident=2,
+        )
+        spy_d = _SpyEventPublisher()
+        service_d = RepairerService(
+            db=db,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            llm=_ScriptedRepairLLM([]),
+            lock_registry=locks,
+            event_publisher=spy_d,
+            now_fn=lambda: _TS1,
+        )
+        assert service_d.enqueue_repair(
+            source_id="src-cap-claim",
+            from_spec_version=1,
+            broken_bundle_id=b_d,
+            trigger_reason="key_drift",
+            last_healthy_bundle_id=h_d,
+        )
+        await service_d.wait_idle()
+        src_d = await db.run(lambda c: SourceRepository.get(c, "src-cap-claim"))
+        events_d = await db.run(
+            lambda c: ChangeEventRepository.list_paginated(c, "src-cap-claim", limit=20).items
+        )
+        assert src_d is not None and src_d.health_state == "needs_attention"
+        assert any(
+            ev.kind == "incident"
+            and ev.after is not None
+            and ev.after.get("reason") == "repair_budget_exhausted"
+            and ev.after.get("trigger_reason") == "key_drift"
+            for ev in events_d
+        )
+        health_ev_d = [ev for ev in spy_d.events if ev.type == "health.changed"]
+        assert len(health_ev_d) == 1
+        assert health_ev_d[0].payload.previous_state == "confirmed_drift"
+        assert health_ev_d[0].payload.new_state == "needs_attention"
+
+        # 4. _safe_publish re-raises AssertionError instead of swallowing it (Fable m6).
+        class _AssertingPublisher:
+            def publish(self, _event: Any) -> int:
+                raise AssertionError("publish tripwire")
+
+        service_pub = RepairerService(
+            db=db,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            llm=_ScriptedRepairLLM([]),
+            lock_registry=locks,
+            event_publisher=_AssertingPublisher(),
+            now_fn=lambda: _TS1,
+        )
+        with pytest.raises(AssertionError, match="publish tripwire"):
+            service_pub._safe_publish(health_ev_d[0])
+    finally:
+        await db.close()

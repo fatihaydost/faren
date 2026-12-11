@@ -551,7 +551,12 @@ function renderIncidentEvent(
     return renderManualRebaselineEvent(event, now);
   }
 
-  const detailText = sanitizeSingleLineDetail(event.after?.["detail"]);
+  // p6 / D1: Never render raw English/LLM diagnostic `after.detail` for repair incidents.
+  const isRepairIncident =
+    reason === "repair_exhausted" || reason === "repair_budget_exhausted";
+  const detailText = isRepairIncident
+    ? null
+    : sanitizeSingleLineDetail(event.after?.["detail"]);
 
   let heading: string;
   let description: string;
@@ -571,6 +576,16 @@ function renderIncidentEvent(
         'Kaynak "İlgilenmeniz gerekiyor" durumuna geçti. Fark hesaplaması atlandı ve bildirim gönderilmedi; önceki kayıtlar korunuyor. Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar.';
       break;
     }
+    case "repair_exhausted":
+      heading = "Otomatik onarım tamamlanamadı.";
+      description =
+        'Çıkarıcı otomatik onarım denemelerinde düzeltilemediği için kaynak "İlgilenmeniz gerekiyor" durumuna geçti. Fark hesaplaması atlandı ve bildirim gönderilmedi; önceki kayıtlar korunuyor.';
+      break;
+    case "repair_budget_exhausted":
+      heading = "Günlük otomatik onarım sınırına ulaşıldı.";
+      description =
+        'Günlük onarım hakkı dolduğu için yeni otomatik onarım başlatılmadı ve kaynak "İlgilenmeniz gerekiyor" durumuna geçti. Önceki kayıtlar korunuyor.';
+      break;
     case "unknown":
       heading = "Bu kaynak ilgilenmenizi gerektiriyor.";
       description =

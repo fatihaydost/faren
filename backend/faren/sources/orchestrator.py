@@ -1898,6 +1898,74 @@ class SourceRunOrchestrator:
                 queued_at=queued_at,
             )
 
+    async def _settle_declined_auto_repair(
+        self,
+        *,
+        source_id: str,
+        run_id: str,
+        trigger_reason: RepairTriggerReason,
+        previous_transition: HealthTransition,
+        final_run: RunRow,
+        finished_at: datetime,
+    ) -> tuple[SourceRow | None, RunRow, HealthTransition]:
+        """Fallback when automatic enqueue_repair returns False (e.g. shutting down; I1/W2)."""
+
+        def _tx(conn: sqlite3.Connection) -> tuple[SourceRow | None, RunRow]:
+            cur = SourceRepository.get(conn, source_id)
+            if cur is None or cur.health_state != "confirmed_drift":
+                return cur, final_run
+            updated_source = cur.model_copy(
+                update={
+                    "health_state": "needs_attention",
+                    "updated_at": max(finished_at, cur.created_at, cur.updated_at),
+                }
+            )
+            SourceRepository.update(conn, updated_source)
+            updated_metrics = (
+                final_run.health_metrics.model_copy(update={"health_state": "needs_attention"})
+                if final_run.health_metrics is not None
+                else None
+            )
+            updated_run = final_run.model_copy(
+                update={
+                    "status": "needs_attention",
+                    "health_metrics": updated_metrics,
+                }
+            )
+            RunRepository.update(conn, updated_run)
+            incident = ChangeEvent(
+                event_id=self._new_id(finished_at),
+                source_id=source_id,
+                run_id=run_id,
+                record_key=None,
+                kind="incident",
+                changed_fields=[],
+                before=None,
+                after={
+                    "reason": "repair_budget_exhausted",
+                    "trigger_reason": trigger_reason,
+                    "detail": "repair_enqueue_declined",
+                },
+                quarantined=True,
+                created_at=finished_at,
+            )
+            ChangeEventRepository.insert_many(conn, [incident])
+            return updated_source, updated_run
+
+        updated_source, updated_run = await self._db.run(_tx)
+        if updated_source is None or updated_source.health_state != "needs_attention":
+            return updated_source, updated_run, previous_transition
+        settled_transition = HealthTransition(
+            previous_state=previous_transition.previous_state,
+            next_state="needs_attention",
+            next_consecutive_suspect=previous_transition.next_consecutive_suspect,
+            is_stale=True,
+            state_changed=(previous_transition.previous_state != "needs_attention"),
+            emit_escalation_event=True,
+            reason="repair_enqueue_declined",
+        )
+        return updated_source, updated_run, settled_transition
+
     async def _evaluate_health_canary_outside_tx(
         self,
         *,
@@ -2367,6 +2435,7 @@ class SourceRunOrchestrator:
                             before=None,
                             after={
                                 "reason": escalation_reason,
+                                "trigger_reason": "extract_error",
                                 "consecutive_suspect_runs": transition.next_consecutive_suspect,
                                 "detail": extract_error_detail,
                             },
@@ -2433,8 +2502,11 @@ class SourceRunOrchestrator:
                 run_finalized = True
 
                 # Post-commit: pin & enqueue repair BEFORE pruning so broken_bundle stays intact.
+                err_updated_source = err_commit.updated_source
+                err_final_run = err_commit.final_run
+                err_transition = err_commit.transition
                 if err_commit.should_enqueue_repair and self._repair_service is not None:
-                    self._repair_service.enqueue_repair(
+                    enqueued = self._repair_service.enqueue_repair(
                         source_id=source.source_id,
                         from_spec_version=spec.version,
                         broken_bundle_id=bundle.bundle_id,
@@ -2444,9 +2516,26 @@ class SourceRunOrchestrator:
                         broken_error_detail=extract_error_detail,
                         last_healthy_bundle_id=err_commit.updated_source.last_healthy_bundle_id,
                     )
+                    if not enqueued and not self._repair_service.is_source_queued_or_repairing(
+                        source.source_id
+                    ):
+                        (
+                            settled_src,
+                            err_final_run,
+                            err_transition,
+                        ) = await self._settle_declined_auto_repair(
+                            source_id=source.source_id,
+                            run_id=run_id,
+                            trigger_reason="extract_error",
+                            previous_transition=err_commit.transition,
+                            final_run=err_commit.final_run,
+                            finished_at=finished_at,
+                        )
+                        if settled_src is not None:
+                            err_updated_source = settled_src
 
                 # Post-commit SSE: extract.completed, optional health.changed, run.finished
-                err_radar_id = err_commit.updated_source.radar_id
+                err_radar_id = err_updated_source.radar_id
                 self._safe_publish(
                     make_extract_completed_event(
                         source.source_id,
@@ -2458,20 +2547,20 @@ class SourceRunOrchestrator:
                         now=finished_at,
                     )
                 )
-                if err_commit.transition.state_changed:
+                if err_transition.state_changed:
                     self._safe_publish(
                         make_health_changed_event(
                             source.source_id,
                             run_id,
-                            previous_state=err_commit.transition.previous_state,
-                            new_state=err_commit.transition.next_state,
-                            reason=err_commit.transition.reason,
-                            consecutive_suspect_runs=err_commit.transition.next_consecutive_suspect,
+                            previous_state=err_transition.previous_state,
+                            new_state=err_transition.next_state,
+                            reason=err_transition.reason,
+                            consecutive_suspect_runs=err_transition.next_consecutive_suspect,
                             radar_id=err_radar_id,
                             now=finished_at,
                         )
                     )
-                err_run_result = err_commit.final_run.to_run_result()
+                err_run_result = err_final_run.to_run_result()
                 self._safe_publish(
                     make_run_finished_event(
                         source.source_id,
@@ -2479,8 +2568,8 @@ class SourceRunOrchestrator:
                         status=err_run_result.status,
                         records_extracted=0,
                         changes_detected=0,
-                        health_state=err_commit.transition.next_state,
-                        is_stale=err_commit.transition.is_stale,
+                        health_state=err_transition.next_state,
+                        is_stale=err_transition.is_stale,
                         duration_ms=duration_ms,
                         radar_id=err_radar_id,
                         now=finished_at,
@@ -2489,7 +2578,7 @@ class SourceRunOrchestrator:
                 await self._best_effort_prune(
                     source.source_id,
                     now=finished_at,
-                    last_healthy_bundle_id=err_commit.updated_source.last_healthy_bundle_id,
+                    last_healthy_bundle_id=err_updated_source.last_healthy_bundle_id,
                 )
                 return err_run_result, None
 
@@ -2767,6 +2856,7 @@ class SourceRunOrchestrator:
                                     before=None,
                                     after={
                                         "reason": "repair_budget_exhausted",
+                                        "trigger_reason": "empty_drift",
                                         "consecutive_suspect_runs": (
                                             transition.next_consecutive_suspect
                                         ),
@@ -3035,12 +3125,16 @@ class SourceRunOrchestrator:
             run_finalized = True
 
             # Post-commit: pin & enqueue repair BEFORE pruning so broken_bundle stays intact (D3).
+            stage5_updated_source = stage5.updated_source
+            stage5_final_run = stage5.final_run
+            stage5_transition = stage5.transition
+            stage5_run_status = stage5.run_status
             if (
                 stage5.should_enqueue_repair
                 and stage5.repair_trigger_reason is not None
                 and self._repair_service is not None
             ):
-                self._repair_service.enqueue_repair(
+                enqueued = self._repair_service.enqueue_repair(
                     source_id=source.source_id,
                     from_spec_version=spec.version,
                     broken_bundle_id=bundle.bundle_id,
@@ -3050,10 +3144,29 @@ class SourceRunOrchestrator:
                     broken_error_detail=stage5.repair_error_detail,
                     last_healthy_bundle_id=stage5.updated_source.last_healthy_bundle_id,
                 )
+                if not enqueued and not self._repair_service.is_source_queued_or_repairing(
+                    source.source_id
+                ):
+                    (
+                        settled_src,
+                        stage5_final_run,
+                        stage5_transition,
+                    ) = await self._settle_declined_auto_repair(
+                        source_id=source.source_id,
+                        run_id=run_id,
+                        trigger_reason=stage5.repair_trigger_reason,
+                        previous_transition=stage5.transition,
+                        final_run=stage5.final_run,
+                        finished_at=finished_at,
+                    )
+                    if settled_src is not None:
+                        stage5_updated_source = settled_src
+                        if settled_src.health_state == "needs_attention":
+                            stage5_run_status = "needs_attention"
 
             # Post-commit SSE: extract.completed, diff.computed,
             # optional health.changed, optional graduation.changed, and run.finished.
-            stage5_radar_id = stage5.updated_source.radar_id
+            stage5_radar_id = stage5_updated_source.radar_id
             self._safe_publish(
                 make_extract_completed_event(
                     source.source_id,
@@ -3079,15 +3192,15 @@ class SourceRunOrchestrator:
                     now=finished_at,
                 )
             )
-            if stage5.transition.state_changed:
+            if stage5_transition.state_changed:
                 self._safe_publish(
                     make_health_changed_event(
                         source.source_id,
                         run_id,
-                        previous_state=stage5.transition.previous_state,
-                        new_state=stage5.transition.next_state,
-                        reason=stage5.transition.reason,
-                        consecutive_suspect_runs=stage5.transition.next_consecutive_suspect,
+                        previous_state=stage5_transition.previous_state,
+                        new_state=stage5_transition.next_state,
+                        reason=stage5_transition.reason,
+                        consecutive_suspect_runs=stage5_transition.next_consecutive_suspect,
                         radar_id=stage5_radar_id,
                         now=finished_at,
                     )
@@ -3097,9 +3210,9 @@ class SourceRunOrchestrator:
                     make_graduation_changed_event(
                         source.source_id,
                         previous_state=stage5.previous_graduation_state,
-                        new_state=stage5.updated_source.graduation_state,
-                        probation_verified_runs=stage5.updated_source.probation_verified_runs,
-                        probation_required_runs=stage5.updated_source.probation_required_runs,
+                        new_state=stage5_updated_source.graduation_state,
+                        probation_verified_runs=stage5_updated_source.probation_verified_runs,
+                        probation_required_runs=stage5_updated_source.probation_required_runs,
                         reason=stage5.graduation_reason or "probation_updated",
                         run_id=run_id,
                         radar_id=stage5_radar_id,
@@ -3110,11 +3223,11 @@ class SourceRunOrchestrator:
                 make_run_finished_event(
                     source.source_id,
                     run_id,
-                    status=stage5.run_status,
+                    status=stage5_run_status,
                     records_extracted=len(validated_records),
                     changes_detected=stage5.changes_detected,
-                    health_state=stage5.transition.next_state,
-                    is_stale=stage5.transition.is_stale,
+                    health_state=stage5_transition.next_state,
+                    is_stale=stage5_transition.is_stale,
                     duration_ms=duration_ms,
                     radar_id=stage5_radar_id,
                     now=finished_at,
@@ -3125,9 +3238,9 @@ class SourceRunOrchestrator:
             await self._best_effort_prune(
                 source.source_id,
                 now=finished_at,
-                last_healthy_bundle_id=stage5.updated_source.last_healthy_bundle_id,
+                last_healthy_bundle_id=stage5_updated_source.last_healthy_bundle_id,
             )
-            return stage5.final_run.to_run_result(), stage5.pending_brief_id
+            return stage5_final_run.to_run_result(), stage5.pending_brief_id
 
         except BaseException as exc:
             if not run_finalized:

@@ -95,6 +95,8 @@ export interface RunEventGroup {
 export type IncidentReason =
   | "key_drift"
   | "consecutive_suspect_escalation"
+  | "repair_exhausted"
+  | "repair_budget_exhausted"
   | "manual_rebaseline"
   | "unknown";
 
@@ -379,10 +381,26 @@ export function getIncidentReason(event: ChangeEventDTO): IncidentReason {
   if (rawReason === "consecutive_suspect_escalation") {
     return "consecutive_suspect_escalation";
   }
+  if (rawReason === "repair_exhausted") {
+    return "repair_exhausted";
+  }
+  if (rawReason === "repair_budget_exhausted") {
+    return "repair_budget_exhausted";
+  }
   if (rawReason === "manual_rebaseline") {
     return "manual_rebaseline";
   }
   return "unknown";
+}
+
+/**
+ * Extracts optional trigger_reason metadata recorded on a repair incident event (W1).
+ */
+export function getIncidentTriggerReason(event: ChangeEventDTO): string | null {
+  const rawTrigger = event.after?.["trigger_reason"];
+  return typeof rawTrigger === "string" && rawTrigger.trim().length > 0
+    ? rawTrigger.trim()
+    : null;
 }
 
 /**
@@ -781,17 +799,29 @@ export function deriveSourceOperationalState(
       const activeIncident = getLatestActiveIncident(events, lastHealthyAt);
       const activeReason =
         activeIncident !== null ? getIncidentReason(activeIncident) : null;
-      const reason: ActiveIncidentReason =
-        activeReason !== null && activeReason !== "manual_rebaseline"
-          ? activeReason
-          : isKeyDriftErrorMessage(lastErrorMessage)
-            ? "key_drift"
-            : "consecutive_suspect_escalation";
+      const incidentTrigger =
+        activeIncident !== null
+          ? getIncidentTriggerReason(activeIncident)
+          : null;
+      const isKeyDriftTriggered =
+        activeReason === "key_drift" ||
+        ((activeReason === "repair_exhausted" ||
+          activeReason === "repair_budget_exhausted" ||
+          activeReason === null) &&
+          (incidentTrigger === "key_drift" ||
+            detail.latest_repair_attempt?.trigger_reason === "key_drift" ||
+            isKeyDriftErrorMessage(lastErrorMessage)));
 
-      if (reason === "key_drift") {
+      if (isKeyDriftTriggered) {
         sourceState = "key_drift";
         incident = { event: activeIncident, reason: "key_drift" };
       } else {
+        const reason: ActiveIncidentReason =
+          activeReason !== null && activeReason !== "manual_rebaseline"
+            ? activeReason
+            : isRepairExhausted(detail)
+              ? "repair_exhausted"
+              : "consecutive_suspect_escalation";
         sourceState = "consecutive_suspect_escalation";
         incident = { event: activeIncident, reason };
       }

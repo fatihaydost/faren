@@ -130,10 +130,10 @@ function renderOperationalHealthBanner(
               <strong>Sitedeki tüm kayıt kimlikleri birden değişti.</strong>{" "}
               İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık;
               değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar
-              gösteriliyor. Kimlikler kalıcı olarak değiştiyse güncel listeyi
-              yeni başlangıç noktası olarak kaydedebilir ya da site eski
-              kimliklere döndüğünde sonraki kontrolle kaynağın yeniden sağlıklı
-              olmasını bekleyebilirsiniz.
+              gösteriliyor.{" "}
+              {repairExhausted
+                ? "Otomatik onarım da kimlik değişimini çözemedi; kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilirsiniz."
+                : "Kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilir ya da site eski kimliklere döndüğünde sonraki kontrolle kaynağın yeniden sağlıklı olmasını bekleyebilirsiniz."}
             </p>
             {rebaselineControls !== null ? (
               rebaselineControls.isConfirming ? (
@@ -291,6 +291,58 @@ function renderOperationalHealthBanner(
     }
 
     case "consecutive_suspect_escalation": {
+      if (operationalState.incident?.reason === "repair_exhausted") {
+        return (
+          <div
+            key="repair-exhausted"
+            className="state-banner state-banner--danger"
+            role="alert"
+            data-banner="repair-exhausted"
+          >
+            <AlertOctagonIcon />
+            <div className="state-banner-body">
+              <p>
+                <strong>Otomatik onarım tamamlanamadı.</strong> Fark hesaplaması
+                atlandı ve bildirim gönderilmedi; önceki kayıtlar korunuyor.
+                Otomatik onarım denemeleri başarısız oldu; yeniden deneyebilir
+                veya kaynağı yeniden inceleyebilirsiniz.
+              </p>
+              {repairButton !== null ? (
+                <div className="state-banner-inline-actions">
+                  {repairButton}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        );
+      }
+
+      if (operationalState.incident?.reason === "repair_budget_exhausted") {
+        return (
+          <div
+            key="repair-budget-exhausted"
+            className="state-banner state-banner--danger"
+            role="alert"
+            data-banner="repair-budget-exhausted"
+          >
+            <AlertOctagonIcon />
+            <div className="state-banner-body">
+              <p>
+                <strong>Günlük otomatik onarım sınırına ulaşıldı.</strong> Bu
+                kaynak için günlük otomatik onarım hakkı doldu; önceki kayıtlar
+                korunuyor. Yarın yeniden deneyebilir veya kaynağı yeniden
+                inceleyebilirsiniz.
+              </p>
+              {repairButton !== null ? (
+                <div className="state-banner-inline-actions">
+                  {repairButton}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        );
+      }
+
       if (operationalState.incident?.reason === "unknown") {
         return (
           <div

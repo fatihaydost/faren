@@ -545,6 +545,11 @@ class HealthCanary:
                     "confirmed_drift",
                     f"Extractor returned 0 records but the page lists ~{estimated} grounded items",
                 )
+            if snapshot.cleaned_dom.truncated:
+                return _result(
+                    "inconclusive",
+                    "Truncated DOM prevents confirming empty_ok (extracted=0)",
+                )
             return _result("empty_ok", "Page genuinely lists no items (extracted=0)")
 
         drift_threshold = max(expectations.min_records, extracted * 2)
@@ -553,6 +558,12 @@ class HealthCanary:
                 "confirmed_drift",
                 f"Extractor returned {extracted} record(s) but the page lists ~{estimated} "
                 f"grounded items (threshold {drift_threshold})",
+            )
+        if snapshot.cleaned_dom.truncated:
+            return _result(
+                "inconclusive",
+                f"Truncated DOM prevents confirming count_ok "
+                f"(extracted={extracted}, visible_estimated={estimated})",
             )
         return _result(
             "count_ok",

@@ -1176,3 +1176,72 @@ async def test_lifespan_startup_sweep_and_n7_shutdown_order_and_assertion_propag
             await repairer2.close()
     finally:
         await db2.close()
+
+
+async def test_orchestrator_declined_auto_enqueue_settles_to_needs_attention(
+    tmp_path: Path,
+) -> None:
+    """I1(c) / W2: when automatic enqueue_repair returns False (e.g. closing), settle cleanly."""
+    db = Database(tmp_path / "declined_enqueue.db")
+    await db.initialize()
+    try:
+        store = SnapshotStore(tmp_path / "snapshots")
+        clock = _AdvancingClock(start=_T0, step_seconds=5.0)
+        fetcher = _ControllableFetcher(render_fixture_html("v1").encode("utf-8"))
+        sandbox = _LocalCodeSandboxRunner(store)
+        locks = SourceLockRegistry()
+        events = _EventCollector()
+        router = _ScriptedRouter()
+
+        repair_service = RepairerService(
+            db=db,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            llm=router,
+            lock_registry=locks,
+            event_publisher=events,
+            now_fn=clock,
+        )
+        orchestrator = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=sandbox,
+            event_publisher=events,
+            lock_registry=locks,
+            repair_service=repair_service,
+            clock=clock,
+        )
+
+        # Seed a source with strict extractor so v3_layout raises extract_error -> auto repair.
+        await db.run(
+            lambda conn: _seed_code_source(
+                conn,
+                source_id="src_declined",
+                code=_V1_RAISE_ON_MISSING_CODE,
+            )
+        )
+        baseline = await orchestrator.run_source("src_declined")
+        assert baseline.status == "ok"
+
+        # Simulate shutdown race: repair_service is closed so enqueue_repair returns False.
+        await repair_service.close()
+        fetcher.payload = render_fixture_html("v3_layout").encode("utf-8")
+        res = await orchestrator.run_source("src_declined")
+        assert res.status == "needs_attention"
+
+        src_after = await db.run(lambda conn: SourceRepository.get(conn, "src_declined"))
+        inc_events = await db.run(
+            lambda conn: ChangeEventRepository.list_paginated(conn, "src_declined", limit=20).items
+        )
+        assert src_after is not None
+        assert src_after.health_state == "needs_attention"
+        assert any(
+            ev.kind == "incident"
+            and ev.after is not None
+            and ev.after.get("reason") == "repair_budget_exhausted"
+            and ev.after.get("trigger_reason") == "extract_error"
+            for ev in inc_events
+        )
+    finally:
+        await db.close()

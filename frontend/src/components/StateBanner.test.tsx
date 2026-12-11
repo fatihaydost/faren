@@ -1544,4 +1544,136 @@ describe("StateBanner", () => {
     ).toBeNull();
     expect(container.querySelectorAll("[style]")).toHaveLength(0);
   });
+
+  it("maps repair_exhausted and repair_budget_exhausted banners without 'Üst üste 3 kontrolde', and keeps rebaseline button on key_drift repair exhaustion (Fable m1 / Opus F2 / W1)", () => {
+    const onRebaseline = vi.fn();
+    const onTriggerRepair = vi.fn();
+
+    const baseExhausted = makeSourceDetail({
+      source_id: "src_exh_inc",
+      extractor_kind: "code",
+      health_state: "needs_attention",
+      is_stale: true,
+      repair_attempts_for_incident: 2,
+      last_error_message: "RAW_ENGLISH_SHOULD_NOT_SHOW",
+      latest_repair_attempt: {
+        attempt_id: "rpr_exh_2",
+        from_spec_version: 1,
+        to_spec_version: null,
+        trigger_reason: "extract_error",
+        attempt_number: 2,
+        status: "exhausted",
+        shadow_overlap_score: 0.0,
+        shadow_fill_rate: 0.0,
+        shadow_record_count: 0,
+        model: "meta/muse:free",
+        detail: "give_up: Portal Redesign In Progress",
+        llm_calls: 3,
+        total_tokens: 4500,
+        duration_ms: 1200,
+        started_at: "2026-12-11T10:00:00Z",
+        finished_at: "2026-12-11T10:00:02Z",
+      },
+    });
+
+    // 1. repair_exhausted incident renders dedicated Turkish banner (never "Üst üste 3 kontrolde")
+    const exhIncident = makeChangeEvent({
+      event_id: "evt_exh_banner",
+      kind: "incident",
+      after: {
+        reason: "repair_exhausted",
+        trigger_reason: "extract_error",
+        detail: "give_up: Portal Redesign In Progress",
+      },
+      quarantined: true,
+    });
+    const { container, rerender } = render(
+      <StateBanner
+        sourceId="src_exh_inc"
+        detail={baseExhausted}
+        operationalState={deriveState(baseExhausted, [exhIncident], "connected")}
+        llmConfigured={true}
+        onTriggerRepair={onTriggerRepair}
+      />,
+    );
+    expect(container.querySelector('[data-banner="repair-exhausted"]')).not.toBeNull();
+    expect(container.textContent).toContain("Otomatik onarım tamamlanamadı.");
+    expect(container.textContent).not.toContain("Üst üste");
+    expect(container.textContent).not.toContain("give_up");
+    expect(container.textContent).not.toContain("RAW_ENGLISH_SHOULD_NOT_SHOW");
+
+    // 2. repair_budget_exhausted renders dedicated Turkish daily-cap banner
+    const budgetIncident = makeChangeEvent({
+      event_id: "evt_budget_banner",
+      kind: "incident",
+      after: {
+        reason: "repair_budget_exhausted",
+        trigger_reason: "empty_drift",
+        detail: "repair_budget_exhausted (today=4)",
+      },
+      quarantined: true,
+    });
+    rerender(
+      <StateBanner
+        sourceId="src_exh_inc"
+        detail={baseExhausted}
+        operationalState={deriveState(baseExhausted, [budgetIncident], "connected")}
+        llmConfigured={true}
+        onTriggerRepair={onTriggerRepair}
+      />,
+    );
+    expect(
+      container.querySelector('[data-banner="repair-budget-exhausted"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain(
+      "Günlük otomatik onarım sınırına ulaşıldı.",
+    );
+    expect(container.textContent).not.toContain("Üst üste");
+
+    // 3. Opus W1 regression: key_drift-triggered repair exhaustion MUST preserve rebaseline button!
+    const keyDriftExhausted = {
+      ...baseExhausted,
+      latest_repair_attempt: {
+        ...baseExhausted.latest_repair_attempt!,
+        trigger_reason: "key_drift" as const,
+      },
+    };
+    const keyDriftExhIncident = makeChangeEvent({
+      event_id: "evt_kd_exh",
+      kind: "incident",
+      after: {
+        reason: "repair_exhausted",
+        trigger_reason: "key_drift",
+        detail: "shadow_low_key_overlap (0.00 < 0.60)",
+      },
+      quarantined: true,
+    });
+    rerender(
+      <StateBanner
+        sourceId="src_exh_inc"
+        detail={keyDriftExhausted}
+        operationalState={deriveState(
+          keyDriftExhausted,
+          [keyDriftExhIncident],
+          "connected",
+        )}
+        llmConfigured={true}
+        onRebaseline={onRebaseline}
+        onTriggerRepair={onTriggerRepair}
+      />,
+    );
+    expect(container.querySelector('[data-banner="key-drift"]')).not.toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: "Güncel listeyi yeni başlangıç noktası yap",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Otomatik onarımı dene" }),
+    ).toBeInTheDocument();
+    expect(container.textContent).toContain(
+      "Otomatik onarım da kimlik değişimini çözemedi",
+    );
+    expect(container.textContent).not.toContain("shadow_low_key_overlap");
+  });
 });

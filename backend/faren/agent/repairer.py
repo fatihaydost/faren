@@ -327,7 +327,10 @@ def _build_repair_initial_user_prompt(
     prior_attempt_feedback: str | None,
     cleaned_dom: CleanedDomResult,
 ) -> str:
-    assert isinstance(spec.extractor, ExtractorCode)
+    if not isinstance(spec.extractor, ExtractorCode):
+        raise RuntimeError(
+            f"Repairer requires ExtractorCode spec, got {type(spec.extractor).__name__}"
+        )
     schema_json = json.dumps(
         [
             {
@@ -355,10 +358,15 @@ def _build_repair_initial_user_prompt(
         ),
     ]
     if broken_error_detail:
-        parts.append(f"Diagnostic summary: {escape_untrusted_delimiters(broken_error_detail)}")
+        parts.append(
+            "Diagnostic summary (untrusted stderr/detail):\n"
+            f"{wrap_untrusted_snapshot(broken_error_detail)}"
+        )
     if prior_attempt_feedback:
-        escaped_prior = escape_untrusted_delimiters(prior_attempt_feedback)
-        parts.append(f"Previous attempt failure summary: {escaped_prior}")
+        parts.append(
+            "Previous attempt failure summary (untrusted diagnostic):\n"
+            f"{wrap_untrusted_snapshot(prior_attempt_feedback)}"
+        )
     if learnings:
         parts.append(f"Active learnings: {json.dumps(learnings, ensure_ascii=False)}")
     parts.append(
@@ -412,7 +420,11 @@ class RepairerAgent:
         last_healthy_bundle: SnapshotBundle | None,
         healthy_active_keys: frozenset[str],
     ) -> ShadowRunEvaluation:
-        assert isinstance(candidate_spec.extractor, ExtractorCode)
+        if not isinstance(candidate_spec.extractor, ExtractorCode):
+            raise RuntimeError(
+                "Shadow evaluation requires ExtractorCode, got "
+                f"{type(candidate_spec.extractor).__name__}"
+            )
         candidate_code = candidate_spec.extractor.source
 
         # 1. Shadow run on broken_bundle inside SandboxRunner (never host exec!).
@@ -598,7 +610,8 @@ class RepairerAgent:
                 if not used_healthy_snapshot:
                     overlap_score = compute_key_overlap(broken_keys, healthy_active_keys)
 
-            assert overlap_score is not None
+            if overlap_score is None:
+                raise RuntimeError("overlap_score must be computed when healthy_active_keys >= 2")
             if overlap_score < min_overlap:
                 return ShadowRunEvaluation(
                     passed=False,
@@ -872,6 +885,26 @@ class _ClaimedRepairContext:
 
 
 @dataclass(frozen=True, slots=True)
+class _ClaimDecision:
+    ctx: _ClaimedRepairContext | None
+    settled_needs_attention: bool = False
+    previous_health_state: (
+        Literal[
+            "healthy",
+            "suspect",
+            "confirmed_drift",
+            "repairing",
+            "probation",
+            "needs_attention",
+        ]
+        | None
+    ) = None
+    radar_id: str | None = None
+    reason: str = "repair_budget_exhausted"
+    consecutive_suspect_runs: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class _RepairCommitResult:
     committed: bool
     source_after: SourceRow | None
@@ -950,7 +983,8 @@ class RepairerService:
         return frozenset(self._tasks.keys())
 
     def is_source_queued_or_repairing(self, source_id: str) -> bool:
-        return source_id in self._tasks
+        task = self._tasks.get(source_id)
+        return task is not None and not task.done()
 
     def _now(self) -> datetime:
         return validate_utc_datetime(self._now_fn())
@@ -960,6 +994,8 @@ class RepairerService:
             return
         try:
             self._event_publisher.publish(event)
+        except AssertionError:
+            raise
         except Exception:
             logger.warning(
                 "RepairerService failed to publish SSE event %s",
@@ -1009,6 +1045,8 @@ class RepairerService:
         if self._repair_event_publisher is not None:
             try:
                 self._repair_event_publisher(kind, attempt, radar_id)
+            except AssertionError:
+                raise
             except Exception:
                 logger.warning(
                     "RepairerService failed to invoke repair.%s callback",
@@ -1044,7 +1082,11 @@ class RepairerService:
         last_healthy_bundle_id: str | None = None,
     ) -> bool:
         """Synchronously pin triggering snapshots and schedule a tracked background repair job."""
-        if self._closed or self._llm is None or source_id in self._tasks:
+        existing = self._tasks.get(source_id)
+        if existing is not None and existing.done():
+            self._tasks.pop(source_id, None)
+            existing = None
+        if self._closed or self._llm is None or existing is not None:
             return False
 
         pinned = self._pin_bundles(broken_bundle_id, last_healthy_bundle_id)
@@ -1180,30 +1222,73 @@ class RepairerService:
         trigger_reason: RepairTriggerReason,
         run_id: str | None,
         is_first_in_job: bool,
-    ) -> tuple[_ClaimedRepairContext | None, bool]:
-        """Conditionally claim a repair attempt inside one SQLite tx (C5, p3).
-
-        Returns ``(context, cap_exhausted_without_claim)``.
-        """
+    ) -> _ClaimDecision:
+        """Conditionally claim a repair attempt inside one SQLite tx (C5, p3, W3, m5)."""
         now = self._now()
         utc_day = now.strftime("%Y-%m-%d")
 
-        def _tx(conn: sqlite3.Connection) -> tuple[_ClaimedRepairContext | None, bool]:
+        def _tx(conn: sqlite3.Connection) -> _ClaimDecision:
             source = SourceRepository.get(conn, source_id)
             if source is None:
-                return None, False
+                return _ClaimDecision(ctx=None)
             if source.graduation_state == "exploring":
-                return None, False
+                return _ClaimDecision(ctx=None)
             if source.active_spec_version != from_spec_version:
-                return None, False
+                return _ClaimDecision(ctx=None)
 
             expected_state = "confirmed_drift" if is_first_in_job else "repairing"
             if source.health_state != expected_state:
-                return None, False
+                return _ClaimDecision(ctx=None)
 
             spec = SourceSpecRepository.get(conn, source_id, from_spec_version)
             if spec is None or not isinstance(spec.extractor, ExtractorCode):
-                return None, False
+                return _ClaimDecision(ctx=None)
+
+            def _settle_to_needs_attention(
+                reason: str,
+                detail_msg: str,
+            ) -> _ClaimDecision:
+                prev_health = source.health_state
+                updated = source.model_copy(
+                    update={
+                        "health_state": "needs_attention",
+                        "updated_at": max(now, source.created_at, source.updated_at),
+                    }
+                )
+                SourceRepository.update(conn, updated)
+                incident_run_id: str | None = None
+                if run_id is not None and RunRepository.get(conn, run_id) is not None:
+                    incident_run_id = run_id
+                else:
+                    latest_run = RunRepository.latest_for_source(conn, source.source_id)
+                    if latest_run is not None:
+                        incident_run_id = latest_run.run_id
+                if incident_run_id is not None:
+                    incident = ChangeEvent(
+                        event_id=_new_ulid_for(now),
+                        source_id=source.source_id,
+                        run_id=incident_run_id,
+                        record_key=None,
+                        kind="incident",
+                        changed_fields=[],
+                        before=None,
+                        after={
+                            "reason": reason,
+                            "trigger_reason": trigger_reason,
+                            "detail": sanitize_repair_detail(detail_msg, secrets=self._secrets),
+                        },
+                        quarantined=True,
+                        created_at=now,
+                    )
+                    ChangeEventRepository.insert_many(conn, [incident])
+                return _ClaimDecision(
+                    ctx=None,
+                    settled_needs_attention=True,
+                    previous_health_state=prev_health,
+                    radar_id=source.radar_id,
+                    reason=reason,
+                    consecutive_suspect_runs=source.consecutive_suspect_runs,
+                )
 
             used_today = RepairAttemptRepository.count_for_day(
                 conn, source_id=source_id, day_utc=utc_day
@@ -1212,29 +1297,21 @@ class RepairerService:
                 source.repair_attempts_for_incident >= MAX_REPAIR_ATTEMPTS_PER_INCIDENT
                 or used_today >= MAX_DAILY_REPAIR_ATTEMPTS
             ):
-                # Daily or incident cap already hit before claim: transition to needs_attention.
-                updated = source.model_copy(
-                    update={
-                        "health_state": "needs_attention",
-                        "updated_at": max(now, source.created_at, source.updated_at),
-                    }
+                return _settle_to_needs_attention(
+                    "repair_budget_exhausted",
+                    f"repair_budget_exhausted (incident={source.repair_attempts_for_incident}, "
+                    f"today={used_today})",
                 )
-                SourceRepository.update(conn, updated)
-                return None, True
 
             if RepairAttemptRepository.get_running_for_source(conn, source_id) is not None:
-                return None, False
+                return _ClaimDecision(ctx=None)
 
             broken_snap = SnapshotRepository.get(conn, broken_bundle_id)
             if broken_snap is None or broken_snap.source_id != source_id:
-                updated = source.model_copy(
-                    update={
-                        "health_state": "needs_attention",
-                        "updated_at": max(now, source.created_at, source.updated_at),
-                    }
+                return _settle_to_needs_attention(
+                    "repair_exhausted",
+                    "broken_snapshot_unavailable",
                 )
-                SourceRepository.update(conn, updated)
-                return None, True
 
             last_healthy_bundle: SnapshotBundle | None = None
             if source.last_healthy_bundle_id is not None:
@@ -1267,8 +1344,8 @@ class RepairerService:
                 started_at=now,
             )
             RepairAttemptRepository.insert(conn, attempt)
-            return (
-                _ClaimedRepairContext(
+            return _ClaimDecision(
+                ctx=_ClaimedRepairContext(
                     attempt=attempt,
                     source=updated_source,
                     spec=spec,
@@ -1277,15 +1354,124 @@ class RepairerService:
                     healthy_active_keys=healthy_keys,
                     previous_health_state=previous_health,
                     used_today_after_claim=used_today + 1,
-                ),
-                False,
+                )
             )
 
         try:
             return await self._db.run(_tx)
         except sqlite3.IntegrityError:
             # Partial unique index ux_repair_attempts_single_running caught a concurrent claim.
-            return None, False
+            return _ClaimDecision(ctx=None)
+
+    async def _settle_unhandled_failure(
+        self,
+        *,
+        source_id: str,
+        from_spec_version: int,
+        trigger_reason: RepairTriggerReason,
+        run_id: str | None,
+        reason: str,
+        detail: str,
+    ) -> None:
+        """Guarantee no early return or DB/commit error leaves a source stuck in drift/repairing."""
+        now = self._now()
+        sanitized = sanitize_repair_detail(detail, secrets=self._secrets)
+
+        async with self._lock_registry.get(source_id):
+
+            def _tx(
+                conn: sqlite3.Connection,
+            ) -> tuple[
+                SourceRow | None,
+                Literal[
+                    "healthy",
+                    "suspect",
+                    "confirmed_drift",
+                    "repairing",
+                    "probation",
+                    "needs_attention",
+                ]
+                | None,
+                RepairAttemptRow | None,
+            ]:
+                source = SourceRepository.get(conn, source_id)
+                if source is None:
+                    return None, None, None
+                if (
+                    source.health_state not in ("confirmed_drift", "repairing")
+                    or source.active_spec_version != from_spec_version
+                ):
+                    return None, None, None
+
+                running = RepairAttemptRepository.get_running_for_source(conn, source_id)
+                failed_attempt: RepairAttemptRow | None = None
+                if running is not None:
+                    failed_attempt = running.model_copy(
+                        update={
+                            "status": "failed",
+                            "detail": sanitized,
+                            "finished_at": max(now, running.started_at),
+                        }
+                    )
+                    RepairAttemptRepository.update(conn, failed_attempt)
+
+                prev_health = source.health_state
+                updated_source = source.model_copy(
+                    update={
+                        "health_state": "needs_attention",
+                        "updated_at": max(now, source.created_at, source.updated_at),
+                    }
+                )
+                SourceRepository.update(conn, updated_source)
+
+                incident_run_id: str | None = None
+                if run_id is not None and RunRepository.get(conn, run_id) is not None:
+                    incident_run_id = run_id
+                else:
+                    latest_run = RunRepository.latest_for_source(conn, source_id)
+                    if latest_run is not None:
+                        incident_run_id = latest_run.run_id
+                if incident_run_id is not None:
+                    incident = ChangeEvent(
+                        event_id=_new_ulid_for(now),
+                        source_id=source_id,
+                        run_id=incident_run_id,
+                        record_key=None,
+                        kind="incident",
+                        changed_fields=[],
+                        before=None,
+                        after={
+                            "reason": reason,
+                            "trigger_reason": trigger_reason,
+                            "detail": sanitized,
+                        },
+                        quarantined=True,
+                        created_at=now,
+                    )
+                    ChangeEventRepository.insert_many(conn, [incident])
+                return updated_source, prev_health, failed_attempt
+
+            updated_source, prev_health, failed_attempt = await self._db.run(_tx)
+
+        if failed_attempt is not None:
+            self._safe_publish_repair_lifecycle(
+                "completed",
+                failed_attempt,
+                updated_source.radar_id if updated_source is not None else None,
+            )
+        if updated_source is not None and prev_health is not None:
+            self._safe_publish(
+                make_health_changed_event(
+                    source_id,
+                    run_id,
+                    previous_state=prev_health,
+                    new_state="needs_attention",
+                    reason=reason,
+                    consecutive_suspect_runs=updated_source.consecutive_suspect_runs,
+                    radar_id=updated_source.radar_id,
+                    now=now,
+                )
+            )
 
     async def _commit_success(
         self,
@@ -1293,7 +1479,10 @@ class RepairerService:
         ctx: _ClaimedRepairContext,
         outcome: RepairAttemptOutcome,
     ) -> _RepairCommitResult:
-        assert outcome.candidate_spec is not None and outcome.patch is not None
+        if outcome.candidate_spec is None or outcome.patch is None:
+            raise RuntimeError("Succeeded repair outcome must include candidate_spec and patch")
+        candidate_spec = outcome.candidate_spec
+        patch = outcome.patch
         finished_at = self._now()
 
         async with self._lock_registry.get(ctx.source.source_id):
@@ -1331,12 +1520,11 @@ class RepairerService:
                         final_attempt=aborted,
                     )
 
-                assert outcome.candidate_spec is not None and outcome.patch is not None
-                new_version = outcome.candidate_spec.version
+                new_version = candidate_spec.version
                 SourceSpecRepository.insert(
                     conn,
                     latest_source.source_id,
-                    outcome.candidate_spec,
+                    candidate_spec,
                     created_at=finished_at,
                 )
                 prev_health = latest_source.health_state
@@ -1360,7 +1548,7 @@ class RepairerService:
                     update={
                         "to_spec_version": new_version,
                         "status": "succeeded",
-                        "patch_ops_json": outcome.patch.model_dump_json(),
+                        "patch_ops_json": patch.model_dump_json(),
                         "shadow_overlap_score": outcome.shadow_overlap_score,
                         "shadow_fill_rate": outcome.shadow_fill_rate,
                         "shadow_record_count": outcome.shadow_record_count,
@@ -1470,6 +1658,7 @@ class RepairerService:
                         before=None,
                         after={
                             "reason": "repair_exhausted",
+                            "trigger_reason": ctx.attempt.trigger_reason,
                             "attempt_number": ctx.attempt.attempt_number,
                             "detail": updated_attempt.detail or "",
                         },
@@ -1498,8 +1687,8 @@ class RepairerService:
         broken_error_detail: str,
         pinned_bundles: tuple[str, ...],
     ) -> None:
-        assert self._llm is not None
-        job_deadline = self._clock() + self._job_deadline_s
+        if self._llm is None:
+            raise RuntimeError("RepairerService._run_repair_job called without configured LLM")
         prior_feedback: str | None = None
         agent = RepairerAgent(
             llm=self._llm,
@@ -1512,14 +1701,32 @@ class RepairerService:
 
         try:
             async with self._semaphore:
+                # Start per-job deadline AFTER acquiring global Semaphore(1) (I1 / F1).
+                job_deadline = self._clock() + self._job_deadline_s
                 for step_idx in range(MAX_REPAIR_ATTEMPTS_PER_INCIDENT):
                     if self._closed:
+                        await self._settle_unhandled_failure(
+                            source_id=source_id,
+                            from_spec_version=from_spec_version,
+                            trigger_reason=trigger_reason,
+                            run_id=run_id,
+                            reason="repair_exhausted",
+                            detail="interrupted_by_shutdown",
+                        )
                         return
                     remaining_job_s = job_deadline - self._clock()
                     if remaining_job_s <= 0.0:
+                        await self._settle_unhandled_failure(
+                            source_id=source_id,
+                            from_spec_version=from_spec_version,
+                            trigger_reason=trigger_reason,
+                            run_id=run_id,
+                            reason="repair_exhausted",
+                            detail="job_deadline_exceeded",
+                        )
                         return
 
-                    ctx, cap_exhausted = await self._claim_attempt(
+                    claim = await self._claim_attempt(
                         source_id=source_id,
                         from_spec_version=from_spec_version,
                         broken_bundle_id=broken_bundle_id,
@@ -1527,16 +1734,21 @@ class RepairerService:
                         run_id=run_id,
                         is_first_in_job=(step_idx == 0),
                     )
+                    ctx = claim.ctx
                     if ctx is None:
-                        if cap_exhausted:
+                        if (
+                            claim.settled_needs_attention
+                            and claim.previous_health_state is not None
+                        ):
                             self._safe_publish(
                                 make_health_changed_event(
                                     source_id,
                                     run_id,
-                                    previous_state="confirmed_drift",
+                                    previous_state=claim.previous_health_state,
                                     new_state="needs_attention",
-                                    reason="repair_budget_exhausted",
-                                    consecutive_suspect_runs=0,
+                                    reason=claim.reason,
+                                    consecutive_suspect_runs=claim.consecutive_suspect_runs,
+                                    radar_id=claim.radar_id,
                                     now=self._now(),
                                 )
                             )
@@ -1734,6 +1946,36 @@ class RepairerService:
                             )
                         )
                     return
+        except AssertionError:
+            raise
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            err_detail = sanitize_repair_detail(
+                f"unexpected_repair_job_error: {type(exc).__name__}: {exc}",
+                secrets=self._secrets,
+            )
+            logger.error(
+                "Repair job for source %s failed outside agent loop: %s",
+                source_id,
+                err_detail,
+            )
+            try:
+                await self._settle_unhandled_failure(
+                    source_id=source_id,
+                    from_spec_version=from_spec_version,
+                    trigger_reason=trigger_reason,
+                    run_id=run_id,
+                    reason="repair_exhausted",
+                    detail=err_detail,
+                )
+            except AssertionError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Failed to settle unhandled repair failure for source %s",
+                    source_id,
+                )
         finally:
             current_task = asyncio.current_task()
             if current_task is not None:

@@ -1014,4 +1014,80 @@ describe("ChangeFeed", () => {
     expect(timeEl).toHaveAttribute("datetime", RUN_NEW_TS);
     expect(timeEl).toHaveTextContent(formatTimestampTr(RUN_NEW_TS, FIXED_NOW));
   });
+
+  it("renders Turkish repair_exhausted and repair_budget_exhausted incidents and NEVER leaks raw English LLM detail (Fable m1 / Opus F2 / p6)", () => {
+    const detail = makeSourceDetail({ health_state: "needs_attention", is_stale: true });
+    const rawGiveUp =
+      "give_up: Snapshot contains only a 'Portal Redesign In Progress' placeholder with no announcement cards";
+    const rawShadow = "shadow_low_key_overlap (0.30 < 0.60, source=src_burs)";
+
+    const events: ChangeEventDTO[] = [
+      makeChangeEvent({
+        event_id: "evt_repair_exh",
+        run_id: "run_repair_exh",
+        record_key: null,
+        kind: "incident",
+        changed_fields: [],
+        before: null,
+        after: {
+          reason: "repair_exhausted",
+          trigger_reason: "extract_error",
+          attempt_number: 2,
+          detail: rawGiveUp,
+        },
+        quarantined: true,
+        created_at: RUN_NEW_TS,
+      }),
+      makeChangeEvent({
+        event_id: "evt_repair_budget",
+        run_id: "run_repair_budget",
+        record_key: null,
+        kind: "incident",
+        changed_fields: [],
+        before: null,
+        after: {
+          reason: "repair_budget_exhausted",
+          trigger_reason: "empty_drift",
+          detail: rawShadow,
+        },
+        quarantined: true,
+        created_at: RUN_INCIDENT_TS,
+      }),
+    ];
+
+    const { container } = render(
+      <ChangeFeed
+        detail={detail}
+        events={events}
+        onOpenRecords={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const exhCard = container.querySelector<HTMLElement>(
+      '[data-event-id="evt_repair_exh"]',
+    );
+    expect(exhCard).not.toBeNull();
+    expect(exhCard).toHaveAttribute("data-incident-reason", "repair_exhausted");
+    expect(exhCard).toHaveTextContent("Otomatik onarım tamamlanamadı.");
+    expect(exhCard?.querySelector("code.feed-incident-detail")).toBeNull();
+
+    const budgetCard = container.querySelector<HTMLElement>(
+      '[data-event-id="evt_repair_budget"]',
+    );
+    expect(budgetCard).not.toBeNull();
+    expect(budgetCard).toHaveAttribute(
+      "data-incident-reason",
+      "repair_budget_exhausted",
+    );
+    expect(budgetCard).toHaveTextContent(
+      "Günlük otomatik onarım sınırına ulaşıldı.",
+    );
+    expect(budgetCard?.querySelector("code.feed-incident-detail")).toBeNull();
+
+    expect(container.textContent).not.toContain("give_up");
+    expect(container.textContent).not.toContain("Portal Redesign In Progress");
+    expect(container.textContent).not.toContain("shadow_low_key_overlap");
+    expect(container.textContent).not.toContain("Üst üste 3");
+  });
 });

@@ -1009,3 +1009,68 @@ async def test_health_canary_input_validation_and_real_router_round_trip(db: Dat
     assert res.model == "fake/canary-primary"
     assert res.grounded_evidence_count == 4
     assert len(fake.invocations) == 1
+
+
+async def test_health_canary_truncated_dom_refuses_count_ok_and_empty_ok_but_allows_confirmed_drift(
+    db: Database,
+) -> None:
+    """I2: when cleaned_dom.truncated is True, estimated count is a lower bound only."""
+    # Build a realistic 100-item list exceeding the 12,000-char cleaned HTML budget.
+    rows = "\n".join(
+        f'<article class="grant-card" data-id="SCH-2026-{i:03d}">'
+        f"<h2>Scholarship Opportunity Number {i:03d} — Graduate Research Fellowship</h2>"
+        f"<p>Deadline: 2026-09-{(i % 28) + 1:02d} · Stipend: {2000 + i * 10} USD per month for "
+        f"eligible applicants across engineering and natural sciences.</p>"
+        f'<a href="https://grants.example/sch-{i:03d}">Apply to grant {i:03d}</a>'
+        f"</article>"
+        for i in range(1, 101)
+    )
+    large_html = f"<!doctype html><html><body><main>{rows}</main></body></html>"
+
+    # Case 1 (100 -> 30 partial break): model sees ~55 items in 12k prefix (< threshold 60).
+    # Must return inconclusive (NEVER count_ok, which would apply 70 destructive gone diffs!).
+    llm_partial = _StubLLM(
+        [
+            _router_result(
+                _verdict(
+                    items_present=True,
+                    estimated=55,
+                    evidence=[
+                        "Scholarship Opportunity Number 001",
+                        "Scholarship Opportunity Number 002",
+                        "Scholarship Opportunity Number 003",
+                    ],
+                )
+            )
+        ]
+    )
+    res_partial = await _evaluate(_canary(llm_partial, db), html_text=large_html, extracted=30)
+    assert res_partial.outcome == "inconclusive"
+    assert "truncated" in res_partial.detail.lower()
+
+    # Case 2 (extracted == 0, model sees 0 items in truncated prefix): must return inconclusive
+    # (NEVER empty_ok, since items may start past the 12k cutoff).
+    llm_empty = _StubLLM([_router_result(_verdict(items_present=False, estimated=0))])
+    res_empty = await _evaluate(_canary(llm_empty, db), html_text=large_html, extracted=0)
+    assert res_empty.outcome == "inconclusive"
+    assert "truncated" in res_empty.detail.lower()
+
+    # Case 3 (extracted == 0, model sees >= 1 grounded items in prefix): confirmed_drift is STILL
+    # allowed because visible items prove drift even under truncation.
+    llm_drift = _StubLLM(
+        [
+            _router_result(
+                _verdict(
+                    items_present=True,
+                    estimated=55,
+                    evidence=[
+                        "Scholarship Opportunity Number 001",
+                        "Scholarship Opportunity Number 002",
+                        "Scholarship Opportunity Number 003",
+                    ],
+                )
+            )
+        ]
+    )
+    res_drift = await _evaluate(_canary(llm_drift, db), html_text=large_html, extracted=0)
+    assert res_drift.outcome == "confirmed_drift"
