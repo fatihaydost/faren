@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import ssl
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Protocol
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -20,7 +22,12 @@ from faren.fetch.ssrf import (
     SystemDNSResolver,
     validate_and_resolve_url,
 )
-from faren.sources.models import FetchPlan, NextLinkPagination, UrlTemplatePagination
+from faren.sources.models import (
+    FetchPlan,
+    NextLinkPagination,
+    UrlTemplatePagination,
+    is_forbidden_secret_header_name,
+)
 
 FetchErrorCode = Literal[
     "ssrf_blocked",
@@ -32,13 +39,37 @@ FetchErrorCode = Literal[
     "unsupported_tier",
     "browser_unavailable",
     "invalid_content_type",
+    "secret_binding_error",
 ]
 
 _SUPPORTED_TIERS: frozenset[str] = frozenset({"static_http", "feed", "pdf"})
 _REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 _DEFAULT_CONTENT_TYPE: str = "application/octet-stream"
+_HEADER_NAME_RE: re.Pattern[str] = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 PDF_MAGIC_PREFIX: bytes = b"%PDF-"
 PDF_MAGIC_SCAN_BYTES: int = 1024
+
+
+class ResolvedSecretProtocol(Protocol):
+    """Structural contract for a decrypted Tier 1 secret value (avoids storage import cycles)."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def kind(self) -> str: ...
+
+    @property
+    def allowed_domains(self) -> frozenset[str]: ...
+
+    @property
+    def value(self) -> str: ...
+
+
+class SecretResolverProtocol(Protocol):
+    """Async secret resolver injected into ``Tier1HttpFetcher``."""
+
+    async def resolve(self, name: str) -> ResolvedSecretProtocol | None: ...
 
 
 def is_pdf_magic(raw_bytes: bytes) -> bool:
@@ -152,11 +183,149 @@ class Tier1HttpFetcher:
         resolver: DNSResolver | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         verify: ssl.SSLContext | bool = True,
+        *,
+        secret_resolver: SecretResolverProtocol | None = None,
+        secrets_provider: Callable[[], Iterable[str]] | None = None,
     ) -> None:
         self._policy = policy
         self._resolver: DNSResolver = resolver if resolver is not None else SystemDNSResolver()
         self._transport = transport
         self._verify = verify
+        self._secret_resolver = secret_resolver
+        self._secrets_provider = secrets_provider
+
+    def _scrub_text(self, text: str, extra_secrets: Iterable[str] = ()) -> str:
+        from faren.llm.redaction import redact_secrets
+
+        secrets_to_scrub: list[str] = list(extra_secrets)
+        if self._secrets_provider is not None:
+            try:
+                secrets_to_scrub.extend(self._secrets_provider())
+            except Exception:
+                pass
+        return redact_secrets(text, secrets_to_scrub)
+
+    async def _resolve_hop0_secret_headers(
+        self,
+        target: ResolvedTarget,
+        secret_header_refs: Mapping[str, str],
+    ) -> dict[str, str]:
+        """Resolve and authorize Tier 1 secret headers on hop 0 (fail-closed per M5 S3/C2)."""
+        if not secret_header_refs:
+            return {}
+        if self._secret_resolver is None:
+            raise FetchError(
+                code="secret_binding_error",
+                url=target.url,
+                message="Secret resolver is not configured for authenticated Tier 1 source",
+            )
+
+        is_allowed_loopback = (target.pinned_ip, target.port) in self._policy.dev_loopback_allow
+        if target.scheme != "https" and not is_allowed_loopback:
+            raise FetchError(
+                code="secret_binding_error",
+                url=target.url,
+                message=(
+                    "Secret header injection requires https:// (plain http:// is blocked "
+                    "outside configured dev loopback origins)"
+                ),
+            )
+
+        resolved_headers: dict[str, str] = {}
+        seen_lower: set[str] = set()
+        target_host = target.host.lower()
+
+        for header_name, secret_name in secret_header_refs.items():
+            if _HEADER_NAME_RE.fullmatch(header_name) is None or is_forbidden_secret_header_name(
+                header_name
+            ):
+                raise FetchError(
+                    code="secret_binding_error",
+                    url=target.url,
+                    message=f"HTTP header {header_name!r} is forbidden for secret binding",
+                )
+            lower_header = header_name.lower()
+            if lower_header in seen_lower:
+                raise FetchError(
+                    code="secret_binding_error",
+                    url=target.url,
+                    message=f"Duplicate secret header name {header_name!r}",
+                )
+            seen_lower.add(lower_header)
+
+            try:
+                resolved = await self._secret_resolver.resolve(secret_name)
+            except Exception as exc:
+                raise FetchError(
+                    code="secret_binding_error",
+                    url=target.url,
+                    message=self._scrub_text(
+                        f"Failed to resolve secret {secret_name!r}: {exc}",
+                        resolved_headers.values(),
+                    ),
+                ) from exc
+
+            if resolved is None:
+                raise FetchError(
+                    code="secret_binding_error",
+                    url=target.url,
+                    message=f"Referenced secret {secret_name!r} was not found",
+                )
+
+            is_cookie_header = lower_header == "cookie"
+            if resolved.kind == "cookie":
+                if not is_cookie_header:
+                    raise FetchError(
+                        code="secret_binding_error",
+                        url=target.url,
+                        message=(
+                            f"Secret {secret_name!r} has kind='cookie' and can only bind to "
+                            f"'Cookie' (got {header_name!r})"
+                        ),
+                    )
+            elif resolved.kind == "header":
+                if is_cookie_header:
+                    raise FetchError(
+                        code="secret_binding_error",
+                        url=target.url,
+                        message=(
+                            f"Secret {secret_name!r} has kind='header' and cannot bind to 'Cookie'"
+                        ),
+                    )
+            else:
+                raise FetchError(
+                    code="secret_binding_error",
+                    url=target.url,
+                    message=(
+                        f"Secret {secret_name!r} has unsupported kind {resolved.kind!r} "
+                        "for Tier 1 HTTP injection"
+                    ),
+                )
+
+            secret_value = resolved.value
+            if (
+                not secret_value
+                or not secret_value.strip()
+                or "\r" in secret_value
+                or "\n" in secret_value
+                or "\x00" in secret_value
+            ):
+                raise FetchError(
+                    code="secret_binding_error",
+                    url=target.url,
+                    message=f"Secret {secret_name!r} contains an invalid HTTP header value",
+                )
+
+            if target_host not in resolved.allowed_domains:
+                raise FetchError(
+                    code="secret_binding_error",
+                    url=target.url,
+                    message=(f"Secret {secret_name!r} is not authorized for host {target.host!r}"),
+                )
+
+            resolved_headers[header_name] = secret_value
+
+        return resolved_headers
 
     def _create_client(self) -> httpx.AsyncClient:
         timeout = httpx.Timeout(
@@ -226,17 +395,41 @@ class Tier1HttpFetcher:
 
         return b"".join(chunks)
 
-    async def fetch_url(self, url: str) -> FetchedDocument:
-        """Fetch a single URL over an SSRF-validated pinned IP with manual redirect handling."""
+    async def fetch_url(
+        self,
+        url: str,
+        *,
+        secret_header_refs: Mapping[str, str] | None = None,
+    ) -> FetchedDocument:
+        """Fetch a single URL over an SSRF-pinned IP with manual redirects and Tier 1 auth."""
         current_url = url
         redirects_followed = 0
+        hop0_origin: tuple[str, str, int] | None = None
+        hop0_secret_headers: dict[str, str] = {}
+        secrets_stripped = False
 
         try:
             async with asyncio.timeout(self._policy.total_doc_timeout_s):
                 while True:
                     target = await self._resolve_target(current_url)
                     pinned_url = _build_pinned_url(target)
-                    headers = {"Host": target.host_header}
+                    headers: dict[str, str] = {"Host": target.host_header}
+
+                    current_origin = (target.scheme, target.host.lower(), target.port)
+                    if redirects_followed == 0:
+                        hop0_origin = current_origin
+                        if secret_header_refs:
+                            hop0_secret_headers = await self._resolve_hop0_secret_headers(
+                                target,
+                                secret_header_refs,
+                            )
+                            headers.update(hop0_secret_headers)
+                    elif hop0_secret_headers:
+                        if current_origin != hop0_origin:
+                            secrets_stripped = True
+                        if not secrets_stripped:
+                            headers.update(hop0_secret_headers)
+
                     extensions: dict[str, object] = (
                         {"sni_hostname": target.host} if target.scheme == "https" else {}
                     )
@@ -298,21 +491,30 @@ class Tier1HttpFetcher:
         except FetchError:
             raise
         except (TimeoutError, httpx.TimeoutException) as exc:
+            raw_msg = (
+                str(exc) or f"Document fetch timed out after {self._policy.total_doc_timeout_s}s"
+            )
             raise FetchError(
                 code="timeout",
                 url=current_url,
-                message=str(exc)
-                or f"Document fetch timed out after {self._policy.total_doc_timeout_s}s",
+                message=self._scrub_text(raw_msg, hop0_secret_headers.values()),
             ) from exc
         except (httpx.HTTPError, OSError) as exc:
+            raw_msg = str(exc) or type(exc).__name__
             raise FetchError(
                 code="network_error",
                 url=current_url,
-                message=str(exc) or type(exc).__name__,
+                message=self._scrub_text(raw_msg, hop0_secret_headers.values()),
             ) from exc
 
-    async def _fetch_plan_url(self, url: str, *, tier: str) -> FetchedDocument:
-        doc = await self.fetch_url(url)
+    async def _fetch_plan_url(
+        self,
+        url: str,
+        *,
+        tier: str,
+        secret_header_refs: Mapping[str, str] | None = None,
+    ) -> FetchedDocument:
+        doc = await self.fetch_url(url, secret_header_refs=secret_header_refs)
         if tier == "pdf" and not is_pdf_magic(doc.raw_bytes):
             raise FetchError(
                 code="invalid_content_type",
@@ -337,11 +539,18 @@ class Tier1HttpFetcher:
                 ),
             )
 
+        secret_refs: Mapping[str, str] | None = plan.secret_header_refs or None
         pagination = plan.pagination
         if pagination is None:
             documents: list[FetchedDocument] = []
             for seed_url in plan.seed_urls[: plan.max_pages]:
-                documents.append(await self._fetch_plan_url(seed_url, tier=plan.tier))
+                documents.append(
+                    await self._fetch_plan_url(
+                        seed_url,
+                        tier=plan.tier,
+                        secret_header_refs=secret_refs,
+                    )
+                )
             return documents
 
         if isinstance(pagination, UrlTemplatePagination):
@@ -350,10 +559,21 @@ class Tier1HttpFetcher:
                 if len(documents) >= plan.max_pages:
                     break
                 page_url = pagination.template.replace("{page}", str(page))
-                documents.append(await self._fetch_plan_url(page_url, tier=plan.tier))
+                documents.append(
+                    await self._fetch_plan_url(
+                        page_url,
+                        tier=plan.tier,
+                        secret_header_refs=secret_refs,
+                    )
+                )
             return documents
 
-        assert isinstance(pagination, NextLinkPagination)
+        if not isinstance(pagination, NextLinkPagination):
+            raise FetchError(
+                code="unsupported_tier",
+                url=plan.seed_urls[0],
+                message=f"Unsupported pagination strategy: {type(pagination).__name__}",
+            )
         documents = []
         visited: set[str] = set()
         for seed_url in plan.seed_urls:
@@ -363,7 +583,11 @@ class Tier1HttpFetcher:
                 if visit_key in visited:
                     break
                 visited.add(visit_key)
-                doc = await self._fetch_plan_url(next_url, tier=plan.tier)
+                doc = await self._fetch_plan_url(
+                    next_url,
+                    tier=plan.tier,
+                    secret_header_refs=secret_refs,
+                )
                 visited.add(urldefrag(doc.url).url)
                 documents.append(doc)
                 if len(documents) >= plan.max_pages or plan.tier == "pdf":
@@ -379,6 +603,8 @@ __all__ = [
     "FetchErrorCode",
     "FetchedDocument",
     "FetchedXHR",
+    "ResolvedSecretProtocol",
+    "SecretResolverProtocol",
     "Tier1HttpFetcher",
     "is_pdf_magic",
 ]

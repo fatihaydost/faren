@@ -84,10 +84,11 @@ async def test_database_enables_wal_foreign_keys_and_runs_on_single_writer_threa
             "0004_graduation_explorer.sql",
             "0005_radar_analyst_scheduler.sql",
             "0006_repair_attempts.sql",
+            "0007_m5_xray_secrets_audit.sql",
         ]
         assert db_path.exists()
         assert await db.journal_mode() == "wal"
-        assert await db.schema_version() == "0006_repair_attempts.sql"
+        assert await db.schema_version() == "0007_m5_xray_secrets_audit.sql"
 
         def read_pragmas(conn: sqlite3.Connection) -> tuple[int, int]:
             fk_row = conn.execute("PRAGMA foreign_keys;").fetchone()
@@ -196,8 +197,9 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "0004_graduation_explorer.sql",
             "0005_radar_analyst_scheduler.sql",
             "0006_repair_attempts.sql",
+            "0007_m5_xray_secrets_audit.sql",
         ]
-        assert await db.schema_version() == "0006_repair_attempts.sql"
+        assert await db.schema_version() == "0007_m5_xray_secrets_audit.sql"
 
         def inspect_initial_state(
             conn: sqlite3.Connection,
@@ -221,7 +223,7 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
 
         tables, metadata, migrations = await db.run(inspect_initial_state)
 
-        # M0..M4a-2 core + LLM + graduation/explorer + radar/analyst + self-healing tables.
+        # M0..M5 core, LLM, graduation/explorer, radar/analyst, self-healing, xray/secrets tables.
         assert tables == {
             "app_metadata",
             "schema_migrations",
@@ -241,12 +243,14 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "feedback",
             "repair_attempts",
             "health_canary_checks",
+            "secrets",
+            "run_events",
+            "audit_log",
+            "app_settings",
         }
         for deferred_table in (
-            "run_events",
             "skills",
             "mcp_servers",
-            "secrets",
         ):
             assert deferred_table not in tables
 
@@ -258,6 +262,7 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "0004_graduation_explorer.sql",
             "0005_radar_analyst_scheduler.sql",
             "0006_repair_attempts.sql",
+            "0007_m5_xray_secrets_audit.sql",
         ]
         for _, applied_at_raw in migrations:
             assert len(applied_at_raw) == 27
@@ -272,7 +277,7 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
         # Copy migrations directory and add a next numbered migration.
         copied_dir = tmp_path / "migrations_copy"
         shutil.copytree(DEFAULT_MIGRATIONS_DIR, copied_dir)
-        (copied_dir / "0006_test.sql").write_text(
+        (copied_dir / "0099_test.sql").write_text(
             """
             CREATE TABLE test_notes (
                 id INTEGER PRIMARY KEY,
@@ -284,8 +289,8 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
         )
 
         second_applied = await db.initialize(migrations_dir=copied_dir)
-        assert second_applied == ["0006_test.sql"]
-        assert await db.schema_version() == "0006_test.sql"
+        assert second_applied == ["0099_test.sql"]
+        assert await db.schema_version() == "0099_test.sql"
 
         def read_test_note(conn: sqlite3.Connection) -> str:
             row = conn.execute("SELECT body FROM test_notes WHERE id = 1").fetchone()

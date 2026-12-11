@@ -18,19 +18,21 @@ _BEARER_TOKEN_RE: re.Pattern[str] = re.compile(
 # Quoted JSON/dict repr forms (e.g. {"x-api-key": "secret"}, {'Authorization': 'Basic ...'}).
 # Handles backslash-escaped characters (e.g. \" or \\), lone trailing backslashes, and
 # unclosed/newline-terminated values in strict linear time using possessive quantifiers (n2).
+_SECRET_HEADER_NAMES: str = (
+    r"(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|cookie|set-cookie)"
+)
 _SECRET_HEADER_QUOTED_RE: re.Pattern[str] = re.compile(
-    r"(?i)(?P<key>(?P<kq>['\"])[ \t]*+"
-    r"(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)[ \t]*+(?P=kq)"
-    r"|(?<![A-Za-z0-9_-])(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token))"
+    rf"(?i)(?P<key>(?P<kq>['\"])[ \t]*+{_SECRET_HEADER_NAMES}[ \t]*+(?P=kq)"
+    rf"|(?<![A-Za-z0-9_-]){_SECRET_HEADER_NAMES})"
     r"(?P<sep>\s*+[:=]\s*+)(?P<vq>['\"])"
     r"(?!(?:(?:Bearer|Basic)[ \t]++)?\[REDACTED\](?:(?P=vq)|[\r\n]|$))"
     r"(?P<scheme>(?:Bearer|Basic)[ \t]++)?"
     r"(?P<val>(?:\\[^\r\n]|(?!(?P=vq))[^\\\r\n]|\\(?=[\r\n]|$))++)"
     r"(?:(?P<close_vq>(?P=vq))|(?=[\r\n]|$))"
 )
-# Unquoted HTTP header / kv forms (e.g. Authorization: Basic ..., X-API-Key: ..., x-auth-token=...).
+# Unquoted HTTP header / kv forms (e.g. Authorization: Basic ..., Cookie: ..., X-API-Key: ...).
 _SECRET_HEADER_UNQUOTED_RE: re.Pattern[str] = re.compile(
-    r"(?i)(?<![A-Za-z0-9_-])(?P<prefix>(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token)"
+    rf"(?i)(?<![A-Za-z0-9_-])(?P<prefix>{_SECRET_HEADER_NAMES}"
     r"\s*+[:=]\s*+"
     r"(?!(?:(?:Bearer|Basic)[ \t]++)?\[REDACTED\](?=$|[\s'\"`,;}\])<>]))"
     r"(?:(?:Bearer|Basic)[ \t]++)?)"
@@ -43,9 +45,35 @@ _PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
 
 _FACTORY_LOCK = threading.Lock()
 _ACTIVE_FACTORY_SECRETS: dict[int, tuple[str, ...]] = {}
+_ACTIVE_FACTORY_PROVIDERS: dict[int, Callable[[], tuple[str, ...]]] = {}
 _NEXT_FACTORY_TOKEN: int = 0
 _ORIGINAL_LOG_RECORD_FACTORY: Callable[..., logging.LogRecord] | None = None
 _INSTALLED_LOG_RECORD_FACTORY: Callable[..., logging.LogRecord] | None = None
+
+
+class SecretRedactionRegistry:
+    """Thread-safe live secret registry shared across log redaction and backend services (M5 C3)."""
+
+    def __init__(self, initial_secrets: Iterable[str] = ()) -> None:
+        self._lock = threading.Lock()
+        self._secrets: set[str] = set(_normalize_secrets(initial_secrets))
+
+    def add(self, secrets: Iterable[str]) -> None:
+        """Register additional runtime secret values (e.g., created or rotated DB secrets)."""
+        normalized = _normalize_secrets(secrets)
+        if not normalized:
+            return
+        with self._lock:
+            self._secrets.update(normalized)
+
+    def add_one(self, secret: str) -> None:
+        """Register a single runtime secret value."""
+        self.add((secret,))
+
+    def snapshot(self) -> tuple[str, ...]:
+        """Return an immutable longest-first tuple of all registered secrets."""
+        with self._lock:
+            return tuple(sorted(self._secrets, key=len, reverse=True))
 
 
 def _normalize_secrets(secrets: Iterable[str]) -> tuple[str, ...]:
@@ -157,12 +185,16 @@ def install_secret_redaction_on_handler(
     return redaction_filter
 
 
-def install_log_record_redaction(secrets: Iterable[str]) -> Callable[[], None]:
-    """Wrap ``logging.setLogRecordFactory`` to scrub all ``LogRecord``s process-wide (b1).
+def install_log_record_redaction(
+    secrets: Iterable[str] = (),
+    *,
+    provider: Callable[[], tuple[str, ...]] | None = None,
+) -> Callable[[], None]:
+    """Wrap ``logging.setLogRecordFactory`` to scrub all ``LogRecord``s process-wide (b1, M5 C3).
 
-    Returns an idempotent uninstall callback that removes this registration's secrets and
-    restores the original log-record factory once no registrations remain active.
-    """
+    Supports both static ``secrets`` and a dynamic ``provider`` (e.g., ``SecretRedactionRegistry.snapshot``)
+    so runtime-created/rotated DB secrets are immediately redacted from all process logs.
+    """  # noqa: E501
     global _NEXT_FACTORY_TOKEN
     global _ORIGINAL_LOG_RECORD_FACTORY
     global _INSTALLED_LOG_RECORD_FACTORY
@@ -173,6 +205,8 @@ def install_log_record_redaction(secrets: Iterable[str]) -> Callable[[], None]:
         token = _NEXT_FACTORY_TOKEN
         _NEXT_FACTORY_TOKEN += 1
         _ACTIVE_FACTORY_SECRETS[token] = normalized
+        if provider is not None:
+            _ACTIVE_FACTORY_PROVIDERS[token] = provider
 
         current_factory = logging.getLogRecordFactory()
         if (
@@ -190,6 +224,12 @@ def install_log_record_redaction(secrets: Iterable[str]) -> Callable[[], None]:
                         for secret_group in _ACTIVE_FACTORY_SECRETS.values()
                         for secret in secret_group
                     ]
+                    providers = list(_ACTIVE_FACTORY_PROVIDERS.values())
+                for prov in providers:
+                    try:
+                        all_secrets.extend(prov())
+                    except Exception:
+                        continue
                 return _scrub_log_record(record, all_secrets)
 
             _INSTALLED_LOG_RECORD_FACTORY = _redacting_factory
@@ -201,7 +241,12 @@ def install_log_record_redaction(secrets: Iterable[str]) -> Callable[[], None]:
 
         with _FACTORY_LOCK:
             _ACTIVE_FACTORY_SECRETS.pop(token, None)
-            if not _ACTIVE_FACTORY_SECRETS and _INSTALLED_LOG_RECORD_FACTORY is not None:
+            _ACTIVE_FACTORY_PROVIDERS.pop(token, None)
+            if (
+                not _ACTIVE_FACTORY_SECRETS
+                and not _ACTIVE_FACTORY_PROVIDERS
+                and _INSTALLED_LOG_RECORD_FACTORY is not None
+            ):
                 if (
                     logging.getLogRecordFactory() is _INSTALLED_LOG_RECORD_FACTORY
                     and _ORIGINAL_LOG_RECORD_FACTORY is not None
@@ -216,6 +261,7 @@ def install_log_record_redaction(secrets: Iterable[str]) -> Callable[[], None]:
 __all__ = [
     "REDACTED_TOKEN",
     "SecretRedactionFilter",
+    "SecretRedactionRegistry",
     "install_log_record_redaction",
     "install_secret_redaction_on_handler",
     "redact_secrets",

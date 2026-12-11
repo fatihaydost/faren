@@ -45,6 +45,19 @@ def _isolate_non_live_llm_tests_from_host_secrets(
         )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_tests_from_host_master_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Isolate every test from host FAREN_MASTER_KEY / ~/.config/faren/master.key (M5 C4)."""
+    import faren.storage.secrets as secrets_mod
+
+    monkeypatch.delenv(secrets_mod.FAREN_MASTER_KEY_ENV, raising=False)
+    monkeypatch.delenv(secrets_mod.FAREN_MASTER_KEY_PATH_ENV, raising=False)
+    monkeypatch.setattr(secrets_mod, "DEFAULT_MASTER_KEY_PATH", tmp_path / "master.key")
+
+
 class _SkipTracker:
     """Tracks skipped test and collection reports across a pytest session."""
 
