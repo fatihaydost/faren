@@ -48,6 +48,8 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "health.changed": "#/components/schemas/HealthChangedEvent",
         "explore.updated": "#/components/schemas/ExploreUpdatedEvent",
         "graduation.changed": "#/components/schemas/GraduationChangedEvent",
+        "repair.started": "#/components/schemas/RepairStartedEvent",
+        "repair.completed": "#/components/schemas/RepairCompletedEvent",
         "analyst.completed": "#/components/schemas/AnalystCompletedEvent",
         "run.finished": "#/components/schemas/RunFinishedEvent",
     }
@@ -60,6 +62,8 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "HealthChangedEvent": "#/components/schemas/HealthChangedPayload",
         "ExploreUpdatedEvent": "#/components/schemas/ExploreUpdatedPayload",
         "GraduationChangedEvent": "#/components/schemas/GraduationChangedPayload",
+        "RepairStartedEvent": "#/components/schemas/RepairStartedPayload",
+        "RepairCompletedEvent": "#/components/schemas/RepairCompletedPayload",
         "AnalystCompletedEvent": "#/components/schemas/AnalystCompletedPayload",
         "RunFinishedEvent": "#/components/schemas/RunFinishedPayload",
     }
@@ -112,6 +116,9 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "SourceScheduleUpdateRequest",
         "SourceRebaselineRequest",
         "SourceRebaselineResponse",
+        "RepairAttemptSummaryDTO",
+        "SourceRepairTriggerRequest",
+        "SourceRepairStartResponse",
         "BriefItemScoreDTO",
         "BriefDTO",
         "BriefsListResponse",
@@ -139,6 +146,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "/api/sources/{source_id}/probation",
         "/api/sources/{source_id}/schedule",
         "/api/sources/{source_id}/rebaseline",
+        "/api/sources/{source_id}/repair",
         "/api/radars",
         "/api/radars/{radar_id}",
         "/api/radars/{radar_id}/run",
@@ -153,6 +161,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
     assert "delete" in schema["paths"]["/api/sources/{source_id}"]
     assert "patch" in schema["paths"]["/api/sources/{source_id}/schedule"]
     assert "post" in schema["paths"]["/api/sources/{source_id}/rebaseline"]
+    assert "post" in schema["paths"]["/api/sources/{source_id}/repair"]
     assert "post" in schema["paths"]["/api/radars"]
     assert "patch" in schema["paths"]["/api/radars/{radar_id}"]
     assert "delete" in schema["paths"]["/api/radars/{radar_id}"]
@@ -189,6 +198,9 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
     assert "schema_locked" in schemas["SourceDetailDTO"]["properties"]
     assert "latest_run_summary" in schemas["SourceDetailDTO"]["properties"]
     assert "latest_probation_failure" in schemas["SourceDetailDTO"]["properties"]
+    assert "repair_attempts_for_incident" in schemas["SourceDetailDTO"]["properties"]
+    assert "latest_repair_attempt" in schemas["SourceDetailDTO"]["properties"]
+    assert "patch_ops_json" not in schemas["RepairAttemptSummaryDTO"]["properties"]
     assert "bulk_summary" not in schemas["LatestRunSummaryDTO"]["properties"]
     assert schemas["ExploreCandidateSpecSummaryDTO"]["properties"]["summary"]["maxLength"] == 500
     assert schemas["ProbationVerificationDTO"]["properties"]["diff_table"]["type"] == "array"

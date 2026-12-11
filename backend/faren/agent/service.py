@@ -997,6 +997,7 @@ class ExploreService:
                     "schema_locked": True,
                     "graduation_state": "probation",
                     "probation_verified_runs": 0,
+                    "repair_attempts_for_incident": 0,
                     "updated_at": _effective_ts(now, source.created_at, source.updated_at),
                 }
                 if session.confirm_schema_reset:
@@ -1339,6 +1340,11 @@ class ExploreService:
                 source = SourceRepository.get(conn, source_id)
                 if source is None:
                     raise ExploreSessionNotFoundError(f"Source not found: {source_id!r}")
+                if source.health_state in ("confirmed_drift", "repairing"):
+                    raise ExploreConflictError(
+                        f"Source {source.source_id!r} cannot be re-explored while automatic "
+                        f"repair is active ({source.health_state!r})"
+                    )
 
                 now = self._now()
                 latest_any = ExploreSessionRepository.latest_for_source(conn, source_id)
@@ -1511,6 +1517,11 @@ class ExploreService:
                 source = SourceRepository.get(conn, source_id)
                 if source is None:
                     raise ExploreSessionNotFoundError(f"Source not found: {source_id!r}")
+                if source.health_state in ("confirmed_drift", "repairing"):
+                    raise ExploreConflictError(
+                        f"Source {source.source_id!r} cannot be re-explored while automatic "
+                        f"repair is active ({source.health_state!r})"
+                    )
                 if source.graduation_state != "exploring" or source.active_spec_version is not None:
                     raise ExploreConflictError(
                         f"Source {source_id!r} has already been approved or is not exploring "

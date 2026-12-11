@@ -23,6 +23,8 @@ from pydantic.json_schema import models_json_schema
 
 from faren import __version__
 from faren.agent.analyst import AnalystService
+from faren.agent.health_canary import HealthCanary
+from faren.agent.repairer import RepairerService
 from faren.agent.service import (
     DEFAULT_GLOBAL_DAILY_TOKEN_BUDGET,
     FAREN_GLOBAL_DAILY_TOKEN_BUDGET_ENV,
@@ -66,6 +68,7 @@ from faren.api.dto import (
     RecordDTO,
     RecordsListResponse,
     ReExploreRequest,
+    RepairAttemptSummaryDTO,
     ReplayRequest,
     ReplayVerificationResponse,
     RunTriggerRequest,
@@ -74,6 +77,8 @@ from faren.api.dto import (
     SourceDetailDTO,
     SourceRebaselineRequest,
     SourceRebaselineResponse,
+    SourceRepairStartResponse,
+    SourceRepairTriggerRequest,
     SourceScheduleUpdateRequest,
     SourceSummaryDTO,
 )
@@ -128,6 +133,7 @@ from faren.sandbox.image_builder import (
     SANDBOX_IMAGE_ID_FILENAME,
 )
 from faren.sources.builtin_extractors import create_default_builtin_registry
+from faren.sources.locks import SourceLockRegistry
 from faren.sources.orchestrator import SourceRunOrchestrator
 from faren.storage.db import Database, resolve_default_db_path
 from faren.storage.instance_lock import (
@@ -139,7 +145,9 @@ from faren.storage.repositories import (
     AlertRepository,
     ExploreSessionRepository,
     RadarBriefRepository,
+    RepairAttemptRepository,
     RunRepository,
+    SourceRepository,
 )
 from faren.testing.forbidden_llm import ForbiddenLLM
 
@@ -169,8 +177,11 @@ _API_DTO_MODELS: tuple[type[Any], ...] = (
     ProbationVerificationDTO,
     SourceSummaryDTO,
     SourceDetailDTO,
+    RepairAttemptSummaryDTO,
     SourceRebaselineRequest,
     SourceRebaselineResponse,
+    SourceRepairTriggerRequest,
+    SourceRepairStartResponse,
     SourceScheduleUpdateRequest,
     RecordDTO,
     RecordsListResponse,
@@ -477,6 +488,7 @@ def create_app(
     scheduler_tick_interval_s: float = DEFAULT_SCHEDULER_TICK_INTERVAL_S,
     analyst_service: AnalystService | None = None,
     analyst_llm: Any = _UNSET,
+    enable_self_healing: bool | None = None,
 ) -> FastAPI:
     """Create the Faren FastAPI app without opening SQLite or touching disk until lifespan start."""
     if (
@@ -489,6 +501,10 @@ def create_app(
         )
     if not isinstance(enable_scheduler, bool):
         raise TypeError(f"enable_scheduler must be a bool, got {type(enable_scheduler).__name__}")
+    if enable_self_healing is not None and not isinstance(enable_self_healing, bool):
+        raise TypeError(
+            f"enable_self_healing must be a bool or None, got {type(enable_self_healing).__name__}"
+        )
     if (
         isinstance(scheduler_tick_interval_s, bool)
         or not math.isfinite(scheduler_tick_interval_s)
@@ -593,6 +609,7 @@ def create_app(
             created_llm_transport: OpenAICompatTransport | None = None
             uninstall_log_redaction: Callable[[], None] | None = None
             active_analyst_service: AnalystService | None = None
+            active_repair_service: RepairerService | None = None
             radar_batch_service: RadarBatchService | None = None
             radar_scheduler: RadarScheduler | None = None
             explore_service: ExploreService | None = None
@@ -790,9 +807,34 @@ def create_app(
                     analyst_secrets = tuple(
                         dict.fromkeys((*target_secrets, *extra_analyst_secrets))
                     )
+
+                # m1: Startup 0-LLM orphan repair sweep (runs even if LLM is currently disabled).
+                def _sweep_orphaned_repairs(conn: sqlite3.Connection) -> tuple[int, int]:
+                    sweep_now = datetime.now(UTC)
+                    failed_rows = RepairAttemptRepository.fail_orphaned_running(
+                        conn,
+                        finished_at=sweep_now,
+                        detail="interrupted_by_shutdown",
+                    )
+                    reset_sources = SourceRepository.reset_stuck_repair_states(
+                        conn,
+                        updated_at=sweep_now,
+                    )
+                    return len(failed_rows), len(reset_sources)
+
+                swept_repairs, swept_stuck_sources = await db.run(_sweep_orphaned_repairs)
+                if swept_repairs > 0 or swept_stuck_sources > 0:
+                    logger.warning(
+                        "Startup repair sweep marked %d running attempt(s) failed and reset %d "
+                        "stuck source(s) to needs_attention",
+                        swept_repairs,
+                        swept_stuck_sources,
+                    )
+
                 run_concurrency_semaphore = asyncio.Semaphore(
                     DEFAULT_MAX_CONCURRENT_BACKGROUND_RUNS
                 )
+                lock_registry = SourceLockRegistry()
                 active_analyst_service = (
                     analyst_service
                     if analyst_service is not None
@@ -803,6 +845,31 @@ def create_app(
                         secrets=analyst_secrets,
                     )
                 )
+                # C8: Preserve ForbiddenLLM when enable_self_healing is None; disable cleanly when
+                # llm=None or enable_self_healing=False.
+                self_healing_active = (
+                    (active_llm is not None)
+                    if enable_self_healing is None
+                    else (enable_self_healing and active_llm is not None)
+                )
+                active_health_canary: HealthCanary | None = (
+                    HealthCanary(active_llm, db, secrets=target_secrets)
+                    if self_healing_active
+                    else None
+                )
+                active_repair_service = (
+                    RepairerService(
+                        db=db,
+                        snapshot_store=snapshot_store,
+                        sandbox_runner=active_sandbox_runner,
+                        llm=active_llm,
+                        lock_registry=lock_registry,
+                        event_publisher=bus,
+                        secrets=target_secrets,
+                    )
+                    if self_healing_active
+                    else None
+                )
                 orchestrator = SourceRunOrchestrator(
                     db=db,
                     fetcher=fetcher,
@@ -811,6 +878,9 @@ def create_app(
                     event_publisher=bus,
                     llm=active_llm,
                     analyst_service=active_analyst_service,
+                    health_canary=active_health_canary,
+                    repair_service=active_repair_service,
+                    lock_registry=lock_registry,
                     secrets=target_secrets,
                 )
                 radar_batch_service = RadarBatchService(
@@ -883,6 +953,8 @@ def create_app(
                 fastapi_app.state.sandbox_run_base_dir = resolved_sandbox_run_dir
                 fastapi_app.state.sandbox_image_pin_source = sandbox_image_pin_source
                 fastapi_app.state.analyst_service = active_analyst_service
+                fastapi_app.state.health_canary = active_health_canary
+                fastapi_app.state.repair_service = active_repair_service
                 fastapi_app.state.orchestrator = orchestrator
                 fastapi_app.state.radar_batch_service = radar_batch_service
                 fastapi_app.state.radar_scheduler = radar_scheduler
@@ -897,9 +969,10 @@ def create_app(
                 fastapi_app.state.shutting_down = True
                 shutdown_assertion: AssertionError | None = None
 
-                # C9 strict shutdown order:
-                # 1. RadarScheduler -> 2. RadarBatchService + AnalystService -> 3. ExploreService
-                # -> 4. EventBus -> 5. SandboxRunner -> 6. LLM transport -> 7. Database.
+                # C9 + n7 strict shutdown order:
+                # 1. RadarScheduler -> 2. RadarBatchService + AnalystService + RepairerService
+                # -> 3. ExploreService -> 4. EventBus -> 5. SandboxRunner -> 6. LLM transport
+                # -> 7. Database.
                 if radar_scheduler is not None:
                     try:
                         await radar_scheduler.close()
@@ -931,6 +1004,17 @@ def create_app(
                     except Exception:
                         logger.warning(
                             "Failed to close AnalystService during shutdown",
+                            exc_info=True,
+                        )
+                if active_repair_service is not None:
+                    try:
+                        await active_repair_service.close()
+                    except AssertionError as exc:
+                        if shutdown_assertion is None:
+                            shutdown_assertion = exc
+                    except Exception:
+                        logger.warning(
+                            "Failed to close RepairerService during shutdown",
                             exc_info=True,
                         )
                 if explore_service is not None:
@@ -993,6 +1077,8 @@ def create_app(
                 fastapi_app.state.radar_scheduler = None
                 fastapi_app.state.radar_batch_service = None
                 fastapi_app.state.orchestrator = None
+                fastapi_app.state.repair_service = None
+                fastapi_app.state.health_canary = None
                 fastapi_app.state.analyst_service = None
                 fastapi_app.state.run_concurrency_semaphore = None
                 fastapi_app.state.sandbox_runner = None

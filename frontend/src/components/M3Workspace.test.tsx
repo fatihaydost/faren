@@ -114,6 +114,8 @@ function makeSourceDetail(
     schema_locked: true,
     latest_run_summary: null,
     latest_probation_failure: null,
+    repair_attempts_for_incident: 0,
+    latest_repair_attempt: null,
     ...overrides,
   };
 }

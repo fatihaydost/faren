@@ -63,6 +63,10 @@ from faren.events import (
     HealthChangedEvent,
     HealthChangedPayload,
     HeartbeatPayload,
+    RepairCompletedEvent,
+    RepairCompletedPayload,
+    RepairStartedEvent,
+    RepairStartedPayload,
     RunFinishedEvent,
     RunFinishedPayload,
     RunStartedEvent,
@@ -79,6 +83,8 @@ from faren.events import (
     make_graduation_changed_event,
     make_health_changed_event,
     make_heartbeat_event,
+    make_repair_completed_event,
+    make_repair_started_event,
     make_run_finished_event,
     make_run_started_event,
     parse_sse_event,
@@ -96,6 +102,8 @@ EXPECTED_SSE_EVENT_TYPES: tuple[str, ...] = (
     "health.changed",
     "explore.updated",
     "graduation.changed",
+    "repair.started",
+    "repair.completed",
     "analyst.completed",
     "run.finished",
 )
@@ -323,6 +331,36 @@ def test_sse_event_discriminated_union_validates_per_type_payload_and_utc_ts() -
             GraduationChangedEvent,
         ),
         (
+            make_repair_started_event(
+                "src_1",
+                attempt_id="rpr_1",
+                attempt_number=1,
+                trigger_reason="extract_error",
+                from_spec_version=1,
+                run_id="run_1",
+                now=ts,
+            ),
+            RepairStartedEvent,
+        ),
+        (
+            make_repair_completed_event(
+                "src_1",
+                attempt_id="rpr_1",
+                attempt_number=1,
+                status="succeeded",
+                from_spec_version=1,
+                to_spec_version=2,
+                shadow_overlap_score=1.0,
+                shadow_fill_rate=0.95,
+                llm_calls=1,
+                total_tokens=900,
+                detail="ok",
+                run_id="run_1",
+                now=ts,
+            ),
+            RepairCompletedEvent,
+        ),
+        (
             make_analyst_completed_event(
                 brief_id="brf_1",
                 alert_id="alt_1",
@@ -435,7 +473,8 @@ def test_sse_event_discriminated_union_validates_per_type_payload_and_utc_ts() -
     with pytest.raises(ValueError, match="timezone-aware"):
         make_run_started_event("src_1", "run_1", spec_version=1, now=naive_dt)
 
-    # All 6 non-heartbeat M1 events REQUIRE non-blank source_id AND non-blank run_id.
+    # All 5 run-scoped M1 events REQUIRE non-blank source_id AND non-blank run_id.
+    # (health.changed allows run_id=None for out-of-band transitions such as manual repair.)
     domain_samples: list[dict[str, Any]] = [
         {"type": "run.started", "payload": {"spec_version": 1, "trigger": "manual"}},
         {
@@ -460,15 +499,6 @@ def test_sse_event_discriminated_union_validates_per_type_payload_and_utc_ts() -
                 "gone_count": 0,
                 "bulk_summary": False,
                 "quarantined": False,
-            },
-        },
-        {
-            "type": "health.changed",
-            "payload": {
-                "previous_state": "healthy",
-                "new_state": "needs_attention",
-                "reason": "key drift",
-                "consecutive_suspect_runs": 3,
             },
         },
         {
@@ -681,8 +711,8 @@ def test_sse_event_rejects_unknown_type_wrong_version_and_invalid_ulid() -> None
             f'"payload": {{"spec_version": 1, "trigger": "manual"}}}}'
         )
 
-    # Unknown or deferred (non-M3) event types are rejected.
-    for unknown_type in ("unknown.event", "repair.started", "action.pending"):
+    # Unknown or deferred (post-M4a) event types are rejected.
+    for unknown_type in ("unknown.event", "action.pending"):
         with pytest.raises(ValidationError):
             parse_sse_event(
                 {
@@ -734,7 +764,7 @@ def test_sse_event_rejects_unknown_type_wrong_version_and_invalid_ulid() -> None
     union_schema = TypeAdapter(SSEEvent).json_schema(mode="serialization")
     assert union_schema["discriminator"]["propertyName"] == "type"
     assert set(union_schema["discriminator"]["mapping"].keys()) == set(EXPECTED_SSE_EVENT_TYPES)
-    assert len(union_schema["oneOf"]) == 10
+    assert len(union_schema["oneOf"]) == 12
 
 
 def test_m1_api_dtos_freeze_and_validate_contracts() -> None:
@@ -1309,4 +1339,114 @@ def test_analyst_completed_and_scheduled_run_started_sse_events() -> None:
             item_count=1,
             radar_id="rad_1",
             now=datetime(2026, 12, 11, 14, 0, 0),
+        )
+
+
+def test_repair_sse_events_and_health_changed_nullable_run_id() -> None:
+    ts = datetime(2026, 12, 11, 16, 0, 0, tzinfo=UTC)
+
+    # Re-exports in faren.api.events_models are identical.
+    assert RepairStartedEvent is events_models_module.RepairStartedEvent
+    assert RepairStartedPayload is events_models_module.RepairStartedPayload
+    assert RepairCompletedEvent is events_models_module.RepairCompletedEvent
+    assert RepairCompletedPayload is events_models_module.RepairCompletedPayload
+    assert make_repair_started_event is events_models_module.make_repair_started_event
+    assert make_repair_completed_event is events_models_module.make_repair_completed_event
+
+    # HealthChangedEvent permits run_id=None for out-of-band transitions (e.g., manual repair)
+    # while still rejecting blank source_id or blank run_id.
+    oob_health = make_health_changed_event(
+        "src_1",
+        None,
+        previous_state="needs_attention",
+        new_state="confirmed_drift",
+        reason="manual_repair_triggered",
+        consecutive_suspect_runs=0,
+        now=ts,
+    )
+    assert isinstance(oob_health, HealthChangedEvent)
+    assert oob_health.run_id is None
+    assert parse_sse_event(oob_health.model_dump_json()) == oob_health
+
+    with pytest.raises(ValidationError):
+        make_health_changed_event(
+            "   ",
+            None,
+            previous_state="needs_attention",
+            new_state="confirmed_drift",
+            reason="manual_repair_triggered",
+            consecutive_suspect_runs=0,
+            now=ts,
+        )
+    with pytest.raises(ValidationError):
+        make_health_changed_event(
+            "src_1",
+            "   ",
+            previous_state="needs_attention",
+            new_state="confirmed_drift",
+            reason="manual_repair_triggered",
+            consecutive_suspect_runs=0,
+            now=ts,
+        )
+
+    # RepairStartedEvent & RepairCompletedEvent round-trip with run_id=None and reject bad values.
+    started = make_repair_started_event(
+        "src_1",
+        attempt_id="rpr_manual_1",
+        attempt_number=1,
+        trigger_reason="manual",
+        from_spec_version=2,
+        run_id=None,
+        now=ts,
+    )
+    assert parse_sse_event(started.model_dump_json()) == started
+
+    completed = make_repair_completed_event(
+        "src_1",
+        attempt_id="rpr_manual_1",
+        attempt_number=2,
+        status="exhausted",
+        from_spec_version=2,
+        to_spec_version=None,
+        shadow_overlap_score=None,
+        shadow_fill_rate=0.0,
+        llm_calls=2,
+        total_tokens=1800,
+        detail="repair_attempts_exhausted",
+        run_id=None,
+        now=ts,
+    )
+    assert parse_sse_event(completed.model_dump_json()) == completed
+
+    # Rejects bool / out-of-range numbers and blank IDs.
+    with pytest.raises(ValidationError):
+        RepairStartedPayload(
+            attempt_id="rpr_1",
+            attempt_number=0,
+            trigger_reason="manual",
+            from_spec_version=1,
+        )
+    with pytest.raises(ValidationError):
+        RepairStartedPayload(
+            attempt_id="rpr_1",
+            attempt_number=True,
+            trigger_reason="manual",
+            from_spec_version=1,
+        )
+    with pytest.raises(ValidationError):
+        RepairCompletedPayload(
+            attempt_id="rpr_1",
+            attempt_number=1,
+            status="succeeded",
+            from_spec_version=1,
+            to_spec_version=2,
+            shadow_overlap_score=1.5,
+        )
+    with pytest.raises(ValidationError):
+        RepairCompletedPayload(
+            attempt_id="   ",
+            attempt_number=1,
+            status="failed",
+            from_spec_version=1,
+            to_spec_version=None,
         )

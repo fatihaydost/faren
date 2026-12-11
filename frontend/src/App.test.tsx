@@ -197,6 +197,8 @@ function makeDetail(overrides: Partial<SourceDetailDTO> = {}): SourceDetailDTO {
     last_error_message = null,
     latest_run_summary = null,
     latest_probation_failure = null,
+    repair_attempts_for_incident = 0,
+    latest_repair_attempt = null,
     ...summaryOverrides
   } = overrides;
   return {
@@ -207,6 +209,8 @@ function makeDetail(overrides: Partial<SourceDetailDTO> = {}): SourceDetailDTO {
     last_error_message,
     latest_run_summary,
     latest_probation_failure,
+    repair_attempts_for_incident,
+    latest_repair_attempt,
   };
 }
 

@@ -36,9 +36,12 @@ from faren.agent.models import sanitize_agent_feedback
 from faren.errors import ModelCorrectableError
 from faren.events import (
     EventPublisher,
+    RepairCompletedStatus,
     SSEEvent,
     make_graduation_changed_event,
     make_health_changed_event,
+    make_repair_completed_event,
+    make_repair_started_event,
 )
 from faren.fetch.snapshot_store import SnapshotStore
 from faren.ids import new_ulid
@@ -927,16 +930,48 @@ class RepairerService:
         attempt: RepairAttemptRow,
         radar_id: str | None,
     ) -> None:
-        if self._repair_event_publisher is None:
-            return
-        try:
-            self._repair_event_publisher(kind, attempt, radar_id)
-        except Exception:
-            logger.warning(
-                "RepairerService failed to publish repair.%s event",
-                kind,
-                exc_info=True,
+        if kind == "started":
+            self._safe_publish(
+                make_repair_started_event(
+                    attempt.source_id,
+                    attempt_id=attempt.attempt_id,
+                    attempt_number=attempt.attempt_number,
+                    from_spec_version=attempt.from_spec_version,
+                    trigger_reason=attempt.trigger_reason,
+                    run_id=attempt.run_id,
+                    radar_id=radar_id,
+                    now=attempt.started_at,
+                )
             )
+        elif attempt.status != "running":
+            completed_status: RepairCompletedStatus = attempt.status
+            self._safe_publish(
+                make_repair_completed_event(
+                    attempt.source_id,
+                    attempt_id=attempt.attempt_id,
+                    attempt_number=attempt.attempt_number,
+                    from_spec_version=attempt.from_spec_version,
+                    to_spec_version=attempt.to_spec_version,
+                    status=completed_status,
+                    shadow_overlap_score=attempt.shadow_overlap_score,
+                    shadow_fill_rate=attempt.shadow_fill_rate,
+                    llm_calls=attempt.llm_calls,
+                    total_tokens=attempt.total_tokens,
+                    detail=attempt.detail or "",
+                    run_id=attempt.run_id,
+                    radar_id=radar_id,
+                    now=attempt.finished_at or self._now(),
+                )
+            )
+        if self._repair_event_publisher is not None:
+            try:
+                self._repair_event_publisher(kind, attempt, radar_id)
+            except Exception:
+                logger.warning(
+                    "RepairerService failed to invoke repair.%s callback",
+                    kind,
+                    exc_info=True,
+                )
 
     def _pin_bundles(self, *bundle_ids: str | None) -> tuple[str, ...]:
         pinned: list[str] = []
@@ -1454,7 +1489,7 @@ class RepairerService:
                             self._safe_publish(
                                 make_health_changed_event(
                                     source_id,
-                                    run_id or f"repair:{broken_bundle_id}",
+                                    run_id,
                                     previous_state="confirmed_drift",
                                     new_state="needs_attention",
                                     reason="repair_budget_exhausted",
@@ -1468,7 +1503,7 @@ class RepairerService:
                         self._safe_publish(
                             make_health_changed_event(
                                 source_id,
-                                run_id or f"repair:{ctx.attempt.attempt_id}",
+                                run_id,
                                 previous_state=ctx.previous_health_state,
                                 new_state="repairing",
                                 reason=f"repair_attempt_{ctx.attempt.attempt_number}_started",
@@ -1527,7 +1562,7 @@ class RepairerService:
                             self._safe_publish(
                                 make_health_changed_event(
                                     source_id,
-                                    run_id or f"repair:{ctx.attempt.attempt_id}",
+                                    run_id,
                                     previous_state="repairing",
                                     new_state="probation",
                                     reason=f"repair_v{commit_res.source_after.active_spec_version}",
@@ -1593,7 +1628,7 @@ class RepairerService:
                         self._safe_publish(
                             make_health_changed_event(
                                 source_id,
-                                run_id or f"repair:{ctx.attempt.attempt_id}",
+                                run_id,
                                 previous_state="repairing",
                                 new_state="needs_attention",
                                 reason=f"repair_{terminal_status}",

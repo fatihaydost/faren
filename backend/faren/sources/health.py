@@ -1,4 +1,4 @@
-"""Pure L1 M1 health state machine with N=3 suspect escalation and explicit recovery."""
+"""Pure L1 health state machine with M1 N=3 escalation and M4a-2 self-healing states (C5(e))."""
 
 from __future__ import annotations
 
@@ -16,7 +16,12 @@ M1RunOutcome = Literal[
     "low_record_suspect",
     "key_drift",
     "bulk_rotation",
+    "confirmed_drift",
+    "empty_ok",
+    "count_ok",
+    "repair_exhausted",
 ]
+HealthRunOutcome = M1RunOutcome
 
 _VALID_HEALTH_STATES: frozenset[str] = frozenset(get_args(HealthState))
 _VALID_OUTCOMES: frozenset[str] = frozenset(get_args(M1RunOutcome))
@@ -115,7 +120,7 @@ def compute_next_health(
             reason="fetch_error_state_preserved",
         )
 
-    if outcome in ("healthy_run", "bulk_rotation"):
+    if outcome in ("healthy_run", "bulk_rotation", "empty_ok", "count_ok"):
         reason = (
             f"recovered_from_{current_state}_via_{outcome}"
             if current_state != "healthy"
@@ -129,7 +134,47 @@ def compute_next_health(
             reason=reason,
         )
 
+    if outcome == "confirmed_drift":
+        if current_state in ("confirmed_drift", "repairing"):
+            return _build_transition(
+                previous_state=current_state,
+                next_state=current_state,
+                next_consecutive_suspect=validated_count,
+                emit_escalation_event=False,
+                reason=f"confirmed_drift_preserved_{current_state}",
+            )
+        if current_state == "needs_attention":
+            return _build_transition(
+                previous_state=current_state,
+                next_state="needs_attention",
+                next_consecutive_suspect=validated_count + 1,
+                emit_escalation_event=False,
+                reason="confirmed_drift_already_needs_attention",
+            )
+        return _build_transition(
+            previous_state=current_state,
+            next_state="confirmed_drift",
+            next_consecutive_suspect=validated_count + 1,
+            emit_escalation_event=False,
+            reason=f"confirmed_drift_from_{current_state}",
+        )
+
     next_count = validated_count + 1
+
+    if outcome == "repair_exhausted":
+        escalated = current_state != "needs_attention"
+        reason = (
+            "repair_exhausted_escalated_to_needs_attention"
+            if escalated
+            else "repair_exhausted_already_needs_attention"
+        )
+        return _build_transition(
+            previous_state=current_state,
+            next_state="needs_attention",
+            next_consecutive_suspect=next_count,
+            emit_escalation_event=escalated,
+            reason=reason,
+        )
 
     if outcome == "key_drift":
         escalated = current_state != "needs_attention"
@@ -144,6 +189,16 @@ def compute_next_health(
             next_consecutive_suspect=next_count,
             emit_escalation_event=escalated,
             reason=reason,
+        )
+
+    # C5(e): confirmed_drift and repairing MUST NOT accidentally regress to suspect.
+    if current_state in ("confirmed_drift", "repairing"):
+        return _build_transition(
+            previous_state=current_state,
+            next_state=current_state,
+            next_consecutive_suspect=validated_count,
+            emit_escalation_event=False,
+            reason=f"{outcome}_preserved_{current_state}",
         )
 
     if current_state == "needs_attention" or next_count >= validated_threshold:
@@ -172,6 +227,7 @@ def compute_next_health(
 
 __all__ = [
     "DEFAULT_SUSPECT_ESCALATION_THRESHOLD",
+    "HealthRunOutcome",
     "HealthTransition",
     "M1RunOutcome",
     "compute_next_health",

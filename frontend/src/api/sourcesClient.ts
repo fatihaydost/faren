@@ -40,6 +40,12 @@ export type SourceRebaselineRequest =
   components["schemas"]["SourceRebaselineRequest"];
 export type SourceRebaselineResponse =
   components["schemas"]["SourceRebaselineResponse"];
+export type RepairAttemptSummaryDTO =
+  components["schemas"]["RepairAttemptSummaryDTO"];
+export type RepairTriggerReason = RepairAttemptSummaryDTO["trigger_reason"];
+export type RepairAttemptStatus = RepairAttemptSummaryDTO["status"];
+export type SourceRepairStartResponse =
+  components["schemas"]["SourceRepairStartResponse"];
 export type BriefItemScoreDTO = components["schemas"]["BriefItemScoreDTO"];
 export type BriefDTO = components["schemas"]["BriefDTO"];
 export type BriefsListResponse = components["schemas"]["BriefsListResponse"];
@@ -911,6 +917,123 @@ function parseSourceSummaryList(raw: unknown): SourceSummaryDTO[] | null {
   return summaries;
 }
 
+const REPAIR_TRIGGER_REASON_MAP: Record<RepairTriggerReason, true> = {
+  extract_error: true,
+  empty_drift: true,
+  key_drift: true,
+  manual: true,
+};
+
+const REPAIR_ATTEMPT_STATUS_MAP: Record<RepairAttemptStatus, true> = {
+  running: true,
+  succeeded: true,
+  failed: true,
+  rejected_shadow: true,
+  exhausted: true,
+};
+
+function isRepairTriggerReason(value: unknown): value is RepairTriggerReason {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(REPAIR_TRIGGER_REASON_MAP, value)
+  );
+}
+
+function isRepairAttemptStatus(value: unknown): value is RepairAttemptStatus {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(REPAIR_ATTEMPT_STATUS_MAP, value)
+  );
+}
+
+function parseRepairAttemptSummary(raw: unknown): RepairAttemptSummaryDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const attemptId = raw["attempt_id"];
+  const fromSpecVersion = raw["from_spec_version"];
+  const rawToSpecVersion = raw["to_spec_version"];
+  const toSpecVersion = rawToSpecVersion === undefined ? null : rawToSpecVersion;
+  const triggerReason = raw["trigger_reason"];
+  const attemptNumber = raw["attempt_number"];
+  const status = raw["status"];
+  const rawOverlap = raw["shadow_overlap_score"];
+  const shadowOverlapScore = rawOverlap === undefined ? null : rawOverlap;
+  const rawFillRate = raw["shadow_fill_rate"];
+  const shadowFillRate = rawFillRate === undefined ? null : rawFillRate;
+  const rawRecordCount = raw["shadow_record_count"];
+  const shadowRecordCount = rawRecordCount === undefined ? null : rawRecordCount;
+  const rawModel = raw["model"];
+  const model = rawModel === undefined ? null : rawModel;
+  const rawDetail = raw["detail"];
+  const detail = rawDetail === undefined ? null : rawDetail;
+  const rawLlmCalls = raw["llm_calls"];
+  const llmCalls = rawLlmCalls === undefined ? 0 : rawLlmCalls;
+  const rawTotalTokens = raw["total_tokens"];
+  const totalTokens = rawTotalTokens === undefined ? 0 : rawTotalTokens;
+  const rawDurationMs = raw["duration_ms"];
+  const durationMs = rawDurationMs === undefined ? null : rawDurationMs;
+  const startedAt = raw["started_at"];
+  const rawFinishedAt = raw["finished_at"];
+  const finishedAt = rawFinishedAt === undefined ? null : rawFinishedAt;
+
+  if (
+    !isNonBlankString(attemptId) ||
+    !isPositiveSafeInt(fromSpecVersion) ||
+    !(toSpecVersion === null || (isPositiveSafeInt(toSpecVersion) && toSpecVersion >= 2)) ||
+    !isRepairTriggerReason(triggerReason) ||
+    !(isPositiveSafeInt(attemptNumber) && attemptNumber <= 2) ||
+    !isRepairAttemptStatus(status) ||
+    !(
+      shadowOverlapScore === null ||
+      (typeof shadowOverlapScore === "number" &&
+        Number.isFinite(shadowOverlapScore) &&
+        shadowOverlapScore >= 0 &&
+        shadowOverlapScore <= 1)
+    ) ||
+    !(
+      shadowFillRate === null ||
+      (typeof shadowFillRate === "number" &&
+        Number.isFinite(shadowFillRate) &&
+        shadowFillRate >= 0 &&
+        shadowFillRate <= 1)
+    ) ||
+    !(shadowRecordCount === null || isNonNegativeSafeInt(shadowRecordCount)) ||
+    !(model === null || typeof model === "string") ||
+    !(detail === null || typeof detail === "string") ||
+    !isNonNegativeSafeInt(llmCalls) ||
+    !isNonNegativeSafeInt(totalTokens) ||
+    !(
+      durationMs === null ||
+      (typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0)
+    ) ||
+    !isNonBlankString(startedAt) ||
+    !isNullableNonBlankString(finishedAt)
+  ) {
+    return null;
+  }
+
+  return {
+    attempt_id: attemptId,
+    from_spec_version: fromSpecVersion,
+    to_spec_version: toSpecVersion,
+    trigger_reason: triggerReason,
+    attempt_number: attemptNumber,
+    status,
+    shadow_overlap_score: shadowOverlapScore,
+    shadow_fill_rate: shadowFillRate,
+    shadow_record_count: shadowRecordCount,
+    model,
+    detail,
+    llm_calls: llmCalls,
+    total_tokens: totalTokens,
+    duration_ms: durationMs,
+    started_at: startedAt,
+    finished_at: finishedAt,
+  };
+}
+
 export function parseSourceDetail(raw: unknown): SourceDetailDTO | null {
   const summary = parseSourceSummary(raw);
   if (summary === null || !isPlainObject(raw)) {
@@ -962,11 +1085,25 @@ export function parseSourceDetail(raw: unknown): SourceDetailDTO | null {
     }
   }
 
+  const rawRepairAttemptsForIncident = raw["repair_attempts_for_incident"];
+  const repairAttemptsForIncident =
+    rawRepairAttemptsForIncident === undefined ? 0 : rawRepairAttemptsForIncident;
+
+  const rawLatestRepairAttempt = raw["latest_repair_attempt"];
+  let latestRepairAttempt: RepairAttemptSummaryDTO | null = null;
+  if (rawLatestRepairAttempt !== undefined && rawLatestRepairAttempt !== null) {
+    latestRepairAttempt = parseRepairAttemptSummary(rawLatestRepairAttempt);
+    if (latestRepairAttempt === null) {
+      return null;
+    }
+  }
+
   if (
     recordKey === null ||
     (recordSchema !== null && recordKey.length === 0) ||
     typeof schemaLocked !== "boolean" ||
-    !isNullableNonBlankString(lastErrorMessage)
+    !isNullableNonBlankString(lastErrorMessage) ||
+    !isNonNegativeSafeInt(repairAttemptsForIncident)
   ) {
     return null;
   }
@@ -979,6 +1116,8 @@ export function parseSourceDetail(raw: unknown): SourceDetailDTO | null {
     last_error_message: lastErrorMessage,
     latest_run_summary: latestRunSummary,
     latest_probation_failure: latestProbationFailure,
+    repair_attempts_for_incident: repairAttemptsForIncident,
+    latest_repair_attempt: latestRepairAttempt,
   };
 }
 
