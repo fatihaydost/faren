@@ -1,0 +1,412 @@
+import { useId, type ReactNode } from "react";
+
+import type {
+  AlertDTO,
+  AlertSeverity,
+  RadarSummaryDTO,
+} from "../api/sourcesClient";
+import type { AlertsFilterUpdate } from "../hooks/useRadarsAndAlerts";
+import { formatTimestampTr } from "../lib/format";
+import { formatAlertSeverity, isSafeHttpUrl } from "../lib/recordView";
+import {
+  AlertOctagonIcon,
+  AlertTriangleIcon,
+  BellIcon,
+  CheckCircleIcon,
+  ExternalLinkIcon,
+  FlagIcon,
+  RadarIcon,
+  ShieldCheckIcon,
+} from "./Icons";
+
+export interface AlertsPanelProps {
+  readonly alerts: readonly AlertDTO[];
+  readonly unreadCount: number;
+  readonly radars: readonly RadarSummaryDTO[];
+  readonly unreadOnly: boolean;
+  readonly radarFilter: string | null;
+  readonly nextCursor?: string | null;
+  readonly isLoading?: boolean;
+  readonly loadingMore?: boolean;
+  readonly isMutating?: boolean;
+  readonly error?: string | null;
+  readonly sourceNamesById?: Readonly<Record<string, string>>;
+  readonly onFilterChange: (filter: AlertsFilterUpdate) => void;
+  readonly onMarkRead: (alertId: string) => void | Promise<unknown>;
+  readonly onMarkAllRead: (radarId?: string | null) => void | Promise<unknown>;
+  readonly onLoadMore?: () => void | Promise<unknown>;
+  readonly onOpenSource?: (sourceId: string) => void;
+  readonly onOpenRadar?: (radarId: string) => void;
+  readonly onClose?: () => void;
+  readonly now?: Date;
+}
+
+const TR_INT_FORMATTER = new Intl.NumberFormat("tr-TR", {
+  maximumFractionDigits: 0,
+});
+
+function invokeCallbackSafely(result: void | Promise<unknown>): void {
+  if (result !== undefined && typeof result.then === "function") {
+    void result.catch(() => undefined);
+  }
+}
+
+function sanitizeText(value: string | null | undefined): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized.length > 0 ? normalized : null;
+}
+
+function renderSeverityBadge(severity: AlertSeverity): ReactNode {
+  const label = formatAlertSeverity(severity);
+
+  switch (severity) {
+    case "high":
+      return (
+        <span className="priority-badge priority-badge--high">
+          <AlertOctagonIcon />
+          <span>{label}</span>
+        </span>
+      );
+    case "medium":
+      return (
+        <span className="priority-badge priority-badge--medium">
+          <AlertTriangleIcon />
+          <span>{label}</span>
+        </span>
+      );
+    case "low":
+      return (
+        <span className="priority-badge priority-badge--low">
+          <FlagIcon />
+          <span>{label}</span>
+        </span>
+      );
+  }
+}
+
+export function AlertsPanel({
+  alerts,
+  unreadCount,
+  radars,
+  unreadOnly,
+  radarFilter,
+  nextCursor = null,
+  isLoading = false,
+  loadingMore = false,
+  isMutating = false,
+  error = null,
+  sourceNamesById,
+  onFilterChange,
+  onMarkRead,
+  onMarkAllRead,
+  onLoadMore,
+  onOpenSource,
+  onOpenRadar,
+  onClose,
+  now,
+}: AlertsPanelProps) {
+  const headingId = useId();
+  const radarSelectId = useId();
+
+  const radarNameById = new Map<string, string>();
+  for (const radar of radars) {
+    radarNameById.set(radar.radar_id, radar.name);
+  }
+
+  const normalizedError = sanitizeText(error);
+  const safeUnreadCount = Math.max(0, unreadCount);
+  const hasMore =
+    nextCursor !== null &&
+    nextCursor !== undefined &&
+    nextCursor.trim().length > 0 &&
+    onLoadMore !== undefined;
+
+  return (
+    <section className="alerts-panel" aria-labelledby={headingId}>
+      <header className="page-head alerts-head">
+        <div className="grow">
+          <div className="alerts-title-row">
+            <h1 id={headingId}>Web Uyarıları</h1>
+            <span
+              className={
+                safeUnreadCount > 0
+                  ? "alerts-unread-pill alerts-unread-pill--active num"
+                  : "alerts-unread-pill num"
+              }
+              data-unread-count={safeUnreadCount}
+            >
+              {TR_INT_FORMATTER.format(safeUnreadCount)} okunmamış
+            </span>
+          </div>
+        </div>
+
+        <div className="alerts-head-actions">
+          <button
+            type="button"
+            className="btn quiet"
+            disabled={safeUnreadCount === 0 || isMutating || isLoading}
+            onClick={() => invokeCallbackSafely(onMarkAllRead(radarFilter))}
+          >
+            Tümünü okundu yap
+          </button>
+
+          {onClose !== undefined ? (
+            <button type="button" className="btn quiet" onClick={onClose}>
+              Kapat
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      <div className="alerts-toolbar">
+        <div className="seg" role="group" aria-label="Uyarı durumu filtresi">
+          <button
+            type="button"
+            className={!unreadOnly ? "seg-btn is-active" : "seg-btn"}
+            aria-pressed={!unreadOnly}
+            onClick={() => onFilterChange({ unreadOnly: false })}
+          >
+            Tümü
+          </button>
+          <button
+            type="button"
+            className={unreadOnly ? "seg-btn is-active" : "seg-btn"}
+            aria-pressed={unreadOnly}
+            onClick={() => onFilterChange({ unreadOnly: true })}
+          >
+            Okunmamış
+          </button>
+        </div>
+
+        <div className="alerts-radar-filter">
+          <label className="alerts-filter-label" htmlFor={radarSelectId}>
+            Radar filtresi
+          </label>
+          <select
+            id={radarSelectId}
+            name="alerts-radar-filter"
+            className="alerts-select"
+            value={radarFilter ?? ""}
+            onChange={(event) => {
+              const nextValue = event.target.value.trim();
+              onFilterChange({
+                radarId: nextValue.length > 0 ? nextValue : null,
+              });
+            }}
+          >
+            <option value="">Tüm radarlar</option>
+            {radars.map((radar) => (
+              <option key={radar.radar_id} value={radar.radar_id}>
+                {radar.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {normalizedError !== null ? (
+        <div
+          className="state-banner state-banner--danger"
+          role="alert"
+          data-banner="alerts-error"
+        >
+          <AlertOctagonIcon />
+          <div className="state-banner-body">
+            <p>{normalizedError}</p>
+          </div>
+        </div>
+      ) : null}
+
+      {isLoading && alerts.length === 0 ? (
+        <p className="alerts-loading" role="status" aria-live="polite">
+          Uyarılar yükleniyor…
+        </p>
+      ) : alerts.length === 0 ? (
+        <div
+          className="empty-state alerts-empty"
+          data-empty={unreadOnly ? "alerts-unread" : "alerts-all"}
+        >
+          <span className="empty-state-icon">
+            <BellIcon />
+          </span>
+          <p className="empty-state-body">
+            {unreadOnly ? (
+              <>
+                <strong>Okunmamış uyarı kalmadı.</strong> Tüm güncel değişiklik
+                uyarılarını incelediniz.
+              </>
+            ) : (
+              <>
+                <strong>Henüz uyarı yok.</strong> İzlenen kaynaklarda
+                doğrulanmış bir değişiklik yakalandığında burada görünür.
+              </>
+            )}
+          </p>
+        </div>
+      ) : (
+        <ul className="alerts-list" aria-label="Web uyarıları listesi">
+          {alerts.map((alert) => {
+            const isUnread =
+              alert.read_at === null || alert.read_at === undefined;
+            const probationBadge = sanitizeText(alert.probation_badge);
+            const radarName =
+              alert.radar_id !== null && alert.radar_id !== undefined
+                ? (radarNameById.get(alert.radar_id) ?? null)
+                : null;
+            const sourceName =
+              alert.source_id !== null &&
+              alert.source_id !== undefined &&
+              sourceNamesById !== undefined
+                ? (sourceNamesById[alert.source_id] ?? null)
+                : null;
+            const safeLinks = alert.links.filter((link) =>
+              isSafeHttpUrl(link.url),
+            );
+
+            return (
+              <li
+                key={alert.alert_id}
+                className={
+                  isUnread
+                    ? "alert-card alert-card--unread"
+                    : "alert-card alert-card--read"
+                }
+                data-alert-id={alert.alert_id}
+                data-unread={isUnread ? "true" : "false"}
+                data-severity={alert.severity}
+              >
+                <div className="alert-card-head">
+                  <div className="alert-card-meta">
+                    {isUnread ? (
+                      <span className="alert-unread-indicator">
+                        <span
+                          className="alert-unread-dot"
+                          aria-hidden="true"
+                        />
+                        <span>Yeni</span>
+                      </span>
+                    ) : null}
+
+                    {renderSeverityBadge(alert.severity)}
+
+                    {radarName !== null ? (
+                      <span className="alert-scope-chip">
+                        <RadarIcon />
+                        <span>{radarName}</span>
+                      </span>
+                    ) : null}
+
+                    {sourceName !== null ? (
+                      <span className="alert-scope-chip">{sourceName}</span>
+                    ) : null}
+
+                    {probationBadge !== null ? (
+                      <span
+                        className="brief-probation num"
+                        data-probation-badge="true"
+                      >
+                        <ShieldCheckIcon />
+                        <span>{probationBadge}</span>
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <time className="alert-time num" dateTime={alert.created_at}>
+                    {formatTimestampTr(alert.created_at, now)}
+                  </time>
+                </div>
+
+                <h2 className="alert-title">{alert.title}</h2>
+                <p className="alert-body">{alert.body}</p>
+
+                {safeLinks.length > 0 ? (
+                  <div className="alert-links">
+                    {safeLinks.map((link, linkIndex) => {
+                      const linkLabel =
+                        link.label.trim().length > 0
+                          ? link.label.trim()
+                          : link.record_key;
+                      return (
+                        <a
+                          key={`${link.source_id}:${link.record_key}:${linkIndex}`}
+                          className="alert-link-chip"
+                          href={link.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <span>{linkLabel}</span>
+                          <ExternalLinkIcon />
+                        </a>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                <div className="alert-actions">
+                  {alert.source_id !== null &&
+                  alert.source_id !== undefined &&
+                  onOpenSource !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn quiet"
+                      onClick={() => onOpenSource(alert.source_id as string)}
+                    >
+                      Kaynağı aç
+                    </button>
+                  ) : alert.radar_id !== null &&
+                    alert.radar_id !== undefined &&
+                    onOpenRadar !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn quiet"
+                      onClick={() => onOpenRadar(alert.radar_id as string)}
+                    >
+                      Radarı aç
+                    </button>
+                  ) : null}
+
+                  {isUnread ? (
+                    <button
+                      type="button"
+                      className="btn quiet alert-read-btn"
+                      disabled={isMutating}
+                      onClick={() =>
+                        invokeCallbackSafely(onMarkRead(alert.alert_id))
+                      }
+                    >
+                      Okundu
+                    </button>
+                  ) : (
+                    <span className="alert-read-state">
+                      <CheckCircleIcon />
+                      <span>Okundu</span>
+                    </span>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {hasMore ? (
+        <div className="alerts-footer">
+          <div className="load-more">
+            <button
+              type="button"
+              className="btn quiet"
+              disabled={loadingMore}
+              aria-busy={loadingMore}
+              onClick={() => invokeCallbackSafely(onLoadMore())}
+            >
+              {loadingMore ? "Yükleniyor…" : "Daha fazla yükle"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
