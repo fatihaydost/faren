@@ -31,13 +31,18 @@ def _isolate_non_live_llm_tests_from_host_secrets(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Isolate non-``llm_live`` tests from host OPENROUTER_API_KEY and ~/.config/faren/.env."""
+    """Isolate non-``llm_live`` tests from host OPENROUTER_API_KEY and the secrets ``.env``."""
     if request.node.get_closest_marker("llm_live") is None:
         import faren.api.app as api_app_mod
-        from faren.llm.model_config import OPENROUTER_API_KEY_ENV
+        import faren.llm.model_config as model_config_mod
+        from faren.llm.model_config import FAREN_SECRETS_PATH_ENV, OPENROUTER_API_KEY_ENV
 
         monkeypatch.delenv(OPENROUTER_API_KEY_ENV, raising=False)
+        monkeypatch.delenv(FAREN_SECRETS_PATH_ENV, raising=False)
         monkeypatch.setattr(api_app_mod, "DEFAULT_SECRETS_ENV_PATH", _DISABLED_SECRETS_ENV_PATH)
+        monkeypatch.setattr(
+            model_config_mod, "DEFAULT_SECRETS_ENV_PATH", _DISABLED_SECRETS_ENV_PATH
+        )
 
 
 class _SkipTracker:

@@ -41,6 +41,7 @@ FAREN_ALLOW_PAID_MODELS_ENV: str = "FAREN_ALLOW_PAID_MODELS"
 OPENROUTER_API_KEY_ENV: str = "OPENROUTER_API_KEY"
 DEFAULT_OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
 DEFAULT_SECRETS_ENV_PATH: Path = Path("~/.config/faren/.env")
+FAREN_SECRETS_PATH_ENV: str = "FAREN_SECRETS_PATH"
 
 DEFAULT_FREE_PRIMARY_MODEL: str = "meta/muse-ember-1.1:free"
 DEFAULT_FREE_SECONDARY_MODEL: str = "nvidia/nemotron-3.5-super-vl:free"
@@ -688,13 +689,31 @@ def _parse_dotenv_value(raw_value: str) -> str:
     return without_comment.strip()
 
 
+def resolve_secrets_env_path(
+    *,
+    env: Mapping[str, str] | None = None,
+    default: Path | None = None,
+) -> Path:
+    """Return the secrets ``.env`` path: ``FAREN_SECRETS_PATH`` if set, else ``default``.
+
+    ``default`` falls back to :data:`DEFAULT_SECRETS_ENV_PATH` (looked up at call time).
+    """
+    effective_env: Mapping[str, str] = os.environ if env is None else env
+    override = effective_env.get(FAREN_SECRETS_PATH_ENV)
+    if isinstance(override, str) and override.strip():
+        return Path(override.strip())
+    return default if default is not None else DEFAULT_SECRETS_ENV_PATH
+
+
 def load_openrouter_api_key(
     *,
     env: Mapping[str, str] | None = None,
-    secrets_path: Path = DEFAULT_SECRETS_ENV_PATH,
+    secrets_path: Path | None = None,
 ) -> str | None:
     """Read ``OPENROUTER_API_KEY`` from ``env``/``os.environ`` or a ``.env`` file safely.
 
+    When ``secrets_path`` is omitted, the file location comes from ``FAREN_SECRETS_PATH``
+    (if set and non-blank) or :data:`DEFAULT_SECRETS_ENV_PATH`.
     Never prints, logs, or mutates ``os.environ``. Returns ``None`` if unset or missing.
     """
     effective_env: Mapping[str, str] = os.environ if env is None else env
@@ -702,6 +721,8 @@ def load_openrouter_api_key(
     if isinstance(env_value, str) and env_value.strip():
         return env_value.strip()
 
+    if secrets_path is None:
+        secrets_path = resolve_secrets_env_path(env=effective_env)
     resolved_path = Path(secrets_path).expanduser()
     if not resolved_path.is_file():
         return None
@@ -730,6 +751,7 @@ __all__ = [
     "DEFAULT_OPENROUTER_BASE_URL",
     "DEFAULT_SECRETS_ENV_PATH",
     "FAREN_ALLOW_PAID_MODELS_ENV",
+    "FAREN_SECRETS_PATH_ENV",
     "OPENROUTER_API_KEY_ENV",
     "ModelConfigRepository",
     "ModelConfigRow",
@@ -739,4 +761,5 @@ __all__ = [
     "is_loopback_base_url",
     "is_openrouter_host",
     "load_openrouter_api_key",
+    "resolve_secrets_env_path",
 ]

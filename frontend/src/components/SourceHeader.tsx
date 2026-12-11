@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { useLocale, type Locale } from "../i18n";
 import {
   formatDisplayUrl,
   formatTimestampTr,
@@ -30,8 +31,11 @@ export interface SourceHeaderProps {
   readonly now?: Date;
 }
 
-function renderHealthIndicator(healthState: HealthState): ReactNode {
-  const label = getHealthLabelTr(healthState);
+function renderHealthIndicator(
+  healthState: HealthState,
+  locale: Locale,
+): ReactNode {
+  const label = getHealthLabelTr(healthState, locale);
 
   switch (healthState) {
     case "healthy":
@@ -61,8 +65,11 @@ function renderHealthIndicator(healthState: HealthState): ReactNode {
   }
 }
 
-function renderGraduationIndicator(detail: SourceDetailDTO): ReactNode | null {
-  const label = getGraduationBadgeLabelTr(detail);
+function renderGraduationIndicator(
+  detail: SourceDetailDTO,
+  locale: Locale,
+): ReactNode | null {
+  const label = getGraduationBadgeLabelTr(detail, locale);
   if (label === null) {
     return null;
   }
@@ -121,7 +128,11 @@ function renderGraduationIndicator(detail: SourceDetailDTO): ReactNode | null {
     );
   }
 
-  if (label === "Yeniden inceleme gerekli") {
+  if (
+    detail.schema_locked === true ||
+    (detail.active_spec_version !== null &&
+      detail.active_spec_version !== undefined)
+  ) {
     return (
       <span
         className="st grad grad--warn"
@@ -148,6 +159,7 @@ export function SourceHeader({
   onTriggerRun,
   now,
 }: SourceHeaderProps) {
+  const { locale, tx } = useLocale();
   const lastRunAt =
     typeof detail.last_run_at === "string" &&
     detail.last_run_at.trim().length > 0
@@ -166,11 +178,11 @@ export function SourceHeader({
   const displayUrl =
     formatDisplayUrl(detail.seed_url) || detail.seed_url.trim();
 
-  const graduationIndicator = renderGraduationIndicator(detail);
+  const graduationIndicator = renderGraduationIndicator(detail, locale);
   const runFailureLabel =
     operationalState.runFailure?.status === "sandbox_unavailable"
-      ? "Sandbox erişilemiyor"
-      : "Kontrol başarısız";
+      ? tx("Sandbox erişilemiyor", "Sandbox unavailable")
+      : tx("Kontrol başarısız", "Check failed");
   const showRunButton = detail.graduation_state !== "exploring";
   const isRepairBlockingRun =
     detail.health_state === "confirmed_drift" ||
@@ -204,13 +216,13 @@ export function SourceHeader({
 
           {lastRunAt !== null ? (
             <span>
-              Son kontrol{" "}
+              {tx("Son kontrol", "Last check")}{" "}
               <time dateTime={lastRunAt}>
-                {formatTimestampTr(lastRunAt, now)}
+                {formatTimestampTr(lastRunAt, now, locale)}
               </time>
             </span>
           ) : (
-            <span>Henüz kontrol edilmedi</span>
+            <span>{tx("Henüz kontrol edilmedi", "Not checked yet")}</span>
           )}
 
           {hasRunOrBaseline ? (
@@ -230,7 +242,7 @@ export function SourceHeader({
               <span className="sep" aria-hidden="true">
                 ·
               </span>
-              {renderHealthIndicator(detail.health_state)}
+              {renderHealthIndicator(detail.health_state, locale)}
 
               {showStaleBadge ? (
                 <>
@@ -239,7 +251,7 @@ export function SourceHeader({
                   </span>
                   <span className="st warn">
                     <ClockIcon />
-                    <span>Bayat</span>
+                    <span>{tx("Bayat", "Stale")}</span>
                   </span>
                 </>
               ) : null}
@@ -266,7 +278,11 @@ export function SourceHeader({
           aria-busy={isRunning}
         >
           <RefreshIcon className={isRunning ? "spin" : undefined} />
-          <span>{isRunning ? "Kontrol ediliyor…" : "Şimdi kontrol et"}</span>
+          <span>
+            {isRunning
+              ? tx("Kontrol ediliyor…", "Checking…")
+              : tx("Şimdi kontrol et", "Check now")}
+          </span>
         </button>
       ) : null}
     </div>

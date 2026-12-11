@@ -8,11 +8,13 @@ import type {
   FeedbackDTO,
 } from "../api/sourcesClient";
 import { makeFeedbackKey } from "../hooks/useRadarsAndAlerts";
-import { formatTimestampTr } from "../lib/format";
+import { type Locale, useLocale } from "../i18n";
+import { formatCount, formatTimestampTr } from "../lib/format";
 import {
   formatAlertSeverity,
   formatBriefProvenance,
   isSafeHttpUrl,
+  localizeProbationBadge,
 } from "../lib/recordView";
 import { FeedbackControls } from "./FeedbackControls";
 import {
@@ -46,10 +48,6 @@ export interface BriefCardProps {
 
 const MAX_VISIBLE_BRIEF_ITEMS = 15;
 
-const TR_INT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
-
 function sanitizeBadgeText(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
     return null;
@@ -58,8 +56,11 @@ function sanitizeBadgeText(value: string | null | undefined): string | null {
   return normalized.length > 0 ? normalized : null;
 }
 
-function renderPriorityBadge(priority: AlertSeverity): ReactNode {
-  const label = formatAlertSeverity(priority);
+function renderPriorityBadge(
+  priority: AlertSeverity,
+  locale: Locale,
+): ReactNode {
+  const label = formatAlertSeverity(priority, locale);
 
   switch (priority) {
     case "high":
@@ -86,12 +87,13 @@ function renderPriorityBadge(priority: AlertSeverity): ReactNode {
   }
 }
 
-function formatScorePercent(score: number): string | null {
+function formatScorePercent(score: number, locale: Locale): string | null {
   if (!Number.isFinite(score)) {
     return null;
   }
   const clamped = Math.max(0, Math.min(1, score));
-  return `%${TR_INT_FORMATTER.format(Math.round(clamped * 100))}`;
+  const percent = formatCount(Math.round(clamped * 100), locale);
+  return locale === "en" ? `${percent}%` : `%${percent}`;
 }
 
 function resolveItemTitle(item: BriefItemScoreDTO): string {
@@ -113,8 +115,12 @@ export function BriefCard({
   onSelectSource,
   now,
 }: BriefCardProps) {
-  const provenance = formatBriefProvenance(brief);
-  const probationBadge = sanitizeBadgeText(brief.probation_badge);
+  const { locale, tx } = useLocale();
+  const provenance = formatBriefProvenance(brief, locale);
+  const probationBadge = localizeProbationBadge(
+    sanitizeBadgeText(brief.probation_badge),
+    locale,
+  );
   const uniqueSourceIds = Array.from(new Set(brief.source_ids));
   const isMissingSourceId =
     brief.source_id === null || brief.source_id === undefined;
@@ -126,8 +132,8 @@ export function BriefCard({
     (brief.radar_id !== null &&
     brief.radar_id !== undefined &&
     isMissingSourceId
-      ? "Radar Özeti"
-      : "Değişiklik Özeti");
+      ? tx("Radar Özeti", "Radar summary")
+      : tx("Değişiklik Özeti", "Change summary"));
 
   const visibleItems = brief.items.slice(0, MAX_VISIBLE_BRIEF_ITEMS);
   const hiddenCount = Math.max(0, brief.items.length - visibleItems.length);
@@ -170,12 +176,12 @@ export function BriefCard({
         </div>
 
         <time className="brief-time num" dateTime={brief.created_at}>
-          {formatTimestampTr(brief.created_at, now)}
+          {formatTimestampTr(brief.created_at, now, locale)}
         </time>
       </header>
 
       {isCrossSource && sourceNamesById !== undefined ? (
-        <div className="brief-sources" aria-label="Özetlenen kaynaklar">
+        <div className="brief-sources" aria-label={tx("Özetlenen kaynaklar", "Summarized sources")}>
           {uniqueSourceIds.map((sourceId) => {
             const label = sourceNamesById[sourceId] ?? sourceId;
             if (onSelectSource !== undefined) {
@@ -201,7 +207,10 @@ export function BriefCard({
 
       {brief.status === "pending" ? (
         <p className="brief-pending" role="status" aria-live="polite">
-          Değişiklikler kaydedildi; kısa özet birazdan burada görünür.
+          {tx(
+            "Değişiklikler kaydedildi; kısa özet birazdan burada görünür.",
+            "Changes saved; a short summary will appear here shortly.",
+          )}
         </p>
       ) : (
         <>
@@ -214,7 +223,7 @@ export function BriefCard({
           ) : null}
 
           {visibleItems.length > 0 ? (
-            <ul className="brief-items" aria-label="Öne çıkan değişiklikler">
+            <ul className="brief-items" aria-label={tx("Öne çıkan değişiklikler", "Top changes")}>
               {visibleItems.map((item, index) => {
                 const displayTitle = resolveItemTitle(item);
                 const safeUrl =
@@ -223,7 +232,7 @@ export function BriefCard({
                   isSafeHttpUrl(item.url)
                     ? item.url
                     : null;
-                const scoreText = formatScorePercent(item.score);
+                const scoreText = formatScorePercent(item.score, locale);
                 const sourceName =
                   isCrossSource && sourceNamesById !== undefined
                     ? (sourceNamesById[item.source_id] ?? null)
@@ -243,7 +252,7 @@ export function BriefCard({
                   >
                     <div className="brief-item-head">
                       <div className="brief-item-badges">
-                        {renderPriorityBadge(item.priority)}
+                        {renderPriorityBadge(item.priority, locale)}
                         {scoreText !== null ? (
                           <span className="brief-item-score num">
                             {scoreText}
@@ -302,7 +311,10 @@ export function BriefCard({
 
           {hiddenCount > 0 ? (
             <p className="brief-overflow num">
-              +{TR_INT_FORMATTER.format(hiddenCount)} değişiklik daha
+              {tx(
+                `+${formatCount(hiddenCount, locale)} değişiklik daha`,
+                `+${formatCount(hiddenCount, locale)} more ${hiddenCount === 1 ? "change" : "changes"}`,
+              )}
             </p>
           ) : null}
         </>

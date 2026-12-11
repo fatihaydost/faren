@@ -10,6 +10,8 @@ import {
 
 import type { components } from "../api/generated";
 import type { ConnectionStatus } from "../api/sseClient";
+import { useLocale, type Locale } from "../i18n";
+import { formatCount } from "../lib/format";
 import {
   formatScheduleInterval,
   getConnectionStatusLabelTr,
@@ -73,25 +75,32 @@ interface SourceSidebarMeta {
   readonly sublabel: string;
 }
 
-const TR_COUNT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
-
-function formatRecordCountTr(count: number): string {
-  return `${TR_COUNT_FORMATTER.format(count)} kayıt`;
+function formatRecordCount(count: number, locale: Locale): string {
+  const num = formatCount(count, locale);
+  if (locale === "en") {
+    return `${num} ${count === 1 ? "record" : "records"}`;
+  }
+  return `${num} kayıt`;
 }
 
-function formatRadarSublabel(radar: RadarSummaryDTO): string {
-  const countPart = `${TR_COUNT_FORMATTER.format(radar.member_count)} kaynak`;
+function formatRadarSublabel(radar: RadarSummaryDTO, locale: Locale): string {
+  const memberNum = formatCount(radar.member_count, locale);
+  const countPart =
+    locale === "en"
+      ? `${memberNum} ${radar.member_count === 1 ? "source" : "sources"}`
+      : `${memberNum} kaynak`;
   const isPaused = radar.status === "paused" || !radar.enabled;
   if (isPaused) {
-    return `${countPart} · Duraklatıldı`;
+    return `${countPart} · ${locale === "en" ? "Paused" : "Duraklatıldı"}`;
   }
   if (radar.batch_running) {
-    return `${countPart} · Kontrol sürüyor`;
+    return `${countPart} · ${locale === "en" ? "Checking…" : "Kontrol sürüyor"}`;
   }
   if (radar.unread_alert_count > 0) {
-    return `${countPart} · ${TR_COUNT_FORMATTER.format(radar.unread_alert_count)} yeni uyarı`;
+    const unreadNum = formatCount(radar.unread_alert_count, locale);
+    return locale === "en"
+      ? `${countPart} · ${unreadNum} new ${radar.unread_alert_count === 1 ? "alert" : "alerts"}`
+      : `${countPart} · ${unreadNum} yeni uyarı`;
   }
   return countPart;
 }
@@ -99,20 +108,32 @@ function formatRadarSublabel(radar: RadarSummaryDTO): string {
 function appendScheduleSuffix(
   baseSublabel: string,
   source: SourceSummaryDTO,
+  locale: Locale,
 ): string {
   if (!source.schedule_enabled) {
     return baseSublabel;
   }
-  const intervalLabel = formatScheduleInterval(source.schedule_interval_s);
+  const intervalLabel = formatScheduleInterval(
+    source.schedule_interval_s,
+    locale,
+  );
   if (intervalLabel === "—") {
     return baseSublabel;
   }
-  return `${baseSublabel} · Her ${intervalLabel}`;
+  return locale === "en"
+    ? `${baseSublabel} · Every ${intervalLabel}`
+    : `${baseSublabel} · Her ${intervalLabel}`;
 }
 
-function getSourceSidebarMeta(source: SourceSummaryDTO): SourceSidebarMeta {
+function getSourceSidebarMeta(
+  source: SourceSummaryDTO,
+  locale: Locale,
+): SourceSidebarMeta {
+  const staleSuffix = locale === "en" ? "stale" : "bayat";
   if (source.graduation_state === "exploring") {
-    const label = getGraduationBadgeLabelTr(source) ?? "İnceleme bekleniyor";
+    const label =
+      getGraduationBadgeLabelTr(source, locale) ??
+      (locale === "en" ? "Pending inspection" : "İnceleme bekleniyor");
     if (source.latest_explore_state === "awaiting_approval") {
       return {
         tone: "attention",
@@ -134,7 +155,10 @@ function getSourceSidebarMeta(source: SourceSummaryDTO): SourceSidebarMeta {
         sublabel: label,
       };
     }
-    if (label === "Yeniden inceleme gerekli") {
+    if (
+      source.active_spec_version !== null &&
+      source.active_spec_version !== undefined
+    ) {
       return {
         tone: "warn",
         iconKind: "triangle",
@@ -152,37 +176,39 @@ function getSourceSidebarMeta(source: SourceSummaryDTO): SourceSidebarMeta {
     return {
       tone: "bad",
       iconKind: "octagon",
-      sublabel: getHealthLabelTr("needs_attention"),
+      sublabel: getHealthLabelTr("needs_attention", locale),
     };
   }
 
   if (source.health_state === "suspect") {
-    const label = getHealthLabelTr("suspect");
+    const label = getHealthLabelTr("suspect", locale);
     return {
       tone: "warn",
       iconKind: "triangle",
-      sublabel: source.is_stale ? `${label} · bayat` : label,
+      sublabel: source.is_stale ? `${label} · ${staleSuffix}` : label,
     };
   }
 
   if (source.health_state !== "healthy") {
-    const label = getHealthLabelTr(source.health_state);
+    const label = getHealthLabelTr(source.health_state, locale);
     return {
       tone: "warn",
       iconKind: "triangle",
-      sublabel: source.is_stale ? `${label} · bayat` : label,
+      sublabel: source.is_stale ? `${label} · ${staleSuffix}` : label,
     };
   }
 
   if (source.last_run_status === "sandbox_unavailable") {
     const hasKnownRecords =
       source.baseline_established || source.active_record_count > 0;
+    const sbLabel =
+      locale === "en" ? "Sandbox unavailable" : "Sandbox erişilemiyor";
     return {
       tone: "warn",
       iconKind: "triangle",
       sublabel: hasKnownRecords
-        ? `Sandbox erişilemiyor · ${formatRecordCountTr(source.active_record_count)}`
-        : "Sandbox erişilemiyor",
+        ? `${sbLabel} · ${formatRecordCount(source.active_record_count, locale)}`
+        : sbLabel,
     };
   }
 
@@ -195,32 +221,36 @@ function getSourceSidebarMeta(source: SourceSummaryDTO): SourceSidebarMeta {
     const failureLabel =
       source.last_run_status === "fetch_error" &&
       source.consecutive_fetch_errors > 0
-        ? `Erişim hatası (${TR_COUNT_FORMATTER.format(source.consecutive_fetch_errors)})`
-        : "Kontrol başarısız";
+        ? locale === "en"
+          ? `Fetch error (${formatCount(source.consecutive_fetch_errors, locale)})`
+          : `Erişim hatası (${formatCount(source.consecutive_fetch_errors, locale)})`
+        : locale === "en"
+          ? "Check failed"
+          : "Kontrol başarısız";
     return {
       tone: "warn",
       iconKind: "triangle",
       sublabel: hasKnownRecords
-        ? `${failureLabel} · ${formatRecordCountTr(source.active_record_count)}`
+        ? `${failureLabel} · ${formatRecordCount(source.active_record_count, locale)}`
         : failureLabel,
     };
   }
 
   if (source.graduation_state === "probation") {
     const probLabel =
-      getGraduationBadgeLabelTr(source) ??
-      `Doğrulama ${source.probation_verified_runs}/${source.probation_required_runs}`;
+      getGraduationBadgeLabelTr(source, locale) ??
+      `${locale === "en" ? "Verifying" : "Doğrulama"} ${source.probation_verified_runs}/${source.probation_required_runs}`;
     const isPreFirstRunProbation =
       !source.baseline_established &&
       (source.last_run_at === null || source.last_run_at === undefined) &&
       source.active_record_count === 0;
     const baseSublabel = isPreFirstRunProbation
       ? probLabel
-      : `${probLabel} · ${formatRecordCountTr(source.active_record_count)}`;
+      : `${probLabel} · ${formatRecordCount(source.active_record_count, locale)}`;
     return {
       tone: "info",
       iconKind: "shield",
-      sublabel: appendScheduleSuffix(baseSublabel, source),
+      sublabel: appendScheduleSuffix(baseSublabel, source, locale),
     };
   }
 
@@ -231,7 +261,11 @@ function getSourceSidebarMeta(source: SourceSummaryDTO): SourceSidebarMeta {
     return {
       tone: "idle",
       iconKind: "clock",
-      sublabel: appendScheduleSuffix("Henüz kontrol edilmedi", source),
+      sublabel: appendScheduleSuffix(
+        locale === "en" ? "Not checked yet" : "Henüz kontrol edilmedi",
+        source,
+        locale,
+      ),
     };
   }
 
@@ -239,8 +273,9 @@ function getSourceSidebarMeta(source: SourceSummaryDTO): SourceSidebarMeta {
     tone: "ok",
     iconKind: "check",
     sublabel: appendScheduleSuffix(
-      `${getHealthLabelTr("healthy")} · ${formatRecordCountTr(source.active_record_count)}`,
+      `${getHealthLabelTr("healthy", locale)} · ${formatRecordCount(source.active_record_count, locale)}`,
       source,
+      locale,
     ),
   };
 }
@@ -302,6 +337,7 @@ export function AppShell({
   onOpenAlerts,
   children,
 }: AppShellProps) {
+  const { locale, setLocale, tx } = useLocale();
   const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
   const listboxId = useId();
   const radarsListboxId = useId();
@@ -326,8 +362,10 @@ export function AppShell({
     onOpenCreateRadar !== undefined || radars.length > 0;
   const alertsAriaLabel =
     safeUnreadAlerts > 0
-      ? `Uyarılar, ${TR_COUNT_FORMATTER.format(safeUnreadAlerts)} okunmamış`
-      : "Uyarılar";
+      ? locale === "en"
+        ? `Alerts, ${formatCount(safeUnreadAlerts, locale)} unread`
+        : `Uyarılar, ${formatCount(safeUnreadAlerts, locale)} okunmamış`
+      : tx("Uyarılar", "Alerts");
 
   const activeSource =
     selectedSourceId !== null
@@ -342,19 +380,19 @@ export function AppShell({
   const mobileSwitchLabel = (() => {
     switch (resolvedView) {
       case "alerts":
-        return "Web Uyarıları";
+        return tx("Web Uyarıları", "Web Alerts");
       case "create-radar":
-        return "Yeni radar ekle";
+        return tx("Yeni radar ekle", "Add new radar");
       case "create-source":
-        return "Yeni kaynak ekle";
+        return tx("Yeni kaynak ekle", "Add new source");
       case "radar":
-        return activeRadar?.name ?? "Radarlar";
+        return activeRadar?.name ?? tx("Radarlar", "Radars");
       case "source":
-        return activeSource?.name ?? "Kaynaklar";
+        return activeSource?.name ?? tx("Kaynaklar", "Sources");
     }
   })();
 
-  const connectionLabel = getConnectionStatusLabelTr(sseStatus);
+  const connectionLabel = getConnectionStatusLabelTr(sseStatus, locale);
   const connectionClassName = getConnectionClassName(sseStatus);
 
   const closeSwitcher = useCallback((restoreFocus: boolean): void => {
@@ -614,11 +652,11 @@ export function AppShell({
   return (
     <>
       <a className="skip-link" href="#main-content">
-        İçeriğe geç
+        {tx("İçeriğe geç", "Skip to content")}
       </a>
 
       <div className="shell">
-        <aside className="sidebar" aria-label="Kaynaklar">
+        <aside className="sidebar" aria-label={tx("Kaynaklar", "Sources")}>
           <div className="brand">
             <picture>
               <source
@@ -636,7 +674,7 @@ export function AppShell({
 
           {showRadarsSection ? (
             <div className="sidebar-section sidebar-section--radars">
-              <p className="nav-label">Radarlar</p>
+              <p className="nav-label">{tx("Radarlar", "Radars")}</p>
 
               {onOpenCreateRadar !== undefined ? (
                 <button
@@ -652,13 +690,18 @@ export function AppShell({
                   onClick={onOpenCreateRadar}
                 >
                   <PlusIcon />
-                  <span>Radar ekle</span>
+                  <span>{tx("Radar ekle", "Add radar")}</span>
                 </button>
               ) : null}
 
-              <nav className="nav nav--radars" aria-label="Radarlar">
+              <nav
+                className="nav nav--radars"
+                aria-label={tx("Radarlar", "Radars")}
+              >
                 {radars.length === 0 ? (
-                  <p className="nav-empty">Henüz radar yok</p>
+                  <p className="nav-empty">
+                    {tx("Henüz radar yok", "No radars yet")}
+                  </p>
                 ) : (
                   radars.map((radar) => {
                     const isSelected =
@@ -666,7 +709,7 @@ export function AppShell({
                       radar.radar_id === selectedRadarId;
                     const isPaused = radar.status === "paused" || !radar.enabled;
                     const hasUnread = radar.unread_alert_count > 0;
-                    const sublabel = formatRadarSublabel(radar);
+                    const sublabel = formatRadarSublabel(radar, locale);
 
                     return (
                       <button
@@ -716,7 +759,7 @@ export function AppShell({
               showRadarsSection ? "nav-label nav-label--section" : "nav-label"
             }
           >
-            Kaynaklar
+            {tx("Kaynaklar", "Sources")}
           </p>
 
           {onStartCreate !== undefined ? (
@@ -733,19 +776,21 @@ export function AppShell({
               onClick={onStartCreate}
             >
               <PlusIcon />
-              <span>Kaynak ekle</span>
+              <span>{tx("Kaynak ekle", "Add source")}</span>
             </button>
           ) : null}
 
-          <nav className="nav" aria-label="İzlenen kaynaklar">
+          <nav className="nav" aria-label={tx("İzlenen kaynaklar", "Watched sources")}>
             {sources.length === 0 ? (
-              <p className="nav-empty">Henüz kaynak yok</p>
+              <p className="nav-empty">
+                {tx("Henüz kaynak yok", "No sources yet")}
+              </p>
             ) : (
               sources.map((source) => {
                 const isSelected =
                   resolvedView === "source" &&
                   source.source_id === selectedSourceId;
-                const meta = getSourceSidebarMeta(source);
+                const meta = getSourceSidebarMeta(source, locale);
 
                 return (
                   <button
@@ -819,7 +864,7 @@ export function AppShell({
                   {radars.length > 0 ? (
                     <>
                       <p id={radarsLabelId} className="mbar-section-label">
-                        Radarlar
+                        {tx("Radarlar", "Radars")}
                       </p>
                       <div
                         id={radarsListboxId}
@@ -878,7 +923,7 @@ export function AppShell({
                                       : "mt num"
                                   }
                                 >
-                                  {formatRadarSublabel(radar)}
+                                  {formatRadarSublabel(radar, locale)}
                                 </span>
                               </span>
                             </button>
@@ -886,7 +931,7 @@ export function AppShell({
                         })}
                       </div>
                       <p className="mbar-section-label mbar-section-label--sources">
-                        Kaynaklar
+                        {tx("Kaynaklar", "Sources")}
                       </p>
                     </>
                   ) : null}
@@ -895,15 +940,17 @@ export function AppShell({
                     <div
                       id={listboxId}
                       role="region"
-                      aria-label="İzlenen kaynaklar"
+                      aria-label={tx("İzlenen kaynaklar", "Watched sources")}
                     >
-                      <p className="mbar-menu-empty">Henüz kaynak yok</p>
+                      <p className="mbar-menu-empty">
+                        {tx("Henüz kaynak yok", "No sources yet")}
+                      </p>
                     </div>
                   ) : (
                     <div
                       id={listboxId}
                       role="listbox"
-                      aria-label="İzlenen kaynaklar"
+                      aria-label={tx("İzlenen kaynaklar", "Watched sources")}
                       className="mbar-listbox"
                       onKeyDown={handleListboxKeyDown}
                     >
@@ -911,7 +958,7 @@ export function AppShell({
                         const isSelected =
                           resolvedView === "source" &&
                           source.source_id === selectedSourceId;
-                        const meta = getSourceSidebarMeta(source);
+                        const meta = getSourceSidebarMeta(source, locale);
 
                         return (
                           <button
@@ -963,7 +1010,7 @@ export function AppShell({
                           onClick={handleMobileCreateRadar}
                         >
                           <PlusIcon />
-                          <span>Radar ekle</span>
+                          <span>{tx("Radar ekle", "Add radar")}</span>
                         </button>
                       ) : null}
 
@@ -984,7 +1031,7 @@ export function AppShell({
                           onClick={handleMobileStartCreate}
                         >
                           <PlusIcon />
-                          <span>Kaynak ekle</span>
+                          <span>{tx("Kaynak ekle", "Add source")}</span>
                         </button>
                       ) : null}
                     </div>
@@ -992,6 +1039,19 @@ export function AppShell({
                 </div>
               ) : null}
             </div>
+
+            <button
+              type="button"
+              className="mbar-lang"
+              data-locale-toggle="mobile"
+              aria-label={tx(
+                "Dili İngilizce yap",
+                "Switch language to Turkish",
+              )}
+              onClick={() => setLocale(locale === "tr" ? "en" : "tr")}
+            >
+              {locale.toUpperCase()}
+            </button>
 
             {onOpenAlerts !== undefined ? (
               <button
@@ -1008,7 +1068,7 @@ export function AppShell({
                 <BellIcon />
                 {safeUnreadAlerts > 0 ? (
                   <span className="topbar-alerts-badge num" aria-hidden="true">
-                    {TR_COUNT_FORMATTER.format(safeUnreadAlerts)}
+                    {formatCount(safeUnreadAlerts, locale)}
                   </span>
                 ) : null}
               </button>
@@ -1027,16 +1087,16 @@ export function AppShell({
           <header className="topbar">
             <div className="crumb">
               {resolvedView === "alerts" ? (
-                <b>Web Uyarıları</b>
+                <b>{tx("Web Uyarıları", "Web Alerts")}</b>
               ) : resolvedView === "create-radar" ? (
                 <>
-                  <span>Radarlar</span>
+                  <span>{tx("Radarlar", "Radars")}</span>
                   <span aria-hidden="true">/</span>
-                  <b>Yeni radar ekle</b>
+                  <b>{tx("Yeni radar ekle", "Add new radar")}</b>
                 </>
               ) : resolvedView === "radar" ? (
                 <>
-                  <span>Radarlar</span>
+                  <span>{tx("Radarlar", "Radars")}</span>
                   {activeRadar !== null ? (
                     <>
                       <span aria-hidden="true">/</span>
@@ -1046,11 +1106,11 @@ export function AppShell({
                 </>
               ) : (
                 <>
-                  <span>Kaynaklar</span>
+                  <span>{tx("Kaynaklar", "Sources")}</span>
                   {resolvedView === "create-source" ? (
                     <>
                       <span aria-hidden="true">/</span>
-                      <b>Yeni kaynak ekle</b>
+                      <b>{tx("Yeni kaynak ekle", "Add new source")}</b>
                     </>
                   ) : activeSource !== null ? (
                     <>
@@ -1063,6 +1123,39 @@ export function AppShell({
             </div>
 
             <span className="spacer" aria-hidden="true" />
+
+            <div
+              className="lang-switch"
+              role="group"
+              aria-label={tx("Dil seçimi", "Language")}
+            >
+              <button
+                type="button"
+                className={
+                  locale === "tr"
+                    ? "lang-switch-btn is-active"
+                    : "lang-switch-btn"
+                }
+                aria-pressed={locale === "tr"}
+                data-locale-btn="tr"
+                onClick={() => setLocale("tr")}
+              >
+                TR
+              </button>
+              <button
+                type="button"
+                className={
+                  locale === "en"
+                    ? "lang-switch-btn is-active"
+                    : "lang-switch-btn"
+                }
+                aria-pressed={locale === "en"}
+                data-locale-btn="en"
+                onClick={() => setLocale("en")}
+              >
+                EN
+              </button>
+            </div>
 
             {onOpenAlerts !== undefined ? (
               <button
@@ -1077,10 +1170,10 @@ export function AppShell({
                 onClick={onOpenAlerts}
               >
                 <BellIcon />
-                <span>Uyarılar</span>
+                <span>{tx("Uyarılar", "Alerts")}</span>
                 {safeUnreadAlerts > 0 ? (
                   <span className="topbar-alerts-badge num" aria-hidden="true">
-                    {TR_COUNT_FORMATTER.format(safeUnreadAlerts)}
+                    {formatCount(safeUnreadAlerts, locale)}
                   </span>
                 ) : null}
               </button>

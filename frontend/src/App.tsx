@@ -42,6 +42,8 @@ import {
   useSourceMonitor,
   type UseSourceMonitorOptions,
 } from "./hooks/useSourceMonitor";
+import { LocaleProvider, tx, useLocale } from "./i18n";
+import { formatCount } from "./lib/format";
 import {
   deriveLatestRunDiffs,
   deriveSourceOperationalState,
@@ -57,14 +59,6 @@ export interface AppProps extends UseSourceMonitorOptions {
 }
 
 const MAX_FALLBACK_ERROR_LENGTH = 240;
-
-const TR_COUNT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
-
-function formatTabCountTr(count: number): string {
-  return TR_COUNT_FORMATTER.format(count);
-}
 
 function sanitizeSingleLineError(message: string | null): string | null {
   if (typeof message !== "string") {
@@ -89,7 +83,8 @@ function sanitizeSingleLineError(message: string | null): string | null {
   return `${codePoints.slice(0, MAX_FALLBACK_ERROR_LENGTH - 1).join("")}…`;
 }
 
-export function App({ now, ...monitorOptions }: AppProps = {}) {
+function AppContent({ now, ...monitorOptions }: AppProps) {
+  const { locale } = useLocale();
   const sseEventHandlerRef = useRef<((event: SSEEvent) => void) | null>(null);
   const sseReconnectHandlerRef = useRef<(() => void) | null>(null);
   const externalOnSseEvent = monitorOptions.onSseEvent;
@@ -617,9 +612,19 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
             <WifiOffIcon />
             <div className="state-banner-body">
               <p>
-                <strong>Canlı güncelleme durdu.</strong> Tablo son kontrol
-                itibarıyla doğru. Bağlantı geri gelince liste baştan yüklenir,
-                arada kaçan değişiklik kaybolmaz.
+                {locale === "en" ? (
+                  <>
+                    <strong>Live updates paused.</strong> The table is accurate
+                    as of the last check. When the connection returns, the list
+                    reloads automatically so no changes are lost.
+                  </>
+                ) : (
+                  <>
+                    <strong>Canlı güncelleme durdu.</strong> Tablo son kontrol
+                    itibarıyla doğru. Bağlantı geri gelince liste baştan
+                    yüklenir, arada kaçan değişiklik kaybolmaz.
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -642,7 +647,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                 onClick={handleRefresh}
               >
                 <RefreshIcon />
-                <span>Tekrar dene</span>
+                <span>{tx("Tekrar dene", "Try again", locale)}</span>
               </button>
             </div>
           </div>
@@ -747,7 +752,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
             {renderFallbackBanners({ includeApiError: false })}
             <div className="workspace-status" role="status" aria-busy="true">
               <RefreshIcon className="spin" />
-              <span>Radar yükleniyor…</span>
+              <span>{tx("Radar yükleniyor…", "Loading radar…", locale)}</span>
             </div>
           </>
         );
@@ -776,7 +781,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                     }}
                   >
                     <RefreshIcon />
-                    <span>Tekrar dene</span>
+                    <span>{tx("Tekrar dene", "Try again", locale)}</span>
                   </button>
                 </div>
               </div>
@@ -793,8 +798,17 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
               <InboxIcon />
             </span>
             <p className="empty-state-body">
-              <strong>Seçili radar bulunamadı.</strong> Kenar çubuğundan başka
-              bir radar ya da kaynak seçebilirsiniz.
+              {locale === "en" ? (
+                <>
+                  <strong>Selected radar not found.</strong> Choose another
+                  radar or source from the sidebar.
+                </>
+              ) : (
+                <>
+                  <strong>Seçili radar bulunamadı.</strong> Kenar çubuğundan
+                  başka bir radar ya da kaynak seçebilirsiniz.
+                </>
+              )}
             </p>
             <div className="empty-state-actions">
               <button
@@ -802,7 +816,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                 className="btn quiet"
                 onClick={() => setActiveView("source")}
               >
-                Kaynaklara dön
+                {tx("Kaynaklara dön", "Back to sources", locale)}
               </button>
             </div>
           </div>
@@ -867,11 +881,15 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
           {!isExploring && latestBrief !== null ? (
             <section
               className="source-brief-section"
-              aria-label="Son değişiklik özeti"
+              aria-label={tx(
+                "Son değişiklik özeti",
+                "Latest change summary",
+                locale,
+              )}
             >
               <BriefCard
                 brief={latestBrief}
-                heading="Değişiklik Özeti"
+                heading={tx("Değişiklik Özeti", "Change Summary", locale)}
                 sourceNamesById={sourceNamesById}
                 feedbackByKey={feedbackByKey}
                 feedbackBusy={isMutatingFeedback}
@@ -890,8 +908,14 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                     onClick={() => setShowBriefHistory((prev) => !prev)}
                   >
                     {showBriefHistory
-                      ? "Önceki özetleri gizle"
-                      : `Önceki özetleri göster (${formatTabCountTr(olderBriefs.length)})`}
+                      ? tx(
+                          "Önceki özetleri gizle",
+                          "Hide previous summaries",
+                          locale,
+                        )
+                      : locale === "en"
+                        ? `Show previous summaries (${formatCount(olderBriefs.length, locale)})`
+                        : `Önceki özetleri göster (${formatCount(olderBriefs.length, locale)})`}
                   </button>
 
                   {showBriefHistory ? (
@@ -900,7 +924,11 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                         <BriefCard
                           key={brief.brief_id}
                           brief={brief}
-                          heading="Değişiklik Özeti"
+                          heading={tx(
+                            "Değişiklik Özeti",
+                            "Change Summary",
+                            locale,
+                          )}
                           sourceNamesById={sourceNamesById}
                           feedbackByKey={feedbackByKey}
                           feedbackBusy={isMutatingFeedback}
@@ -934,7 +962,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                     className="btn quiet"
                     onClick={clearFeedbackError}
                   >
-                    Kapat
+                    {tx("Kapat", "Dismiss", locale)}
                   </button>
                 </div>
               </div>
@@ -960,7 +988,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
               <div
                 className="tabs"
                 role="tablist"
-                aria-label="Kaynak görünümleri"
+                aria-label={tx("Kaynak görünümleri", "Source views", locale)}
               >
                 <button
                   ref={recordsTabRef}
@@ -974,9 +1002,9 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                   onClick={handleOpenRecords}
                   onKeyDown={handleTabKeyDown}
                 >
-                  <span>Kayıtlar</span>
+                  <span>{tx("Kayıtlar", "Records", locale)}</span>
                   <span className="tab-count num">
-                    {formatTabCountTr(recordsTotalCount)}
+                    {formatCount(recordsTotalCount, locale)}
                   </span>
                 </button>
 
@@ -992,9 +1020,9 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                   onClick={handleOpenChanges}
                   onKeyDown={handleTabKeyDown}
                 >
-                  <span>Değişiklikler</span>
+                  <span>{tx("Değişiklikler", "Changes", locale)}</span>
                   <span className="tab-count num">
-                    {formatTabCountTr(eventsTotalCount)}
+                    {formatCount(eventsTotalCount, locale)}
                   </span>
                 </button>
               </div>
@@ -1084,8 +1112,8 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
             <RefreshIcon className="spin" />
             <span>
               {isInitialLoading
-                ? "Veriler yükleniyor…"
-                : "Kaynak yükleniyor…"}
+                ? tx("Veriler yükleniyor…", "Loading data…", locale)
+                : tx("Kaynak yükleniyor…", "Loading source…", locale)}
             </span>
           </div>
         </>
@@ -1097,7 +1125,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
         <>
           <div className="page-head">
             <div className="grow">
-              <h1>Kaynaklar</h1>
+              <h1>{tx("Kaynaklar", "Sources", locale)}</h1>
             </div>
           </div>
 
@@ -1109,8 +1137,17 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                 <InboxIcon />
               </span>
               <p className="empty-state-body">
-                <strong>Henüz izlenen kaynak yok.</strong> Bir kaynak
-                eklendiğinde kayıtlar ve değişiklik akışı burada görünür.
+                {locale === "en" ? (
+                  <>
+                    <strong>No monitored sources yet.</strong> Once you add a
+                    source, its records and change feed will appear here.
+                  </>
+                ) : (
+                  <>
+                    <strong>Henüz izlenen kaynak yok.</strong> Bir kaynak
+                    eklendiğinde kayıtlar ve değişiklik akışı burada görünür.
+                  </>
+                )}
               </p>
               <div className="empty-state-actions">
                 <button
@@ -1119,7 +1156,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                   onClick={handleStartCreate}
                 >
                   <PlusIcon />
-                  <span>Kaynak ekle</span>
+                  <span>{tx("Kaynak ekle", "Add source", locale)}</span>
                 </button>
                 <button
                   type="button"
@@ -1127,7 +1164,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                   onClick={handleRefresh}
                 >
                   <RefreshIcon />
-                  <span>Yenile</span>
+                  <span>{tx("Yenile", "Refresh", locale)}</span>
                 </button>
               </div>
             </div>
@@ -1145,7 +1182,9 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       <>
         <div className="page-head">
           <div className="grow">
-            <h1>{activeSourceSummary?.name ?? "Kaynaklar"}</h1>
+            <h1>
+              {activeSourceSummary?.name ?? tx("Kaynaklar", "Sources", locale)}
+            </h1>
           </div>
         </div>
         {renderFallbackBanners()}
@@ -1174,6 +1213,14 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
     >
       {renderWorkspaceContent()}
     </AppShell>
+  );
+}
+
+export function App(props: AppProps = {}) {
+  return (
+    <LocaleProvider>
+      <AppContent {...props} />
+    </LocaleProvider>
   );
 }
 

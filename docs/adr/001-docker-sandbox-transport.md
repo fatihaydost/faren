@@ -3,8 +3,8 @@
 - **Status:** Accepted (Spike 1 Verified + Fable 5.2 `APPROVE` with R1–R3 hardening & M4 provisional notes)
 - **Date:** 2026-12-09
 - **Decision Scope:** Pre-M0 Spike 1 (`docs/spec/architecture.md` §3.2, §3.3, §6)
-- **Spike Branch:** `spike/01-docker-sandbox` (`<worktree>/spike/`)
-- **Verification Environment:** Linux (Arch, cgroup v2 / systemd driver), Docker `29.10.1`, x86_64 host CPU (12 threads), `15.35 GiB` RAM (`15,721 MiB`), `15.35 GiB` swap, Python `3.14.10` host / `3.12-slim` (Debian Trixie) containers.
+- **Spike Branch:** `spike/01-docker-sandbox` (`../faren-spike-1/spike/`)
+- **Verification Environment:** Linux (Arch, cgroup v2 / systemd driver), Docker `29.10.1`, 6-core / 12-thread x86_64 laptop CPU, `15.35 GiB` RAM (`15,721 MiB`), `15.35 GiB` swap, Python `3.14.10` host / `3.12-slim` (Debian Trixie) containers.
 
 ---
 
@@ -174,7 +174,7 @@ Root cause: Docker's default seccomp profile blocks unprivileged `clone(CLONE_NE
 
 Before accepting `--no-sandbox` in M4, run a **30-minute probe with Playwright's custom seccomp profile** (allowing `clone(CLONE_NEWUSER)` safely inside the container) to see if Chromium's internal sandbox can remain enabled without `--privileged`. If `--no-sandbox` remains necessary, **the Docker container + network isolation becomes the primary security boundary**, and M4 MUST enforce all controls below:
 
-1. **Dedicated isolated container (`faren-browser`):** Strictly separate from the host backend and from `faren-sandbox` extractor containers. Never mount `docker.sock`, host home directories, or `~/.config/` secrets.
+1. **Dedicated isolated container (`faren-browser`):** Strictly separate from the host backend and from `faren-sandbox` extractor containers. Never mount `docker.sock`, host home directories, or `~/.config/faren/` secrets.
 2. **Container-level kernel hardening:** `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only` rootfs, `--user 10001:10001`, `--log-driver=none`, bounded `--tmpfs /tmp:rw,nosuid,size=128m`, `--shm-size=256m` (with `--disable-dev-shm-usage`), `--memory=1g --memory-swap=1g`, `--cpus=1`.
 3. **Explicit `--pids-limit=256` (not `64`):** Live `docker stats` showed a single headless Chromium container rendering one page spawns **`86` PIDs/threads**. Setting `--pids-limit=64` would crash Chromium; `256` accommodates browser subprocesses while still blocking fork bombs.
 4. **Zero direct egress — `--internal` Docker network + host SSRF egress proxy + gateway negative test:** Attach `faren-browser` exclusively to a Docker `--internal` bridge and route 100% of Chromium egress through a host-side SSRF-validating proxy. **Mandatory M4 negative test:** because Docker `--internal` networks may still allow `INPUT` to host services bound on `0.0.0.0` via the bridge gateway IP, M4 must verify direct TCP from inside `faren-browser` to the gateway IP on host ports is blocked.

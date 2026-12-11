@@ -6,8 +6,13 @@ import type {
   RadarSummaryDTO,
 } from "../api/sourcesClient";
 import type { AlertsFilterUpdate } from "../hooks/useRadarsAndAlerts";
-import { formatTimestampTr } from "../lib/format";
-import { formatAlertSeverity, isSafeHttpUrl } from "../lib/recordView";
+import { type Locale, useLocale } from "../i18n";
+import { formatCount, formatTimestampTr } from "../lib/format";
+import {
+  formatAlertSeverity,
+  isSafeHttpUrl,
+  localizeProbationBadge,
+} from "../lib/recordView";
 import {
   AlertOctagonIcon,
   AlertTriangleIcon,
@@ -41,10 +46,6 @@ export interface AlertsPanelProps {
   readonly now?: Date;
 }
 
-const TR_INT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
-
 function invokeCallbackSafely(result: void | Promise<unknown>): void {
   if (result !== undefined && typeof result.then === "function") {
     void result.catch(() => undefined);
@@ -59,8 +60,11 @@ function sanitizeText(value: string | null | undefined): string | null {
   return normalized.length > 0 ? normalized : null;
 }
 
-function renderSeverityBadge(severity: AlertSeverity): ReactNode {
-  const label = formatAlertSeverity(severity);
+function renderSeverityBadge(
+  severity: AlertSeverity,
+  locale: Locale,
+): ReactNode {
+  const label = formatAlertSeverity(severity, locale);
 
   switch (severity) {
     case "high":
@@ -108,6 +112,7 @@ export function AlertsPanel({
   onClose,
   now,
 }: AlertsPanelProps) {
+  const { locale, isEn, tx } = useLocale();
   const headingId = useId();
   const radarSelectId = useId();
 
@@ -216,7 +221,7 @@ export function AlertsPanel({
       <header className="page-head alerts-head">
         <div className="grow">
           <div className="alerts-title-row">
-            <h1 id={headingId}>Web Uyarıları</h1>
+            <h1 id={headingId}>{tx("Web Uyarıları", "Web Alerts")}</h1>
             <span
               className={
                 safeUnreadCount > 0
@@ -225,7 +230,10 @@ export function AlertsPanel({
               }
               data-unread-count={safeUnreadCount}
             >
-              {TR_INT_FORMATTER.format(safeUnreadCount)} okunmamış
+              {tx(
+                `${formatCount(safeUnreadCount, locale)} okunmamış`,
+                `${formatCount(safeUnreadCount, locale)} unread`,
+              )}
             </span>
           </div>
         </div>
@@ -244,26 +252,26 @@ export function AlertsPanel({
             aria-busy={isMarkingAll}
             onClick={handleMarkAllRead}
           >
-            Tümünü okundu yap
+            {tx("Tümünü okundu yap", "Mark all as read")}
           </button>
 
           {onClose !== undefined ? (
             <button type="button" className="btn quiet" onClick={onClose}>
-              Kapat
+              {tx("Kapat", "Close")}
             </button>
           ) : null}
         </div>
       </header>
 
       <div className="alerts-toolbar">
-        <div className="seg" role="group" aria-label="Uyarı durumu filtresi">
+        <div className="seg" role="group" aria-label={tx("Uyarı durumu filtresi", "Alert status filter")}>
           <button
             type="button"
             className={!unreadOnly ? "seg-btn is-active" : "seg-btn"}
             aria-pressed={!unreadOnly}
             onClick={() => onFilterChange({ unreadOnly: false })}
           >
-            Tümü
+            {tx("Tümü", "All")}
           </button>
           <button
             type="button"
@@ -271,13 +279,13 @@ export function AlertsPanel({
             aria-pressed={unreadOnly}
             onClick={() => onFilterChange({ unreadOnly: true })}
           >
-            Okunmamış
+            {tx("Okunmamış", "Unread")}
           </button>
         </div>
 
         <div className="alerts-radar-filter">
           <label className="alerts-filter-label" htmlFor={radarSelectId}>
-            Radar filtresi
+            {tx("Radar filtresi", "Radar filter")}
           </label>
           <select
             id={radarSelectId}
@@ -291,7 +299,7 @@ export function AlertsPanel({
               });
             }}
           >
-            <option value="">Tüm radarlar</option>
+            <option value="">{tx("Tüm radarlar", "All radars")}</option>
             {radars.map((radar) => (
               <option key={radar.radar_id} value={radar.radar_id}>
                 {radar.name}
@@ -316,7 +324,7 @@ export function AlertsPanel({
 
       {isLoading && alerts.length === 0 ? (
         <p className="alerts-loading" role="status" aria-live="polite">
-          Uyarılar yükleniyor…
+          {tx("Uyarılar yükleniyor…", "Loading alerts…")}
         </p>
       ) : alerts.length === 0 ? (
         <div
@@ -327,7 +335,26 @@ export function AlertsPanel({
             <BellIcon />
           </span>
           <p className="empty-state-body">
-            {unreadOnly ? (
+            {isEn ? (
+              unreadOnly ? (
+                hasMore ? (
+                  <>
+                    <strong>No unread alerts left on this page;</strong> you
+                    can load more.
+                  </>
+                ) : (
+                  <>
+                    <strong>No unread alerts left.</strong> You have reviewed
+                    every recent change alert.
+                  </>
+                )
+              ) : (
+                <>
+                  <strong>No alerts yet.</strong> When a confirmed change is
+                  spotted on a monitored source, it shows up here.
+                </>
+              )
+            ) : unreadOnly ? (
               hasMore ? (
                 <>
                   <strong>Bu sayfada okunmamış uyarı kalmadı;</strong> daha
@@ -348,11 +375,14 @@ export function AlertsPanel({
           </p>
         </div>
       ) : (
-        <ul className="alerts-list" aria-label="Web uyarıları listesi">
+        <ul className="alerts-list" aria-label={tx("Web uyarıları listesi", "Web alerts list")}>
           {alerts.map((alert) => {
             const isUnread =
               alert.read_at === null || alert.read_at === undefined;
-            const probationBadge = sanitizeText(alert.probation_badge);
+            const probationBadge = localizeProbationBadge(
+              sanitizeText(alert.probation_badge),
+              locale,
+            );
             const radarName =
               alert.radar_id !== null && alert.radar_id !== undefined
                 ? (radarNameById.get(alert.radar_id) ?? null)
@@ -387,11 +417,11 @@ export function AlertsPanel({
                           className="alert-unread-dot"
                           aria-hidden="true"
                         />
-                        <span>Yeni</span>
+                        <span>{tx("Yeni", "New")}</span>
                       </span>
                     ) : null}
 
-                    {renderSeverityBadge(alert.severity)}
+                    {renderSeverityBadge(alert.severity, locale)}
 
                     {radarName !== null ? (
                       <span className="alert-scope-chip">
@@ -416,7 +446,7 @@ export function AlertsPanel({
                   </div>
 
                   <time className="alert-time num" dateTime={alert.created_at}>
-                    {formatTimestampTr(alert.created_at, now)}
+                    {formatTimestampTr(alert.created_at, now, locale)}
                   </time>
                 </div>
 
@@ -455,7 +485,7 @@ export function AlertsPanel({
                       className="btn quiet"
                       onClick={() => onOpenSource(alert.source_id as string)}
                     >
-                      Kaynağı aç
+                      {tx("Kaynağı aç", "Open source")}
                     </button>
                   ) : alert.radar_id !== null &&
                     alert.radar_id !== undefined &&
@@ -465,7 +495,7 @@ export function AlertsPanel({
                       className="btn quiet"
                       onClick={() => onOpenRadar(alert.radar_id as string)}
                     >
-                      Radarı aç
+                      {tx("Radarı aç", "Open radar")}
                     </button>
                   ) : null}
 
@@ -484,14 +514,14 @@ export function AlertsPanel({
                           aria-busy={isAlertBusy}
                           onClick={() => handleMarkRead(alert.alert_id)}
                         >
-                          Okundu
+                          {tx("Okundu", "Mark as read")}
                         </button>
                       );
                     })()
                   ) : (
                     <span className="alert-read-state">
                       <CheckCircleIcon />
-                      <span>Okundu</span>
+                      <span>{tx("Okundu", "Read")}</span>
                     </span>
                   )}
                 </div>
@@ -511,7 +541,9 @@ export function AlertsPanel({
               aria-busy={loadingMore}
               onClick={() => invokeCallbackSafely(onLoadMore())}
             >
-              {loadingMore ? "Yükleniyor…" : "Daha fazla yükle"}
+              {loadingMore
+                ? tx("Yükleniyor…", "Loading…")
+                : tx("Daha fazla yükle", "Load more")}
             </button>
           </div>
         </div>

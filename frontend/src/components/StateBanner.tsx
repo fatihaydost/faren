@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 
+import { useLocale, type Locale } from "../i18n";
 import {
   canShowManualRepairButton,
   getHealthLabelTr,
@@ -83,6 +84,7 @@ function sanitizeSingleLineMessage(
 
 function renderManualRepairButton(
   repairControls: RepairBannerControls | null,
+  locale: Locale,
 ): ReactNode | null {
   if (repairControls === null || !repairControls.canTrigger) {
     return null;
@@ -97,7 +99,7 @@ function renderManualRepairButton(
       onClick={repairControls.onTrigger}
       data-action="trigger-repair"
     >
-      Otomatik onarımı dene
+      {locale === "en" ? "Try automatic repair" : "Otomatik onarımı dene"}
     </button>
   );
 }
@@ -107,13 +109,14 @@ function renderOperationalHealthBanner(
   operationalState: SourceOperationalState,
   rebaselineControls: RebaselineBannerControls | null,
   repairControls: RepairBannerControls | null,
+  locale: Locale,
 ): ReactNode | null {
   const repairExhausted = isRepairExhausted(detail);
   const healthErrorDetail =
     operationalState.runFailure === null && !repairExhausted
       ? sanitizeSingleLineMessage(detail.last_error_message)
       : null;
-  const repairButton = renderManualRepairButton(repairControls);
+  const repairButton = renderManualRepairButton(repairControls, locale);
 
   switch (operationalState.sourceState) {
     case "key_drift":
@@ -127,27 +130,38 @@ function renderOperationalHealthBanner(
           <AlertOctagonIcon />
           <div className="state-banner-body">
             <p>
-              <strong>Sitedeki tüm kayıt kimlikleri birden değişti.</strong>{" "}
-              İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık;
-              değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar
-              gösteriliyor.{" "}
+              <strong>
+                {locale === "en"
+                  ? "All record IDs on the site changed at once."
+                  : "Sitedeki tüm kayıt kimlikleri birden değişti."}
+              </strong>{" "}
+              {locale === "en"
+                ? "Because the content looked unchanged, we did not treat this as a bulk add/remove; no changes were applied and no alerts were sent. Previous records are shown."
+                : "İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık; değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar gösteriliyor."}{" "}
               {repairExhausted
-                ? "Otomatik onarım da kimlik değişimini çözemedi; kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilirsiniz."
-                : "Kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilir ya da site eski kimliklere döndüğünde sonraki kontrolle kaynağın yeniden sağlıklı olmasını bekleyebilirsiniz."}
+                ? locale === "en"
+                  ? "Automatic repair could not resolve the ID change either; if the new IDs are permanent, you can save the current list as a new baseline."
+                  : "Otomatik onarım da kimlik değişimini çözemedi; kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilirsiniz."
+                : locale === "en"
+                  ? "If the ID change is permanent, save the current list as a new baseline, or wait for the next check to recover automatically if the site reverts."
+                  : "Kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilir ya da site eski kimliklere döndüğünde sonraki kontrolle kaynağın yeniden sağlıklı olmasını bekleyebilirsiniz."}
             </p>
             {rebaselineControls !== null ? (
               rebaselineControls.isConfirming ? (
                 <div
                   className="state-banner-confirm"
                   role="region"
-                  aria-label="Başlangıç listesini yenileme onayı"
+                  aria-label={
+                    locale === "en"
+                      ? "Confirm baseline reset"
+                      : "Başlangıç listesini yenileme onayı"
+                  }
                   data-rebaseline-confirm="true"
                 >
                   <p className="state-banner-confirm-copy">
-                    Eski kayıtlar arşivlenir ve sitenin güncel kayıtları yeni
-                    başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri
-                    bildirimler temizlenir; bu işlem bildirim veya dil modeli
-                    çağrısı üretmez.
+                    {locale === "en"
+                      ? "Previous records will be archived and the site's current list will be saved as the new baseline. Feedback on archived records is cleared; this action sends no alerts and makes no language model calls."
+                      : "Eski kayıtlar arşivlenir ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez."}
                   </p>
                   <div className="state-banner-confirm-actions">
                     <button
@@ -157,7 +171,7 @@ function renderOperationalHealthBanner(
                       aria-busy={rebaselineControls.isRebaselining}
                       onClick={rebaselineControls.onConfirm}
                     >
-                      Onayla
+                      {locale === "en" ? "Confirm" : "Onayla"}
                     </button>
                     <button
                       type="button"
@@ -165,7 +179,7 @@ function renderOperationalHealthBanner(
                       disabled={rebaselineControls.isRebaselining}
                       onClick={rebaselineControls.onCancelConfirm}
                     >
-                      Vazgeç
+                      {locale === "en" ? "Cancel" : "Vazgeç"}
                     </button>
                   </div>
                 </div>
@@ -176,7 +190,9 @@ function renderOperationalHealthBanner(
                     className="btn quiet"
                     onClick={rebaselineControls.onOpenConfirm}
                   >
-                    Güncel listeyi yeni başlangıç noktası yap
+                    {locale === "en"
+                      ? "Save current list as new baseline"
+                      : "Güncel listeyi yeni başlangıç noktası yap"}
                   </button>
                   {repairButton}
                 </div>
@@ -200,9 +216,14 @@ function renderOperationalHealthBanner(
           <AlertTriangleIcon />
           <div className="state-banner-body">
             <p>
-              <strong>Sayfa düzeni değişti.</strong> Kaynak sayfası değiştiği
-              için mevcut çıkarıcı sonuç üretemedi. Otomatik onarım sıraya
-              alındı; son sağlıklı kayıtlar korunuyor.
+              <strong>
+                {locale === "en"
+                  ? "Page layout changed."
+                  : "Sayfa düzeni değişti."}
+              </strong>{" "}
+              {locale === "en"
+                ? "The current extractor could not read the updated page. Automatic repair is queued; your last healthy records are preserved."
+                : "Kaynak sayfası değiştiği için mevcut çıkarıcı sonuç üretemedi. Otomatik onarım sıraya alındı; son sağlıklı kayıtlar korunuyor."}
             </p>
           </div>
         </div>
@@ -221,12 +242,27 @@ function renderOperationalHealthBanner(
           <AlertTriangleIcon />
           <div className="state-banner-body">
             <p>
-              <strong>Çıkarıcı otomatik onarılıyor…</strong> Faren güncel sayfa
-              yapısına uygun yama üretip yalıtılmış ortamda test ediyor (
-              <span className="num">
-                Deneme {attemptNumber}/{MAX_REPAIR_ATTEMPTS_PER_INCIDENT}
-              </span>
-              ). Son sağlıklı kayıtlar görünür kalır.
+              {locale === "en" ? (
+                <>
+                  <strong>Automatically repairing extractor…</strong> Faren is
+                  patching the extractor for the updated layout and testing it
+                  in an isolated sandbox (
+                  <span className="num">
+                    Attempt {attemptNumber}/{MAX_REPAIR_ATTEMPTS_PER_INCIDENT}
+                  </span>
+                  ). Last healthy records remain visible.
+                </>
+              ) : (
+                <>
+                  <strong>Çıkarıcı otomatik onarılıyor…</strong> Faren güncel
+                  sayfa yapısına uygun yama üretip yalıtılmış ortamda test ediyor
+                  (
+                  <span className="num">
+                    Deneme {attemptNumber}/{MAX_REPAIR_ATTEMPTS_PER_INCIDENT}
+                  </span>
+                  ). Son sağlıklı kayıtlar görünür kalır.
+                </>
+              )}
             </p>
             <div className="state-banner-inline-actions">
               <span
@@ -234,7 +270,7 @@ function renderOperationalHealthBanner(
                 aria-disabled="true"
                 data-repair-pill="running"
               >
-                Onarım sürüyor…
+                {locale === "en" ? "Repair in progress…" : "Onarım sürüyor…"}
               </span>
             </div>
           </div>
@@ -260,18 +296,45 @@ function renderOperationalHealthBanner(
           <div className="state-banner-body">
             <p>
               {hasSucceededRepair ? (
+                locale === "en" ? (
+                  <>
+                    <strong className="num">
+                      Extractor automatically repaired (version v
+                      {detail.active_spec_version}).
+                    </strong>{" "}
+                    Last healthy records stay visible until the first live check
+                    completes; once{" "}
+                    <span className="num">
+                      Verifying {detail.probation_verified_runs}/
+                      {detail.probation_required_runs}
+                    </span>{" "}
+                    finishes, it returns to Auto ($0) mode.
+                  </>
+                ) : (
+                  <>
+                    <strong className="num">
+                      Çıkarıcı otomatik onarıldı (sürüm v
+                      {detail.active_spec_version}).
+                    </strong>{" "}
+                    Yeni sürümle ilk canlı kontrol tamamlanana kadar son
+                    sağlıklı kayıtlar görünür kalır;{" "}
+                    <span className="num">
+                      Doğrulama {detail.probation_verified_runs}/
+                      {detail.probation_required_runs}
+                    </span>{" "}
+                    bitince Otomatik ($0) moda geçer.
+                  </>
+                )
+              ) : locale === "en" ? (
                 <>
-                  <strong className="num">
-                    Çıkarıcı otomatik onarıldı (sürüm v
-                    {detail.active_spec_version}).
-                  </strong>{" "}
-                  Yeni sürümle ilk canlı kontrol tamamlanana kadar son sağlıklı
-                  kayıtlar görünür kalır;{" "}
+                  <strong>Extractor version under monitoring.</strong> Last
+                  healthy records stay visible until the first live check
+                  completes; once{" "}
                   <span className="num">
-                    Doğrulama {detail.probation_verified_runs}/
+                    Verifying {detail.probation_verified_runs}/
                     {detail.probation_required_runs}
                   </span>{" "}
-                  bitince Otomatik ($0) moda geçer.
+                  finishes, it returns to Auto ($0) mode.
                 </>
               ) : (
                 <>
@@ -302,10 +365,22 @@ function renderOperationalHealthBanner(
             <AlertOctagonIcon />
             <div className="state-banner-body">
               <p>
-                <strong>Otomatik onarım tamamlanamadı.</strong> Fark hesaplaması
-                atlandı ve bildirim gönderilmedi; önceki kayıtlar korunuyor.
-                Otomatik onarım denemeleri başarısız oldu; yeniden deneyebilir
-                veya kaynağı yeniden inceleyebilirsiniz.
+                {locale === "en" ? (
+                  <>
+                    <strong>Automatic repair could not finish.</strong> Diffing
+                    was skipped and no alerts were sent; previous records are
+                    preserved. Automatic repair attempts failed; you can retry
+                    or re-inspect the source.
+                  </>
+                ) : (
+                  <>
+                    <strong>Otomatik onarım tamamlanamadı.</strong> Fark
+                    hesaplaması atlandı ve bildirim gönderilmedi; önceki
+                    kayıtlar korunuyor. Otomatik onarım denemeleri başarısız
+                    oldu; yeniden deneyebilir veya kaynağı yeniden
+                    inceleyebilirsiniz.
+                  </>
+                )}
               </p>
               {repairButton !== null ? (
                 <div className="state-banner-inline-actions">
@@ -328,10 +403,21 @@ function renderOperationalHealthBanner(
             <AlertOctagonIcon />
             <div className="state-banner-body">
               <p>
-                <strong>Günlük otomatik onarım sınırına ulaşıldı.</strong> Bu
-                kaynak için günlük otomatik onarım hakkı doldu; önceki kayıtlar
-                korunuyor. Yarın yeniden deneyebilir veya kaynağı yeniden
-                inceleyebilirsiniz.
+                {locale === "en" ? (
+                  <>
+                    <strong>Daily automatic repair limit reached.</strong> This
+                    source has used its daily automatic repair allowance;
+                    previous records are preserved. Try again tomorrow or
+                    re-inspect the source.
+                  </>
+                ) : (
+                  <>
+                    <strong>Günlük otomatik onarım sınırına ulaşıldı.</strong>{" "}
+                    Bu kaynak için günlük otomatik onarım hakkı doldu; önceki
+                    kayıtlar korunuyor. Yarın yeniden deneyebilir veya kaynağı
+                    yeniden inceleyebilirsiniz.
+                  </>
+                )}
               </p>
               {repairButton !== null ? (
                 <div className="state-banner-inline-actions">
@@ -354,12 +440,21 @@ function renderOperationalHealthBanner(
             <AlertOctagonIcon />
             <div className="state-banner-body">
               <p>
-                <strong>Bu kaynak ilgilenmenizi gerektiriyor.</strong> Son
-                kontrolde beklenen kayıtlar doğrulanamadığı için değişiklikler
-                uygulanmadı; önceki kayıtlar korunuyor.{" "}
+                <strong>
+                  {locale === "en"
+                    ? "This source needs your attention."
+                    : "Bu kaynak ilgilenmenizi gerektiriyor."}
+                </strong>{" "}
+                {locale === "en"
+                  ? "Expected records could not be verified on the latest check, so changes were not applied; previous records are preserved."
+                  : "Son kontrolde beklenen kayıtlar doğrulanamadığı için değişiklikler uygulanmadı; önceki kayıtlar korunuyor."}{" "}
                 {repairExhausted
-                  ? "Otomatik onarım denemeleri başarısız oldu; yeniden deneyebilir veya kaynağı yeniden inceleyebilirsiniz."
-                  : "Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar."}
+                  ? locale === "en"
+                    ? "Automatic repair attempts failed; you can retry or re-inspect the source."
+                    : "Otomatik onarım denemeleri başarısız oldu; yeniden deneyebilir veya kaynağı yeniden inceleyebilirsiniz."
+                  : locale === "en"
+                    ? "Once the page returns to its expected structure, the next check will restore Healthy."
+                    : "Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar."}
               </p>
               {healthErrorDetail !== null ? (
                 <code className="state-banner-detail">{healthErrorDetail}</code>
@@ -390,14 +485,20 @@ function renderOperationalHealthBanner(
           <div className="state-banner-body">
             <p>
               <strong>
-                Üst üste {escalationCount} kontrolde sayfadan geçerli kayıt
-                alınamadı.
+                {locale === "en"
+                  ? `Could not read valid records for ${escalationCount} consecutive checks.`
+                  : `Üst üste ${escalationCount} kontrolde sayfadan geçerli kayıt alınamadı.`}
               </strong>{" "}
-              Fark hesaplaması atlandı ve bildirim gönderilmedi; önceki kayıtlar
-              bayat olarak gösteriliyor.{" "}
+              {locale === "en"
+                ? "Diffing was skipped and no alerts were sent; previous records are shown as stale."
+                : "Fark hesaplaması atlandı ve bildirim gönderilmedi; önceki kayıtlar bayat olarak gösteriliyor."}{" "}
               {repairExhausted
-                ? "Otomatik onarım denemeleri başarısız oldu; yeniden deneyebilir veya kaynağı yeniden inceleyebilirsiniz."
-                : "Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar."}
+                ? locale === "en"
+                  ? "Automatic repair attempts failed; you can retry or re-inspect the source."
+                  : "Otomatik onarım denemeleri başarısız oldu; yeniden deneyebilir veya kaynağı yeniden inceleyebilirsiniz."
+                : locale === "en"
+                  ? "Once the page returns to its expected structure, the next check will restore Healthy."
+                  : "Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar."}
             </p>
             {healthErrorDetail !== null ? (
               <code className="state-banner-detail">{healthErrorDetail}</code>
@@ -424,9 +525,13 @@ function renderOperationalHealthBanner(
             <div className="state-banner-body">
               <p>
                 <strong>
-                  Kaynak durumu: {getHealthLabelTr(detail.health_state)}.
+                  {locale === "en"
+                    ? `Source status: ${getHealthLabelTr(detail.health_state, locale)}.`
+                    : `Kaynak durumu: ${getHealthLabelTr(detail.health_state, locale)}.`}
                 </strong>{" "}
-                Emin olana kadar önceki kayıtlar gösteriliyor.
+                {locale === "en"
+                  ? "Previous records remain visible until confirmed."
+                  : "Emin olana kadar önceki kayıtlar gösteriliyor."}
               </p>
               {healthErrorDetail !== null ? (
                 <code className="state-banner-detail">{healthErrorDetail}</code>
@@ -452,15 +557,32 @@ function renderOperationalHealthBanner(
           <AlertTriangleIcon />
           <div className="state-banner-body">
             <p>
-              <strong>
-                Son kontrolde sayfadan beklenen kayıtlar alınamadı.
-              </strong>{" "}
-              Sayfa düzeni değişmiş veya liste geçici olarak boş gelmiş
-              olabilir. Emin olana kadar hiçbir kaydı kalktı saymıyoruz; önceki
-              kayıtlar gösteriliyor. Üst üste{" "}
-              {operationalState.suspectEscalationThreshold} kontrol böyle
-              geçerse &quot;İlgilenmeniz gerekiyor&quot; olur; bu{" "}
-              {suspectCount}.&apos;si.
+              {locale === "en" ? (
+                <>
+                  <strong>
+                    Could not read expected records on the latest check.
+                  </strong>{" "}
+                  The page layout may have changed or the list may be
+                  temporarily empty. No records are marked removed until
+                  confirmed; previous records remain visible. After{" "}
+                  {operationalState.suspectEscalationThreshold} consecutive
+                  suspect checks it moves to &quot;Needs attention&quot; (check{" "}
+                  {suspectCount} of{" "}
+                  {operationalState.suspectEscalationThreshold}).
+                </>
+              ) : (
+                <>
+                  <strong>
+                    Son kontrolde sayfadan beklenen kayıtlar alınamadı.
+                  </strong>{" "}
+                  Sayfa düzeni değişmiş veya liste geçici olarak boş gelmiş
+                  olabilir. Emin olana kadar hiçbir kaydı kalktı saymıyoruz;
+                  önceki kayıtlar gösteriliyor. Üst üste{" "}
+                  {operationalState.suspectEscalationThreshold} kontrol böyle
+                  geçerse &quot;İlgilenmeniz gerekiyor&quot; olur; bu{" "}
+                  {suspectCount}.&apos;si.
+                </>
+              )}
             </p>
             {healthErrorDetail !== null ? (
               <code className="state-banner-detail">{healthErrorDetail}</code>
@@ -504,6 +626,7 @@ export function StateBanner({
   repairNotice = null,
   onDismissRepairFeedback,
 }: StateBannerProps) {
+  const { locale, tx } = useLocale();
   const effectiveSourceId = sourceId ?? detail.source_id;
   const [confirmingSourceId, setConfirmingSourceId] = useState<string | null>(
     null,
@@ -572,9 +695,13 @@ export function StateBanner({
         <WifiOffIcon />
         <div className="state-banner-body">
           <p>
-            <strong>Canlı güncelleme durdu.</strong> Tablo son kontrol
-            itibarıyla doğru. Bağlantı geri gelince liste baştan yüklenir, arada
-            kaçan değişiklik kaybolmaz.
+            <strong>
+              {tx("Canlı güncelleme durdu.", "Live updates paused.")}
+            </strong>{" "}
+            {tx(
+              "Tablo son kontrol itibarıyla doğru. Bağlantı geri gelince liste baştan yüklenir, arada kaçan değişiklik kaybolmaz.",
+              "The table reflects the latest check. Once connection returns, the list refreshes automatically without losing missed changes.",
+            )}
           </p>
         </div>
       </div>,
@@ -586,10 +713,13 @@ export function StateBanner({
     operationalState,
     rebaselineControls,
     repairControls,
+    locale,
   );
   if (healthBanner !== null) {
     banners.push(healthBanner);
   }
+
+  const dismissLabel = tx("Kapat", "Dismiss");
 
   const normalizedRepairError = sanitizeSingleLineMessage(repairError);
   if (normalizedRepairError !== null) {
@@ -611,7 +741,7 @@ export function StateBanner({
               className="btn quiet"
               onClick={onDismissRepairFeedback}
             >
-              Kapat
+              {dismissLabel}
             </button>
           </div>
         ) : null}
@@ -640,7 +770,7 @@ export function StateBanner({
               className="btn quiet"
               onClick={onDismissRepairFeedback}
             >
-              Kapat
+              {dismissLabel}
             </button>
           </div>
         ) : null}
@@ -668,7 +798,7 @@ export function StateBanner({
               className="btn quiet"
               onClick={onDismissRebaselineFeedback}
             >
-              Kapat
+              {dismissLabel}
             </button>
           </div>
         ) : null}
@@ -697,7 +827,7 @@ export function StateBanner({
               className="btn quiet"
               onClick={onDismissRebaselineFeedback}
             >
-              Kapat
+              {dismissLabel}
             </button>
           </div>
         ) : null}
@@ -728,22 +858,42 @@ export function StateBanner({
         <div className="state-banner-body">
           {failureStatus === "fetch_error" ? (
             <p>
-              <strong>Son kontrolde siteye ulaşılamadı.</strong> Kayıtlar
-              değişmedi ve bu bir site değişikliği sayılmaz. Sonraki kontrolde
-              yeniden denenir.
+              <strong>
+                {tx(
+                  "Son kontrolde siteye ulaşılamadı.",
+                  "Could not reach the site on the latest check.",
+                )}
+              </strong>{" "}
+              {tx(
+                "Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz. Sonraki kontrolde yeniden denenir.",
+                "Records were not modified and this is not treated as a site change. It will retry on the next check.",
+              )}
             </p>
           ) : failureStatus === "sandbox_unavailable" ? (
             <p>
-              <strong>Docker sandbox ortamına ulaşılamadı.</strong> Kayıtlar
-              değişmedi ve bu bir site değişikliği sayılmaz. Docker çalışır
-              duruma geldiğinde yeniden deneyebilirsiniz.
+              <strong>
+                {tx(
+                  "Docker sandbox ortamına ulaşılamadı.",
+                  "Docker sandbox is currently unavailable.",
+                )}
+              </strong>{" "}
+              {tx(
+                "Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz. Docker çalışır duruma geldiğinde yeniden deneyebilirsiniz.",
+                "Records were not modified and this is not treated as a site change. Retry once Docker is running.",
+              )}
             </p>
           ) : (
             <p>
               <strong>
-                Son kontrol teknik bir aksaklık nedeniyle tamamlanamadı.
+                {tx(
+                  "Son kontrol teknik bir aksaklık nedeniyle tamamlanamadı.",
+                  "The latest check could not finish due to a technical issue.",
+                )}
               </strong>{" "}
-              Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz.
+              {tx(
+                "Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz.",
+                "Records were not modified and this is not treated as a site change.",
+              )}
             </p>
           )}
           {failureDetail !== null ? (
@@ -771,7 +921,7 @@ export function StateBanner({
           <div className="state-banner-actions">
             <button type="button" className="btn quiet" onClick={onRetry}>
               <RefreshIcon />
-              <span>Tekrar dene</span>
+              <span>{tx("Tekrar dene", "Retry")}</span>
             </button>
           </div>
         ) : null}
@@ -794,13 +944,27 @@ export function StateBanner({
         <ShieldCheckIcon />
         <div className="state-banner-body">
           <p>
-            <strong className="num">
-              Doğrulama {detail.probation_verified_runs}/
-              {detail.probation_required_runs}:
-            </strong>{" "}
-            Bağımsız doğrulama aşamasında. İki farklı kayıt kümesi
-            doğrulandığında kaynak sıfır LLM maliyetiyle otomatik ($0) moda
-            geçer; değişiklik olmayan kontrollerde LLM çağrılmaz.
+            {locale === "en" ? (
+              <>
+                <strong className="num">
+                  Verifying {detail.probation_verified_runs}/
+                  {detail.probation_required_runs}:
+                </strong>{" "}
+                Independent verification in progress. Once two distinct record
+                sets are verified, this source moves to zero-LLM Auto ($0) mode;
+                unchanged checks use no LLM calls.
+              </>
+            ) : (
+              <>
+                <strong className="num">
+                  Doğrulama {detail.probation_verified_runs}/
+                  {detail.probation_required_runs}:
+                </strong>{" "}
+                Bağımsız doğrulama aşamasında. İki farklı kayıt kümesi
+                doğrulandığında kaynak sıfır LLM maliyetiyle otomatik ($0) moda
+                geçer; değişiklik olmayan kontrollerde LLM çağrılmaz.
+              </>
+            )}
           </p>
         </div>
       </div>,
@@ -828,7 +992,7 @@ export function StateBanner({
               className="btn quiet"
               onClick={onDismissNotice}
             >
-              Kapat
+              {dismissLabel}
             </button>
           </div>
         ) : null}

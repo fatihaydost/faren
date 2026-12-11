@@ -30,6 +30,7 @@ import {
   type SourceScheduleUpdateRequest,
 } from "../api/sourcesClient";
 import type { FarenSSEEvent } from "../api/sseClient";
+import { tx } from "../i18n";
 import { localizeApiErrorDetailTr } from "../lib/recordView";
 
 export const DEFAULT_ALERTS_PAGE_LIMIT = 50;
@@ -39,28 +40,86 @@ export const FEEDBACK_KEY_SEPARATOR = "\u001f";
 
 export const RADAR_BATCH_CONFLICT_TR =
   "Bu radar için toplu kontrol zaten sürüyor";
+export const RADAR_BATCH_CONFLICT_EN =
+  "A check is already running for this radar";
 export const RADAR_EDIT_CONFLICT_TR =
   "Toplu kontrol sürerken radar değiştirilemez";
+export const RADAR_EDIT_CONFLICT_EN =
+  "The radar can't be changed while a check is running";
 export const RADAR_DELETE_CONFLICT_TR =
   "Toplu kontrol sürerken radar silinemez";
+export const RADAR_DELETE_CONFLICT_EN =
+  "The radar can't be deleted while a check is running";
 export const SCHEDULE_CONFLICT_TR =
   "İlgili radarda toplu kontrol sürerken radar üyeliği değiştirilemez";
+export const SCHEDULE_CONFLICT_EN =
+  "Radar membership can't be changed while that radar is running a check";
 
-const FALLBACK_RADARS_LOAD_ERROR_TR = "Radarlar yüklenirken bir hata oluştu";
-const FALLBACK_RADAR_DETAIL_ERROR_TR =
-  "Radar ayrıntıları yüklenirken bir hata oluştu";
-const FALLBACK_BRIEFS_LOAD_ERROR_TR = "Özetler yüklenirken bir hata oluştu";
-const FALLBACK_ALERTS_LOAD_ERROR_TR = "Uyarılar yüklenirken bir hata oluştu";
-const FALLBACK_RADAR_CREATE_ERROR_TR = "Radar oluşturulamadı";
-const FALLBACK_RADAR_UPDATE_ERROR_TR = "Radar güncellenemedi";
-const FALLBACK_RADAR_DELETE_ERROR_TR = "Radar silinemedi";
-const FALLBACK_RADAR_RUN_ERROR_TR = "Radar kontrolü başlatılamadı";
-const FALLBACK_SCHEDULE_ERROR_TR = "Zamanlama ayarları güncellenemedi";
-const FALLBACK_ALERT_READ_ERROR_TR = "Uyarı okundu olarak işaretlenemedi";
-const FALLBACK_ALERTS_READ_ALL_ERROR_TR =
-  "Uyarılar okundu olarak işaretlenemedi";
-const FALLBACK_FEEDBACK_SAVE_ERROR_TR = "Geri bildirim kaydedilemedi";
-const FALLBACK_FEEDBACK_DELETE_ERROR_TR = "Geri bildirim kaldırılamadı";
+const fallbackRadarsLoadError = (): string =>
+  tx(
+    "Radarlar yüklenirken bir hata oluştu",
+    "Something went wrong while loading radars",
+  );
+const fallbackRadarDetailError = (): string =>
+  tx(
+    "Radar ayrıntıları yüklenirken bir hata oluştu",
+    "Something went wrong while loading radar details",
+  );
+const fallbackBriefsLoadError = (): string =>
+  tx(
+    "Özetler yüklenirken bir hata oluştu",
+    "Something went wrong while loading summaries",
+  );
+const fallbackAlertsLoadError = (): string =>
+  tx(
+    "Uyarılar yüklenirken bir hata oluştu",
+    "Something went wrong while loading alerts",
+  );
+const fallbackRadarCreateError = (): string =>
+  tx(
+    "Radar oluşturulamadı",
+    "Couldn't create the radar",
+  );
+const fallbackRadarUpdateError = (): string =>
+  tx(
+    "Radar güncellenemedi",
+    "Couldn't update the radar",
+  );
+const fallbackRadarDeleteError = (): string =>
+  tx(
+    "Radar silinemedi",
+    "Couldn't delete the radar",
+  );
+const fallbackRadarRunError = (): string =>
+  tx(
+    "Radar kontrolü başlatılamadı",
+    "Couldn't start the radar check",
+  );
+const fallbackScheduleError = (): string =>
+  tx(
+    "Zamanlama ayarları güncellenemedi",
+    "Couldn't update schedule settings",
+  );
+const fallbackAlertReadError = (): string =>
+  tx(
+    "Uyarı okundu olarak işaretlenemedi",
+    "Couldn't mark the alert as read",
+  );
+const fallbackAlertsReadAllError = (): string =>
+  tx(
+    "Uyarılar okundu olarak işaretlenemedi",
+    "Couldn't mark alerts as read",
+  );
+const fallbackFeedbackSaveError = (): string =>
+  tx(
+    "Geri bildirim kaydedilemedi",
+    "Couldn't save feedback",
+  );
+const fallbackFeedbackDeleteError = (): string =>
+  tx(
+    "Geri bildirim kaldırılamadı",
+    "Couldn't remove feedback",
+  );
 
 export function makeFeedbackKey(sourceId: string, recordKey: string): string {
   return `${sourceId}${FEEDBACK_KEY_SEPARATOR}${recordKey}`;
@@ -594,7 +653,7 @@ export function useRadarsAndAlerts(
       ) {
         return;
       }
-      setRadarsError(formatErrorMessage(err, FALLBACK_RADARS_LOAD_ERROR_TR));
+      setRadarsError(formatErrorMessage(err, fallbackRadarsLoadError()));
     } finally {
       if (radarsControllerRef.current === controller) {
         radarsControllerRef.current = null;
@@ -653,7 +712,7 @@ export function useRadarsAndAlerts(
           return;
         }
         setRadarDetailError(
-          formatErrorMessage(err, FALLBACK_RADAR_DETAIL_ERROR_TR),
+          formatErrorMessage(err, fallbackRadarDetailError()),
         );
       } finally {
         if (radarDetailControllerRef.current === controller) {
@@ -716,7 +775,7 @@ export function useRadarsAndAlerts(
           return;
         }
         setSourceBriefsError(
-          formatErrorMessage(err, FALLBACK_BRIEFS_LOAD_ERROR_TR),
+          formatErrorMessage(err, fallbackBriefsLoadError()),
         );
       } finally {
         if (sourceBriefsControllerRef.current === controller) {
@@ -796,7 +855,7 @@ export function useRadarsAndAlerts(
         ) {
           return;
         }
-        setAlertsError(formatErrorMessage(err, FALLBACK_ALERTS_LOAD_ERROR_TR));
+        setAlertsError(formatErrorMessage(err, fallbackAlertsLoadError()));
       } finally {
         if (alertsControllerRef.current === controller) {
           alertsControllerRef.current = null;
@@ -990,7 +1049,7 @@ export function useRadarsAndAlerts(
         await refreshAlertsInternal({ preserveWindow: false });
         return;
       }
-      setAlertsError(formatErrorMessage(err, FALLBACK_ALERTS_LOAD_ERROR_TR));
+      setAlertsError(formatErrorMessage(err, fallbackAlertsLoadError()));
     } finally {
       if (alertsMoreControllerRef.current === controller) {
         alertsMoreControllerRef.current = null;
@@ -1063,10 +1122,10 @@ export function useRadarsAndAlerts(
           return null;
         }
         if (err instanceof ApiError && err.isConflict) {
-          setRadarActionError(RADAR_EDIT_CONFLICT_TR);
+          setRadarActionError(tx(RADAR_EDIT_CONFLICT_TR, RADAR_EDIT_CONFLICT_EN));
         } else {
           setRadarActionError(
-            formatErrorMessage(err, FALLBACK_RADAR_CREATE_ERROR_TR),
+            formatErrorMessage(err, fallbackRadarCreateError()),
           );
         }
         return null;
@@ -1135,14 +1194,14 @@ export function useRadarsAndAlerts(
           return null;
         }
         if (err instanceof ApiError && err.isConflict) {
-          setRadarActionError(RADAR_EDIT_CONFLICT_TR);
+          setRadarActionError(tx(RADAR_EDIT_CONFLICT_TR, RADAR_EDIT_CONFLICT_EN));
           await refreshRadars();
           if (selectedRadarIdRef.current === radarId) {
             await loadRadarDetailForId(radarId);
           }
         } else {
           setRadarActionError(
-            formatErrorMessage(err, FALLBACK_RADAR_UPDATE_ERROR_TR),
+            formatErrorMessage(err, fallbackRadarUpdateError()),
           );
         }
         return null;
@@ -1213,14 +1272,14 @@ export function useRadarsAndAlerts(
           return false;
         }
         if (err instanceof ApiError && err.isConflict) {
-          setRadarActionError(RADAR_DELETE_CONFLICT_TR);
+          setRadarActionError(tx(RADAR_DELETE_CONFLICT_TR, RADAR_DELETE_CONFLICT_EN));
           await refreshRadars();
           if (selectedRadarIdRef.current === radarId) {
             await loadRadarDetailForId(radarId);
           }
         } else {
           setRadarActionError(
-            formatErrorMessage(err, FALLBACK_RADAR_DELETE_ERROR_TR),
+            formatErrorMessage(err, fallbackRadarDeleteError()),
           );
         }
         return false;
@@ -1292,9 +1351,19 @@ export function useRadarsAndAlerts(
             });
           }
         } else if (result.skipped_source_ids.length > 0) {
-          setRadarActionNotice("Kontrol edilebilecek uygun kaynak bulunamadı");
+          setRadarActionNotice(
+            tx(
+              "Kontrol edilebilecek uygun kaynak bulunamadı",
+              "No sources are ready to be checked",
+            ),
+          );
         } else {
-          setRadarActionNotice("Bu radarda henüz bağlı kaynak yok");
+          setRadarActionNotice(
+            tx(
+              "Bu radarda henüz bağlı kaynak yok",
+              "This radar has no linked sources yet",
+            ),
+          );
         }
         await refreshRadars();
         if (selectedRadarIdRef.current === radarId) {
@@ -1306,14 +1375,14 @@ export function useRadarsAndAlerts(
           return null;
         }
         if (err instanceof ApiError && err.isConflict) {
-          setRadarActionError(RADAR_BATCH_CONFLICT_TR);
+          setRadarActionError(tx(RADAR_BATCH_CONFLICT_TR, RADAR_BATCH_CONFLICT_EN));
           await refreshRadars();
           if (selectedRadarIdRef.current === radarId) {
             await loadRadarDetailForId(radarId);
           }
         } else {
           setRadarActionError(
-            formatErrorMessage(err, FALLBACK_RADAR_RUN_ERROR_TR),
+            formatErrorMessage(err, fallbackRadarRunError()),
           );
         }
         return null;
@@ -1371,9 +1440,9 @@ export function useRadarsAndAlerts(
           return null;
         }
         if (err instanceof ApiError && err.isConflict) {
-          setScheduleError(SCHEDULE_CONFLICT_TR);
+          setScheduleError(tx(SCHEDULE_CONFLICT_TR, SCHEDULE_CONFLICT_EN));
         } else {
-          setScheduleError(formatErrorMessage(err, FALLBACK_SCHEDULE_ERROR_TR));
+          setScheduleError(formatErrorMessage(err, fallbackScheduleError()));
         }
         return null;
       } finally {
@@ -1465,7 +1534,7 @@ export function useRadarsAndAlerts(
           if (!mountedRef.current || isAbortError(err, controller.signal)) {
             return null;
           }
-          setAlertsError(formatErrorMessage(err, FALLBACK_ALERT_READ_ERROR_TR));
+          setAlertsError(formatErrorMessage(err, fallbackAlertReadError()));
           return null;
         } finally {
           if (
@@ -1563,7 +1632,7 @@ export function useRadarsAndAlerts(
           return null;
         }
         setAlertsError(
-          formatErrorMessage(err, FALLBACK_ALERTS_READ_ALL_ERROR_TR),
+          formatErrorMessage(err, fallbackAlertsReadAllError()),
         );
         return null;
       } finally {
@@ -1640,7 +1709,7 @@ export function useRadarsAndAlerts(
           return null;
         }
         setFeedbackError(
-          formatErrorMessage(err, FALLBACK_FEEDBACK_SAVE_ERROR_TR),
+          formatErrorMessage(err, fallbackFeedbackSaveError()),
         );
         return null;
       } finally {
@@ -1700,7 +1769,7 @@ export function useRadarsAndAlerts(
           return false;
         }
         setFeedbackError(
-          formatErrorMessage(err, FALLBACK_FEEDBACK_DELETE_ERROR_TR),
+          formatErrorMessage(err, fallbackFeedbackDeleteError()),
         );
         return false;
       } finally {

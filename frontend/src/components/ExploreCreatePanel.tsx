@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import { ApiError, type ExploreStartRequest } from "../api/sourcesClient";
+import { useLocale, tx as txDirect } from "../i18n";
 import { isSafeHttpUrl } from "../lib/format";
 import { AlertOctagonIcon, CompassIcon, RefreshIcon } from "./Icons";
 
@@ -16,8 +17,11 @@ const MAX_SOURCE_NAME_LENGTH = 120;
 const MAX_GOAL_LENGTH = 500;
 const MAX_ERROR_MESSAGE_LENGTH = 240;
 
-// Non-network example input hint assembled without raw scheme-slash literal.
-const SEED_URL_PLACEHOLDER = ["https:", "", "ornek.edu.tr", "duyurular"].join(
+// Non-network example input hints assembled without raw scheme-slash literal.
+const SEED_URL_PLACEHOLDER_TR = ["https:", "", "ornek.edu.tr", "duyurular"].join(
+  "/",
+);
+const SEED_URL_PLACEHOLDER_EN = ["https:", "", "example.edu", "grants"].join(
   "/",
 );
 
@@ -82,7 +86,10 @@ function extractFormErrorMessage(error: unknown): string {
       return sanitized;
     }
   }
-  return "Kaynak incelemesi başlatılamadı.";
+  return txDirect(
+    "Kaynak incelemesi başlatılamadı.",
+    "Could not start source inspection.",
+  );
 }
 
 export function ExploreCreatePanel({
@@ -90,6 +97,7 @@ export function ExploreCreatePanel({
   onCancel,
   isSubmitting = false,
 }: ExploreCreatePanelProps) {
+  const { locale, tx } = useLocale();
   const headingId = useId();
   const nameInputId = useId();
   const urlInputId = useId();
@@ -126,13 +134,16 @@ export function ExploreCreatePanel({
     const trimmedName = name.trim();
     if (trimmedName.length === 0) {
       setInvalidField("name");
-      setFormError("Kaynak adı boş bırakılamaz.");
+      setFormError(tx("Kaynak adı boş bırakılamaz.", "Source name is required."));
       return;
     }
     if (Array.from(trimmedName).length > MAX_SOURCE_NAME_LENGTH) {
       setInvalidField("name");
       setFormError(
-        `Kaynak adı en fazla ${MAX_SOURCE_NAME_LENGTH} karakter olabilir.`,
+        tx(
+          `Kaynak adı en fazla ${MAX_SOURCE_NAME_LENGTH} karakter olabilir.`,
+          `Source name can be at most ${MAX_SOURCE_NAME_LENGTH} characters.`,
+        ),
       );
       return;
     }
@@ -140,17 +151,29 @@ export function ExploreCreatePanel({
     const trimmedUrl = seedUrl.trim();
     if (trimmedUrl.length === 0) {
       setInvalidField("url");
-      setFormError("Sayfa URL'si boş bırakılamaz.");
+      setFormError(
+        tx("Sayfa URL'si boş bırakılamaz.", "Page URL is required."),
+      );
       return;
     }
     if (!isSafeHttpUrl(trimmedUrl)) {
       setInvalidField("url");
-      setFormError("Geçerli bir http:// veya https:// sayfa adresi girin.");
+      setFormError(
+        tx(
+          "Geçerli bir http:// veya https:// sayfa adresi girin.",
+          "Enter a valid http:// or https:// page URL.",
+        ),
+      );
       return;
     }
     if (hasUrlUserinfo(trimmedUrl)) {
       setInvalidField("url");
-      setFormError("Sayfa URL'sinde kullanıcı adı veya parola (@) bulunamaz.");
+      setFormError(
+        tx(
+          "Sayfa URL'sinde kullanıcı adı veya parola (@) bulunamaz.",
+          "Page URL cannot contain credentials (@).",
+        ),
+      );
       return;
     }
 
@@ -158,7 +181,10 @@ export function ExploreCreatePanel({
     if (Array.from(trimmedGoal).length > MAX_GOAL_LENGTH) {
       setInvalidField("goal");
       setFormError(
-        `Takip açıklaması en fazla ${MAX_GOAL_LENGTH} karakter olabilir.`,
+        tx(
+          `Takip açıklaması en fazla ${MAX_GOAL_LENGTH} karakter olabilir.`,
+          `Tracking description can be at most ${MAX_GOAL_LENGTH} characters.`,
+        ),
       );
       return;
     }
@@ -192,11 +218,13 @@ export function ExploreCreatePanel({
       aria-labelledby={headingId}
     >
       <h1 id={headingId} className="explore-panel-title">
-        Yeni kaynak ekle
+        {tx("Yeni kaynak ekle", "Add new source")}
       </h1>
       <p className="explore-panel-lead">
-        İzlemek istediğiniz sayfanın adresini girin. Faren sayfa yapısını
-        inceleyip örnek kayıtları onayınıza sunar.
+        {tx(
+          "İzlemek istediğiniz sayfanın adresini girin. Faren sayfa yapısını inceleyip örnek kayıtları onayınıza sunar.",
+          "Enter the page URL you want to watch. Faren inspects the page structure and presents sample records for your approval.",
+        )}
       </p>
 
       <form
@@ -220,7 +248,7 @@ export function ExploreCreatePanel({
 
         <div className="explore-field">
           <label className="explore-field-label" htmlFor={nameInputId}>
-            Kaynak adı
+            {tx("Kaynak adı", "Source name")}
           </label>
           <input
             id={nameInputId}
@@ -231,7 +259,10 @@ export function ExploreCreatePanel({
             required
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="Örn: Üniversite Burs Duyuruları"
+            placeholder={tx(
+              "Örn: Üniversite Burs Duyuruları",
+              "e.g. University Scholarship Board",
+            )}
             disabled={busy}
             autoComplete="off"
             aria-invalid={invalidField === "name" ? true : undefined}
@@ -245,7 +276,7 @@ export function ExploreCreatePanel({
 
         <div className="explore-field">
           <label className="explore-field-label" htmlFor={urlInputId}>
-            Sayfa URL&apos;si
+            {tx("Sayfa URL'si", "Page URL")}
           </label>
           <input
             id={urlInputId}
@@ -255,7 +286,11 @@ export function ExploreCreatePanel({
             required
             value={seedUrl}
             onChange={(event) => setSeedUrl(event.target.value)}
-            placeholder={SEED_URL_PLACEHOLDER}
+            placeholder={
+              locale === "en"
+                ? SEED_URL_PLACEHOLDER_EN
+                : SEED_URL_PLACEHOLDER_TR
+            }
             disabled={busy}
             autoComplete="off"
             inputMode="url"
@@ -270,7 +305,10 @@ export function ExploreCreatePanel({
 
         <div className="explore-field">
           <label className="explore-field-label" htmlFor={goalInputId}>
-            Ne takip edilsin? (isteğe bağlı)
+            {tx(
+              "Ne takip edilsin? (isteğe bağlı)",
+              "What should be tracked? (optional)",
+            )}
           </label>
           <textarea
             id={goalInputId}
@@ -280,7 +318,10 @@ export function ExploreCreatePanel({
             maxLength={MAX_GOAL_LENGTH}
             value={goal}
             onChange={(event) => setGoal(event.target.value)}
-            placeholder="Örn: Burs başlıkları, son başvuru tarihleri ve aylık tutarlar"
+            placeholder={tx(
+              "Örn: Burs başlıkları, son başvuru tarihleri ve aylık tutarlar",
+              "e.g. Grant titles, deadlines, and monthly stipends",
+            )}
             disabled={busy}
             aria-invalid={invalidField === "goal" ? true : undefined}
             aria-describedby={
@@ -299,7 +340,11 @@ export function ExploreCreatePanel({
             aria-busy={busy}
           >
             {busy ? <RefreshIcon className="spin" /> : <CompassIcon />}
-            <span>{busy ? "Başlatılıyor…" : "Sayfayı incele"}</span>
+            <span>
+              {busy
+                ? tx("Başlatılıyor…", "Starting…")
+                : tx("Sayfayı incele", "Inspect page")}
+            </span>
           </button>
 
           <button
@@ -308,7 +353,7 @@ export function ExploreCreatePanel({
             onClick={onCancel}
             disabled={busy}
           >
-            Vazgeç
+            {tx("Vazgeç", "Cancel")}
           </button>
         </div>
       </form>

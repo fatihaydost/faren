@@ -5,6 +5,7 @@ import type {
   FeedbackDTO,
   FeedbackVote,
 } from "../api/sourcesClient";
+import { useLocale } from "../i18n";
 import { ThumbsDownIcon, ThumbsUpIcon } from "./Icons";
 
 export interface FeedbackControlsProps {
@@ -42,6 +43,7 @@ export function FeedbackControls({
   onSubmit,
   onDelete,
 }: FeedbackControlsProps) {
+  const { tx } = useLocale();
   const noteInputId = useId();
   const noteErrorId = useId();
 
@@ -87,7 +89,10 @@ export function FeedbackControls({
     const candidateNote = feedback !== null ? noteDraft : "";
     if (Array.from(candidateNote.trim()).length > MAX_FEEDBACK_NOTE_LENGTH) {
       setNoteError(
-        `Not en fazla ${MAX_FEEDBACK_NOTE_LENGTH} karakter olabilir.`,
+        tx(
+          `Not en fazla ${MAX_FEEDBACK_NOTE_LENGTH} karakter olabilir.`,
+          `Notes can be at most ${MAX_FEEDBACK_NOTE_LENGTH} characters.`,
+        ),
       );
       return;
     }
@@ -105,7 +110,10 @@ export function FeedbackControls({
     const trimmed = noteDraft.trim();
     if (Array.from(trimmed).length > MAX_FEEDBACK_NOTE_LENGTH) {
       setNoteError(
-        `Not en fazla ${MAX_FEEDBACK_NOTE_LENGTH} karakter olabilir.`,
+        tx(
+          `Not en fazla ${MAX_FEEDBACK_NOTE_LENGTH} karakter olabilir.`,
+          `Notes can be at most ${MAX_FEEDBACK_NOTE_LENGTH} characters.`,
+        ),
       );
       return;
     }
@@ -118,7 +126,7 @@ export function FeedbackControls({
     <div
       className="feedback-controls"
       role="group"
-      aria-label="İlgililik geri bildirimi"
+      aria-label={tx("İlgililik geri bildirimi", "Relevance feedback")}
       data-source-id={sourceId}
       data-record-key={recordKey}
       data-radar-id={radarId ?? undefined}
@@ -136,7 +144,7 @@ export function FeedbackControls({
           onClick={() => handleVoteClick("up")}
         >
           <ThumbsUpIcon />
-          <span>İlgili</span>
+          <span>{tx("İlgili", "Relevant")}</span>
         </button>
 
         <button
@@ -151,14 +159,14 @@ export function FeedbackControls({
           onClick={() => handleVoteClick("down")}
         >
           <ThumbsDownIcon />
-          <span>İlgisiz</span>
+          <span>{tx("İlgisiz", "Not relevant")}</span>
         </button>
       </div>
 
       {feedback !== null ? (
         <form className="feedback-note-form" onSubmit={handleNoteSubmit}>
           <label className="sr-only" htmlFor={noteInputId}>
-            Not ekle
+            {tx("Not ekle", "Add a note")}
           </label>
           <input
             id={noteInputId}
@@ -173,7 +181,7 @@ export function FeedbackControls({
                 setNoteError(null);
               }
             }}
-            placeholder="Kısa not (isteğe bağlı)…"
+            placeholder={tx("Kısa not (isteğe bağlı)…", "Short note (optional)…")}
             disabled={busy}
             autoComplete="off"
             aria-invalid={noteError !== null ? true : undefined}
@@ -184,7 +192,7 @@ export function FeedbackControls({
             className="btn quiet feedback-note-save"
             disabled={busy}
           >
-            Kaydet
+            {tx("Kaydet", "Save")}
           </button>
           {noteError !== null ? (
             <p id={noteErrorId} className="feedback-note-error" role="alert">

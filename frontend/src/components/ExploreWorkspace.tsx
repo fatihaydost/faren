@@ -19,7 +19,9 @@ import type {
   RecordDTO,
   SourceDetailDTO,
 } from "../api/sourcesClient";
+import { tx, useLocale, type Locale } from "../i18n";
 import {
+  formatCount,
   formatFieldValue,
   formatTimestampTr,
   isSafeHttpUrl,
@@ -66,13 +68,19 @@ const MAX_SUMMARY_LENGTH = 500;
 const MAX_ERROR_DETAIL_LENGTH = 240;
 const MAX_EXPLORE_TURNS = 8;
 
-const TR_INT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
-
 const TR_FLOAT_FORMATTER = new Intl.NumberFormat("tr-TR", {
   maximumFractionDigits: 4,
 });
+
+const EN_FLOAT_FORMATTER = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 4,
+});
+
+function formatFloat(value: number, locale: Locale): string {
+  return (locale === "en" ? EN_FLOAT_FORMATTER : TR_FLOAT_FORMATTER).format(
+    value,
+  );
+}
 
 const SYNTHETIC_DIFF_KEY_RE = /^canary\[(\d+)\]$/i;
 
@@ -110,7 +118,13 @@ function truncateCodePoints(text: string, maxLength: number): string {
   return `${codePoints.slice(0, maxLength - 1).join("")}…`;
 }
 
-function replaceArchitectureTermsTr(text: string): string {
+function replaceArchitectureTerms(text: string, locale: Locale): string {
+  if (locale === "en") {
+    return text
+      .replace(/\bprobation\b/gi, "verification")
+      .replace(/\bcanary\b/gi, "independent verification")
+      .replace(/\bexplorer\b/gi, "page inspection");
+  }
   return text
     .replace(/\bschema\s+lock\b/gi, "şema kilidi")
     .replace(/\bprobation\b/gi, "doğrulama")
@@ -118,9 +132,10 @@ function replaceArchitectureTermsTr(text: string): string {
     .replace(/\bexplorer\b/gi, "sayfa inceleme");
 }
 
-function localizeDiagnosticMessageTr(
+function localizeDiagnosticMessage(
   message: string | null | undefined,
   maxLength: number,
+  locale: Locale,
 ): string | null {
   const sanitized = sanitizeSingleLineMessage(message, maxLength * 2);
   if (sanitized === null) {
@@ -129,11 +144,20 @@ function localizeDiagnosticMessageTr(
 
   const canaryMismatch = /^canary_mismatch:\s*(.*)$/i.exec(sanitized);
   if (canaryMismatch !== null) {
-    const rest = replaceArchitectureTermsTr((canaryMismatch[1] ?? "").trim());
+    const rest = replaceArchitectureTerms(
+      (canaryMismatch[1] ?? "").trim(),
+      locale,
+    );
     return truncateCodePoints(
       rest.length > 0
-        ? `Bağımsız doğrulama uyuşmadı: ${rest}`
-        : "Bağımsız doğrulama uyuşmadı.",
+        ? locale === "en"
+          ? `Independent verification mismatch: ${rest}`
+          : `Bağımsız doğrulama uyuşmadı: ${rest}`
+        : tx(
+            "Bağımsız doğrulama uyuşmadı.",
+            "Independent verification mismatch.",
+            locale,
+          ),
       maxLength,
     );
   }
@@ -141,33 +165,51 @@ function localizeDiagnosticMessageTr(
   const canaryFallbackUnavailable =
     /^canary unavailable after fallback:\s*(.*)$/i.exec(sanitized);
   if (canaryFallbackUnavailable !== null) {
-    const rest = replaceArchitectureTermsTr(
+    const rest = replaceArchitectureTerms(
       (canaryFallbackUnavailable[1] ?? "").trim(),
+      locale,
     );
     return truncateCodePoints(
       rest.length > 0
-        ? `Bağımsız doğrulama yedek modelle de tamamlanamadı: ${rest}`
-        : "Bağımsız doğrulama yedek modelle de tamamlanamadı.",
+        ? locale === "en"
+          ? `Independent verification could not complete with the backup model: ${rest}`
+          : `Bağımsız doğrulama yedek modelle de tamamlanamadı: ${rest}`
+        : tx(
+            "Bağımsız doğrulama yedek modelle de tamamlanamadı.",
+            "Independent verification could not complete with the backup model.",
+            locale,
+          ),
       maxLength,
     );
   }
 
   const canaryUnavailable = /^canary unavailable:\s*(.*)$/i.exec(sanitized);
   if (canaryUnavailable !== null) {
-    const rest = replaceArchitectureTermsTr(
+    const rest = replaceArchitectureTerms(
       (canaryUnavailable[1] ?? "").trim(),
+      locale,
     );
     return truncateCodePoints(
       rest.length > 0
-        ? `Bağımsız doğrulama geçici olarak kullanılamıyor: ${rest}`
-        : "Bağımsız doğrulama geçici olarak kullanılamıyor.",
+        ? locale === "en"
+          ? `Independent verification is temporarily unavailable: ${rest}`
+          : `Bağımsız doğrulama geçici olarak kullanılamıyor: ${rest}`
+        : tx(
+            "Bağımsız doğrulama geçici olarak kullanılamıyor.",
+            "Independent verification is temporarily unavailable.",
+            locale,
+          ),
       maxLength,
     );
   }
 
   if (/^canary llm is not configured$/i.test(sanitized)) {
     return truncateCodePoints(
-      "Bağımsız doğrulama için dil modeli yapılandırılmamış.",
+      tx(
+        "Bağımsız doğrulama için dil modeli yapılandırılmamış.",
+        "No language model is configured for independent verification.",
+        locale,
+      ),
       maxLength,
     );
   }
@@ -178,14 +220,20 @@ function localizeDiagnosticMessageTr(
     );
   if (turnLimit !== null) {
     return truncateCodePoints(
-      `Sayfa incelemesi en fazla ${turnLimit[1]} tur sınırına ulaştı.`,
+      locale === "en"
+        ? `Page inspection reached the maximum limit of ${turnLimit[1]} turns.`
+        : `Sayfa incelemesi en fazla ${turnLimit[1]} tur sınırına ulaştı.`,
       maxLength,
     );
   }
 
   if (/^explorer session exceeded total token budget/i.test(sanitized)) {
     return truncateCodePoints(
-      "Sayfa incelemesi token bütçesi sınırını aştı.",
+      tx(
+        "Sayfa incelemesi token bütçesi sınırını aştı.",
+        "Page inspection exceeded the token budget limit.",
+        locale,
+      ),
       maxLength,
     );
   }
@@ -196,23 +244,34 @@ function localizeDiagnosticMessageTr(
     );
   if (deadlineLimit !== null) {
     return truncateCodePoints(
-      `Sayfa incelemesi süre sınırını (${deadlineLimit[1]} sn) aştı.`,
+      locale === "en"
+        ? `Page inspection exceeded the time limit (${deadlineLimit[1]}s).`
+        : `Sayfa incelemesi süre sınırını (${deadlineLimit[1]} sn) aştı.`,
       maxLength,
     );
   }
 
   const gaveUp = /^explorer gave up:\s*(.*)$/i.exec(sanitized);
   if (gaveUp !== null) {
-    const rest = replaceArchitectureTermsTr((gaveUp[1] ?? "").trim());
+    const rest = replaceArchitectureTerms((gaveUp[1] ?? "").trim(), locale);
     return truncateCodePoints(
       rest.length > 0
-        ? `Sayfa incelemesi tamamlanamadı: ${rest}`
-        : "Sayfa incelemesi tamamlanamadı.",
+        ? locale === "en"
+          ? `Page inspection could not finish: ${rest}`
+          : `Sayfa incelemesi tamamlanamadı: ${rest}`
+        : tx(
+            "Sayfa incelemesi tamamlanamadı.",
+            "Page inspection could not finish.",
+            locale,
+          ),
       maxLength,
     );
   }
 
-  return truncateCodePoints(replaceArchitectureTermsTr(sanitized), maxLength);
+  return truncateCodePoints(
+    replaceArchitectureTerms(sanitized, locale),
+    maxLength,
+  );
 }
 
 function invokeCallbackSafely(result: void | Promise<unknown>): void {
@@ -236,7 +295,11 @@ function serializeComplexValue(value: unknown): string {
   return "—";
 }
 
-function formatSafeValue(value: unknown, fieldDef?: FieldDef): string {
+function formatSafeValue(
+  value: unknown,
+  locale: Locale,
+  fieldDef?: FieldDef,
+): string {
   if (value === null || value === undefined) {
     return "—";
   }
@@ -245,11 +308,11 @@ function formatSafeValue(value: unknown, fieldDef?: FieldDef): string {
       return "—";
     }
     if (fieldDef !== undefined) {
-      return formatFieldValue(value, fieldDef);
+      return formatFieldValue(value, fieldDef, locale);
     }
     return Number.isInteger(value)
-      ? TR_INT_FORMATTER.format(value)
-      : TR_FLOAT_FORMATTER.format(value);
+      ? formatCount(value, locale)
+      : formatFloat(value, locale);
   }
   if (typeof value === "object") {
     return serializeComplexValue(value);
@@ -261,10 +324,12 @@ function formatSafeValue(value: unknown, fieldDef?: FieldDef): string {
     return "—";
   }
   if (fieldDef !== undefined) {
-    return formatFieldValue(value, fieldDef);
+    return formatFieldValue(value, fieldDef, locale);
   }
   if (typeof value === "boolean") {
-    return value ? "Evet" : "Hayır";
+    return value
+      ? tx("Evet", "Yes", locale)
+      : tx("Hayır", "No", locale);
   }
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -301,6 +366,7 @@ function buildPreviewRecordKey(
   raw: Readonly<Record<string, unknown>>,
   recordKeyFields: readonly string[],
   index: number,
+  locale: Locale,
 ): string {
   const parts: string[] = [];
   for (const keyField of recordKeyFields) {
@@ -309,7 +375,9 @@ function buildPreviewRecordKey(
       parts.push(text);
     }
   }
-  return parts.length > 0 ? parts.join(" · ") : `Kayıt ${index + 1}`;
+  return parts.length > 0
+    ? parts.join(" · ")
+    : `${tx("Kayıt", "Record", locale)} ${index + 1}`;
 }
 
 interface PreviewColumn extends TableColumn {
@@ -323,8 +391,13 @@ interface PreviewTableLayout {
 
 function buildPreviewColumns(
   spec: ExploreCandidateSpecSummaryDTO,
+  locale: Locale,
 ): PreviewTableLayout {
-  const derived = deriveTableColumns(spec.record_schema, spec.record_key);
+  const derived = deriveTableColumns(
+    spec.record_schema,
+    spec.record_key,
+    locale,
+  );
   const keySet = new Set(spec.record_key);
   const usedNames = new Set<string>([
     ...derived.columns.map((column) => column.name),
@@ -348,7 +421,7 @@ function buildPreviewColumns(
     usedNames.add(field.name);
     columns.push({
       name: field.name,
-      label: getFieldLabel(field),
+      label: getFieldLabel(field, locale),
       field,
       align: field.type === "int" || field.type === "float" ? "right" : "left",
       tracked: false,
@@ -370,9 +443,10 @@ function buildPreviewRows(
   previewRecords: readonly Readonly<Record<string, unknown>>[],
   spec: ExploreCandidateSpecSummaryDTO,
   derived: DerivedTableColumns,
+  locale: Locale,
 ): PreviewRowPresentation[] {
   return previewRecords.slice(0, MAX_PREVIEW_ROWS).map((raw, index) => {
-    const recordKey = buildPreviewRecordKey(raw, spec.record_key, index);
+    const recordKey = buildPreviewRecordKey(raw, spec.record_key, index, locale);
     const record: RecordDTO = {
       record_key: recordKey,
       data: { ...raw },
@@ -395,20 +469,22 @@ function buildPreviewRows(
 function renderPreviewColumnCell(
   record: RecordDTO,
   column: PreviewColumn,
+  locale: Locale,
 ): ReactNode {
   const rawValue = record.data[column.name];
   if (column.field.type === "url" && isSafeHttpUrl(rawValue)) {
     return (
       <a href={rawValue} target="_blank" rel="noopener noreferrer">
-        {formatFieldValue(rawValue, column.field)}
+        {formatFieldValue(rawValue, column.field, locale)}
       </a>
     );
   }
-  return formatSafeValue(rawValue, column.field);
+  return formatSafeValue(rawValue, locale, column.field);
 }
 
 function renderPreviewExternalLink(
   row: PreviewRowPresentation,
+  locale: Locale,
 ): ReactNode | null {
   if (row.safeUrl === null) {
     return null;
@@ -420,14 +496,18 @@ function renderPreviewExternalLink(
       href={row.safeUrl}
       target="_blank"
       rel="noopener noreferrer"
-      aria-label={`${row.title} bağlantısını yeni sekmede aç`}
+      aria-label={
+        locale === "en"
+          ? `Open ${row.title} link in a new tab`
+          : `${row.title} bağlantısını yeni sekmede aç`
+      }
     >
       <ExternalLinkIcon />
     </a>
   );
 }
 
-function formatDiffRowKey(rawKey: string): string {
+function formatDiffRowKey(rawKey: string, locale: Locale): string {
   const trimmed = rawKey.trim();
   if (trimmed.length === 0) {
     return "";
@@ -435,7 +515,9 @@ function formatDiffRowKey(rawKey: string): string {
   const syntheticMatch = SYNTHETIC_DIFF_KEY_RE.exec(trimmed);
   if (syntheticMatch !== null) {
     const idx = Number(syntheticMatch[1]);
-    return Number.isSafeInteger(idx) ? `Kayıt ${idx + 1}` : "Kayıt";
+    return Number.isSafeInteger(idx)
+      ? `${tx("Kayıt", "Record", locale)} ${idx + 1}`
+      : tx("Kayıt", "Record", locale);
   }
   return trimmed;
 }
@@ -443,6 +525,7 @@ function formatDiffRowKey(rawKey: string): string {
 function formatDiffFieldLabel(
   rawField: string,
   schemaFieldMap: ReadonlyMap<string, FieldDef>,
+  locale: Locale,
 ): string {
   const trimmed = rawField.trim();
   if (trimmed.length === 0) {
@@ -450,29 +533,30 @@ function formatDiffFieldLabel(
   }
   const directDef = schemaFieldMap.get(trimmed);
   if (directDef !== undefined) {
-    return getFieldLabel(directDef);
+    return getFieldLabel(directDef, locale);
   }
   if (trimmed === "record") {
-    return "Kayıt";
+    return tx("Kayıt", "Record", locale);
   }
   if (trimmed.includes(",")) {
     const parts = trimmed
       .split(",")
       .map((part) => part.trim())
       .filter((part) => part.length > 0)
-      .map((part) => getFieldLabel(schemaFieldMap.get(part) ?? part));
+      .map((part) => getFieldLabel(schemaFieldMap.get(part) ?? part, locale));
     if (parts.length > 0) {
       return parts.join(" · ");
     }
   }
-  return getFieldLabel(trimmed);
+  return getFieldLabel(trimmed, locale);
 }
 
 function formatDiffValue(
   value: unknown,
   fieldDef: FieldDef | undefined,
+  locale: Locale,
 ): string {
-  return formatSafeValue(value, fieldDef);
+  return formatSafeValue(value, locale, fieldDef);
 }
 
 interface DiffRowPresentation {
@@ -489,11 +573,16 @@ interface DiffRowPresentation {
 function buildDiffRows(
   diffRows: readonly CanaryDiffRowDTO[],
   schemaFieldMap: ReadonlyMap<string, FieldDef>,
+  locale: Locale,
 ): DiffRowPresentation[] {
   return diffRows.map((row, index) => {
     const fieldDef = schemaFieldMap.get(row.field);
-    const displayKey = formatDiffRowKey(row.key);
-    const resolvedFieldLabel = formatDiffFieldLabel(row.field, schemaFieldMap);
+    const displayKey = formatDiffRowKey(row.key, locale);
+    const resolvedFieldLabel = formatDiffFieldLabel(
+      row.field,
+      schemaFieldMap,
+      locale,
+    );
     const fieldLabel =
       resolvedFieldLabel.length > 0 ? resolvedFieldLabel : displayKey;
     const showKeySubline = displayKey.length > 0 && displayKey !== fieldLabel;
@@ -509,33 +598,36 @@ function buildDiffRows(
       displayKey,
       showKeySubline,
       isTabular,
-      canaryText: formatDiffValue(row.canary_value, fieldDef),
-      extractorText: formatDiffValue(row.extractor_value, fieldDef),
+      canaryText: formatDiffValue(row.canary_value, fieldDef, locale),
+      extractorText: formatDiffValue(row.extractor_value, fieldDef, locale),
     };
   });
 }
 
-function renderDiffStatusBadge(status: CanaryDiffStatus): ReactNode {
+function renderDiffStatusBadge(
+  status: CanaryDiffStatus,
+  locale: Locale,
+): ReactNode {
   switch (status) {
     case "matched":
       return (
         <span className="explore-diff-status explore-diff-status--matched">
           <CheckCircleIcon />
-          <span>Eşleşti</span>
+          <span>{tx("Eşleşti", "Matched", locale)}</span>
         </span>
       );
     case "mismatch":
       return (
         <span className="explore-diff-status explore-diff-status--mismatch">
           <AlertOctagonIcon />
-          <span>Farklı</span>
+          <span>{tx("Farklı", "Different", locale)}</span>
         </span>
       );
     case "missing":
       return (
         <span className="explore-diff-status explore-diff-status--missing">
           <AlertTriangleIcon />
-          <span>Eksik</span>
+          <span>{tx("Eksik", "Missing", locale)}</span>
         </span>
       );
   }
@@ -544,16 +636,21 @@ function renderDiffStatusBadge(status: CanaryDiffStatus): ReactNode {
 function renderDiffTable(
   diffRows: readonly CanaryDiffRowDTO[],
   schemaFieldMap: ReadonlyMap<string, FieldDef>,
+  locale: Locale,
 ): ReactNode {
   if (diffRows.length === 0) {
     return (
       <p className="explore-empty-note" data-empty="diff-table">
-        Karşılaştırma satırı kaydedilmedi.
+        {tx(
+          "Karşılaştırma satırı kaydedilmedi.",
+          "No comparison rows recorded.",
+          locale,
+        )}
       </p>
     );
   }
 
-  const rows = buildDiffRows(diffRows, schemaFieldMap);
+  const rows = buildDiffRows(diffRows, schemaFieldMap, locale);
 
   return (
     <>
@@ -561,10 +658,14 @@ function renderDiffTable(
         <table className="tbl explore-diff-tbl">
           <thead>
             <tr>
-              <th scope="col">Alan / Anahtar</th>
-              <th scope="col">Bağımsız doğrulama</th>
-              <th scope="col">Çıkarıcı çıktısı</th>
-              <th scope="col">Durum</th>
+              <th scope="col">{tx("Alan / Anahtar", "Field / Key", locale)}</th>
+              <th scope="col">
+                {tx("Bağımsız doğrulama", "Independent verification", locale)}
+              </th>
+              <th scope="col">
+                {tx("Çıkarıcı çıktısı", "Extractor output", locale)}
+              </th>
+              <th scope="col">{tx("Durum", "Status", locale)}</th>
             </tr>
           </thead>
           <tbody>
@@ -598,7 +699,7 @@ function renderDiffTable(
                 >
                   {row.extractorText}
                 </td>
-                <td>{renderDiffStatusBadge(row.status)}</td>
+                <td>{renderDiffStatusBadge(row.status, locale)}</td>
               </tr>
             ))}
           </tbody>
@@ -607,7 +708,11 @@ function renderDiffTable(
 
       <ul
         className="cards explore-diff-cards"
-        aria-label="Bağımsız doğrulama karşılaştırması (mobil)"
+        aria-label={tx(
+          "Bağımsız doğrulama karşılaştırması (mobil)",
+          "Independent verification comparison (mobile)",
+          locale,
+        )}
       >
         {rows.map((row) => (
           <li key={row.rowKey} className="card" data-diff-status={row.status}>
@@ -622,12 +727,14 @@ function renderDiffTable(
                   ) : null}
                 </div>
               </div>
-              {renderDiffStatusBadge(row.status)}
+              {renderDiffStatusBadge(row.status, locale)}
             </div>
 
             <dl className="card-fields">
               <div className="card-field">
-                <dt className="card-field-label">Bağımsız doğrulama</dt>
+                <dt className="card-field-label">
+                  {tx("Bağımsız doğrulama", "Independent verification", locale)}
+                </dt>
                 <dd
                   className={
                     row.isTabular
@@ -639,7 +746,9 @@ function renderDiffTable(
                 </dd>
               </div>
               <div className="card-field">
-                <dt className="card-field-label">Çıkarıcı çıktısı</dt>
+                <dt className="card-field-label">
+                  {tx("Çıkarıcı çıktısı", "Extractor output", locale)}
+                </dt>
                 <dd
                   className={
                     row.isTabular
@@ -669,6 +778,7 @@ export function ExploreWorkspace({
   onDeleteSource,
   now,
 }: ExploreWorkspaceProps) {
+  const { locale } = useLocale();
   const rejectFeedbackId = useId();
   const rejectFeedbackErrorId = useId();
   const retryFeedbackId = useId();
@@ -719,8 +829,8 @@ export function ExploreWorkspace({
         (session.candidate_spec === null ||
           session.candidate_spec === undefined)))
   ) {
-    const turnsText = TR_INT_FORMATTER.format(session.turns_used);
-    const tokensText = TR_INT_FORMATTER.format(session.total_tokens);
+    const turnsText = formatCount(session.turns_used, locale);
+    const tokensText = formatCount(session.total_tokens, locale);
 
     return (
       <section
@@ -733,17 +843,24 @@ export function ExploreWorkspace({
           <span className="explore-heading-icon">
             <CompassIcon />
           </span>
-          <h2 className="explore-heading">Sayfa inceleniyor</h2>
+          <h2 className="explore-heading">
+            {tx("Sayfa inceleniyor", "Inspecting page", locale)}
+          </h2>
           <RefreshIcon className="spin" />
         </div>
 
         <p className="explore-progress-meta num">
-          Tur {turnsText}/{MAX_EXPLORE_TURNS} · {tokensText} token
+          {locale === "en"
+            ? `Turn ${turnsText}/${MAX_EXPLORE_TURNS} · ${tokensText} tokens`
+            : `Tur ${turnsText}/${MAX_EXPLORE_TURNS} · ${tokensText} token`}
         </p>
 
         <p className="explore-copy">
-          Sayfa yapısı çözümleniyor, çıkarıcı kod ağsız Docker sandbox içinde
-          test ediliyor.
+          {tx(
+            "Sayfa yapısı çözümleniyor, çıkarıcı kod ağsız Docker sandbox içinde test ediliyor.",
+            "Analyzing page structure and testing the extractor code inside an isolated offline sandbox.",
+            locale,
+          )}
         </p>
       </section>
     );
@@ -757,15 +874,22 @@ export function ExploreWorkspace({
     session.candidate_spec !== undefined
   ) {
     const spec = session.candidate_spec;
-    const { derived, columns: previewColumns } = buildPreviewColumns(spec);
+    const { derived, columns: previewColumns } = buildPreviewColumns(
+      spec,
+      locale,
+    );
     const previewRows = buildPreviewRows(
       session.preview_records,
       spec,
       derived,
+      locale,
     );
     const exp = spec.expectations;
     const churnPct = Math.round(exp.max_churn_ratio * 100);
-    const expectationsLine = `En az ${TR_INT_FORMATTER.format(exp.min_records)} kayıt · En fazla %${TR_INT_FORMATTER.format(churnPct)} değişim · ${exp.can_be_empty ? "Boş liste izinli" : "Boş liste yasak"}`;
+    const expectationsLine =
+      locale === "en"
+        ? `At least ${formatCount(exp.min_records, locale)} records · Up to ${formatCount(churnPct, locale)}% churn · ${exp.can_be_empty ? "Empty list allowed" : "Empty list disallowed"}`
+        : `En az ${formatCount(exp.min_records, locale)} kayıt · En fazla %${formatCount(churnPct, locale)} değişim · ${exp.can_be_empty ? "Boş liste izinli" : "Boş liste yasak"}`;
     const sanitizedSummary = sanitizeSingleLineMessage(
       spec.summary,
       MAX_SUMMARY_LENGTH,
@@ -781,7 +905,9 @@ export function ExploreWorkspace({
       const trimmed = rejectFeedback.trim();
       if (Array.from(trimmed).length > MAX_FEEDBACK_NOTE_LENGTH) {
         setFeedbackError(
-          `Geri bildirim notu en fazla ${MAX_FEEDBACK_NOTE_LENGTH} karakter olabilir.`,
+          locale === "en"
+            ? `Feedback note can be at most ${MAX_FEEDBACK_NOTE_LENGTH} characters.`
+            : `Geri bildirim notu en fazla ${MAX_FEEDBACK_NOTE_LENGTH} karakter olabilir.`,
         );
         return;
       }
@@ -798,35 +924,50 @@ export function ExploreWorkspace({
       <section
         className="explore-workspace explore-workspace--approval"
         data-explore-state="awaiting_approval"
-        aria-label="Önizleme onayı"
+        aria-label={tx("Önizleme onayı", "Preview approval", locale)}
       >
         <div className="explore-banner explore-banner--info" role="status">
           <ShieldCheckIcon />
           <div className="explore-banner-body">
             <p>
-              <strong>Önizleme onayınızı bekliyor.</strong> Onayladığınızda şema
-              ve kayıt kimliği kilitlenir (şema kilidi); kaynak Doğrulama (0/
-              {TR_INT_FORMATTER.format(detail.probation_required_runs)})
-              aşamasına geçer.
+              {locale === "en" ? (
+                <>
+                  <strong>Preview awaits your approval.</strong> Approving locks
+                  the schema and record key and moves the source to Verification
+                  (0/{formatCount(detail.probation_required_runs, locale)}).
+                </>
+              ) : (
+                <>
+                  <strong>Önizleme onayınızı bekliyor.</strong> Onayladığınızda
+                  şema ve kayıt kimliği kilitlenir (şema kilidi); kaynak
+                  Doğrulama (0/
+                  {formatCount(detail.probation_required_runs, locale)})
+                  aşamasına geçer.
+                </>
+              )}
             </p>
           </div>
         </div>
 
         <div className="explore-section" data-section="preview-records">
           <div className="explore-section-head">
-            <h2 className="explore-section-title">Çıkarılan Örnek Kayıtlar</h2>
+            <h2 className="explore-section-title">
+              {tx("Çıkarılan Örnek Kayıtlar", "Extracted Sample Records", locale)}
+            </h2>
             <p className="explore-meta num">
-              {TR_INT_FORMATTER.format(session.preview_record_count)} örnek kayıt
-              {" · "}
-              {TR_INT_FORMATTER.format(session.turns_used)} tur
-              {" · "}
-              {TR_INT_FORMATTER.format(session.total_tokens)} token
+              {locale === "en"
+                ? `${formatCount(session.preview_record_count, locale)} sample records · ${formatCount(session.turns_used, locale)} turns · ${formatCount(session.total_tokens, locale)} tokens`
+                : `${formatCount(session.preview_record_count, locale)} örnek kayıt · ${formatCount(session.turns_used, locale)} tur · ${formatCount(session.total_tokens, locale)} token`}
             </p>
           </div>
 
           {previewRows.length === 0 ? (
             <p className="explore-empty-note" data-empty="preview-records">
-              Önizleme için örnek kayıt bulunamadı.
+              {tx(
+                "Önizleme için örnek kayıt bulunamadı.",
+                "No sample records found for preview.",
+                locale,
+              )}
             </p>
           ) : (
             <>
@@ -859,7 +1000,7 @@ export function ExploreWorkspace({
                               <>
                                 {" "}
                                 <span className="explore-col-hint">
-                                  İzlenmez
+                                  {tx("İzlenmez", "Not tracked", locale)}
                                 </span>
                               </>
                             ) : null}
@@ -868,7 +1009,9 @@ export function ExploreWorkspace({
                       })}
                       {derived.urlField !== null ? (
                         <th scope="col" className="col-action">
-                          <span className="sr-only">Bağlantı</span>
+                          <span className="sr-only">
+                            {tx("Bağlantı", "Link", locale)}
+                          </span>
                         </th>
                       ) : null}
                     </tr>
@@ -915,14 +1058,18 @@ export function ExploreWorkspace({
                                   !column.tracked ? "true" : undefined
                                 }
                               >
-                                {renderPreviewColumnCell(row.record, column)}
+                                {renderPreviewColumnCell(
+                                  row.record,
+                                  column,
+                                  locale,
+                                )}
                               </td>
                             );
                           })}
 
                           {derived.urlField !== null ? (
                             <td className="col-action">
-                              {renderPreviewExternalLink(row)}
+                              {renderPreviewExternalLink(row, locale)}
                             </td>
                           ) : null}
                         </tr>
@@ -934,7 +1081,11 @@ export function ExploreWorkspace({
 
               <ul
                 className="cards explore-preview-cards"
-                aria-label="Örnek kayıtlar (mobil)"
+                aria-label={tx(
+                  "Örnek kayıtlar (mobil)",
+                  "Sample records (mobile)",
+                  locale,
+                )}
               >
                 {previewRows.map((row) => {
                   const showKey = row.title !== row.recordKey;
@@ -954,7 +1105,7 @@ export function ExploreWorkspace({
                           </div>
                         </div>
                         {derived.urlField !== null
-                          ? renderPreviewExternalLink(row)
+                          ? renderPreviewExternalLink(row, locale)
                           : null}
                       </div>
 
@@ -986,7 +1137,7 @@ export function ExploreWorkspace({
                                     <>
                                       {" "}
                                       <span className="explore-col-hint">
-                                        İzlenmez
+                                        {tx("İzlenmez", "Not tracked", locale)}
                                       </span>
                                     </>
                                   ) : null}
@@ -998,7 +1149,11 @@ export function ExploreWorkspace({
                                       : "card-field-value"
                                   }
                                 >
-                                  {renderPreviewColumnCell(row.record, column)}
+                                  {renderPreviewColumnCell(
+                                    row.record,
+                                    column,
+                                    locale,
+                                  )}
                                 </dd>
                               </div>
                             );
@@ -1018,11 +1173,17 @@ export function ExploreWorkspace({
           data-section="schema-lock"
         >
           <h2 className="explore-section-title">
-            Kilitlenecek Şema ve Beklentiler
+            {tx(
+              "Kilitlenecek Şema ve Beklentiler",
+              "Schema & Safety Expectations to Lock",
+              locale,
+            )}
           </h2>
 
           <div className="explore-schema-row">
-            <span className="explore-schema-label">Kayıt kimliği:</span>
+            <span className="explore-schema-label">
+              {tx("Kayıt kimliği:", "Record key:", locale)}
+            </span>
             <div className="explore-key-list">
               {spec.record_key.map((keyName) => (
                 <code key={keyName} className="explore-key-badge">
@@ -1033,7 +1194,9 @@ export function ExploreWorkspace({
           </div>
 
           <div className="explore-schema-row explore-schema-row--fields">
-            <span className="explore-schema-label">Alanlar:</span>
+            <span className="explore-schema-label">
+              {tx("Alanlar:", "Fields:", locale)}
+            </span>
             <ul className="explore-field-list">
               {spec.record_schema.fields.map((field) => (
                 <li
@@ -1046,14 +1209,14 @@ export function ExploreWorkspace({
                   data-field-name={field.name}
                 >
                   <span className="explore-field-name">
-                    {getFieldLabel(field)}
+                    {getFieldLabel(field, locale)}
                   </span>
                   <span className="explore-tag explore-tag--type">
                     {field.type}
                   </span>
                   {field.required ? (
                     <span className="explore-tag explore-tag--required">
-                      Zorunlu
+                      {tx("Zorunlu", "Required", locale)}
                     </span>
                   ) : null}
                   <span
@@ -1063,7 +1226,9 @@ export function ExploreWorkspace({
                         : "explore-tag explore-tag--untracked"
                     }
                   >
-                    {field.track_changes ? "Değişiklik izlenir" : "İzlenmez"}
+                    {field.track_changes
+                      ? tx("Değişiklik izlenir", "Tracked", locale)
+                      : tx("İzlenmez", "Not tracked", locale)}
                   </span>
                 </li>
               ))}
@@ -1071,13 +1236,18 @@ export function ExploreWorkspace({
           </div>
 
           <div className="explore-schema-row">
-            <span className="explore-schema-label">Güvenlik beklentileri:</span>
+            <span className="explore-schema-label">
+              {tx("Güvenlik beklentileri:", "Safety expectations:", locale)}
+            </span>
             <p className="explore-expectations num">{expectationsLine}</p>
           </div>
 
           <details className="explore-model-note">
-            <summary>Model notu</summary>
-            <p>{sanitizedSummary ?? "Model notu eklenmedi."}</p>
+            <summary>{tx("Model notu", "Model note", locale)}</summary>
+            <p>
+              {sanitizedSummary ??
+                tx("Model notu eklenmedi.", "No model note provided.", locale)}
+            </p>
           </details>
         </div>
 
@@ -1092,7 +1262,13 @@ export function ExploreWorkspace({
             aria-busy={isMutating}
           >
             <CheckCircleIcon />
-            <span>Onayla ve izlemeyi başlat</span>
+            <span>
+              {tx(
+                "Onayla ve izlemeyi başlat",
+                "Approve & start monitoring",
+                locale,
+              )}
+            </span>
           </button>
 
           <button
@@ -1105,7 +1281,7 @@ export function ExploreWorkspace({
             }}
             disabled={isMutating}
           >
-            Geri bildirimle yeniden dene
+            {tx("Geri bildirimle yeniden dene", "Retry with feedback", locale)}
           </button>
 
           <button
@@ -1121,7 +1297,7 @@ export function ExploreWorkspace({
             }}
             disabled={isMutating}
           >
-            İptal et
+            {tx("İptal et", "Cancel", locale)}
           </button>
 
           {canDeleteUnapproved ? (
@@ -1133,7 +1309,7 @@ export function ExploreWorkspace({
               }}
               disabled={isMutating}
             >
-              Kaynağı sil
+              {tx("Kaynağı sil", "Delete source", locale)}
             </button>
           ) : null}
         </div>
@@ -1160,7 +1336,11 @@ export function ExploreWorkspace({
                 className="explore-field-label"
                 htmlFor={rejectFeedbackId}
               >
-                Geri bildirim notu (isteğe bağlı)
+                {tx(
+                  "Geri bildirim notu (isteğe bağlı)",
+                  "Feedback note (optional)",
+                  locale,
+                )}
               </label>
               <input
                 id={rejectFeedbackId}
@@ -1170,7 +1350,11 @@ export function ExploreWorkspace({
                 maxLength={MAX_FEEDBACK_NOTE_LENGTH}
                 value={rejectFeedback}
                 onChange={(event) => setRejectFeedback(event.target.value)}
-                placeholder="Örn: Başlık yerine burs adını al, görüntülenme sayısını izleme"
+                placeholder={tx(
+                  "Örn: Başlık yerine burs adını al, görüntülenme sayısını izleme",
+                  "e.g. Use the grant title instead of the heading, do not track view counts",
+                  locale,
+                )}
                 disabled={isMutating}
                 aria-invalid={feedbackError !== null ? true : undefined}
                 aria-describedby={
@@ -1187,7 +1371,7 @@ export function ExploreWorkspace({
                 aria-busy={isMutating}
               >
                 <RefreshIcon className={isMutating ? "spin" : undefined} />
-                <span>Yeniden incele</span>
+                <span>{tx("Yeniden incele", "Inspect again", locale)}</span>
               </button>
 
               <button
@@ -1200,7 +1384,7 @@ export function ExploreWorkspace({
                 }}
                 disabled={isMutating}
               >
-                Vazgeç
+                {tx("Vazgeç", "Cancel", locale)}
               </button>
             </div>
           </form>
@@ -1216,15 +1400,17 @@ export function ExploreWorkspace({
       schemaFieldMap.set(field.name, field);
     }
 
-    const sanitizedFailureDetail = localizeDiagnosticMessageTr(
+    const sanitizedFailureDetail = localizeDiagnosticMessage(
       latestFailure.detail,
       MAX_ERROR_DETAIL_LENGTH,
+      locale,
     );
     const subsequentFailureReason =
       session?.state === "failed"
-        ? localizeDiagnosticMessageTr(
+        ? localizeDiagnosticMessage(
             session.failure_reason,
             MAX_ERROR_DETAIL_LENGTH,
+            locale,
           )
         : null;
     const failureTimestamp =
@@ -1243,7 +1429,9 @@ export function ExploreWorkspace({
       const trimmed = reExploreFeedback.trim();
       if (Array.from(trimmed).length > MAX_FEEDBACK_NOTE_LENGTH) {
         setFeedbackError(
-          `Geri bildirim notu en fazla ${MAX_FEEDBACK_NOTE_LENGTH} karakter olabilir.`,
+          locale === "en"
+            ? `Feedback note can be at most ${MAX_FEEDBACK_NOTE_LENGTH} characters.`
+            : `Geri bildirim notu en fazla ${MAX_FEEDBACK_NOTE_LENGTH} karakter olabilir.`,
         );
         return;
       }
@@ -1267,23 +1455,39 @@ export function ExploreWorkspace({
       <section
         className="explore-workspace explore-workspace--canary-failed"
         data-explore-state="canary_failed"
-        aria-label="Bağımsız doğrulama başarısızlığı"
+        aria-label={tx(
+          "Bağımsız doğrulama başarısızlığı",
+          "Independent verification mismatch",
+          locale,
+        )}
       >
         <div className="explore-banner explore-banner--danger" role="alert">
           <AlertOctagonIcon />
           <div className="explore-banner-body">
             <p>
-              <strong>
-                Bağımsız doğrulama, çıkarıcı çıktısıyla uyuşmadı.
-              </strong>{" "}
-              Kaynak yeniden incelemeye döndü; şema kilidi ve mevcut
-              kayıtlarınız korundu.
+              {locale === "en" ? (
+                <>
+                  <strong>
+                    Independent verification did not match the extractor output.
+                  </strong>{" "}
+                  The source returned to page inspection; your locked schema and
+                  existing records are preserved.
+                </>
+              ) : (
+                <>
+                  <strong>
+                    Bağımsız doğrulama, çıkarıcı çıktısıyla uyuşmadı.
+                  </strong>{" "}
+                  Kaynak yeniden incelemeye döndü; şema kilidi ve mevcut
+                  kayıtlarınız korundu.
+                </>
+              )}
             </p>
             {failureTimestamp !== null ? (
               <p className="explore-banner-meta">
-                Son doğrulama:{" "}
+                {tx("Son doğrulama:", "Last verification:", locale)}{" "}
                 <time dateTime={failureTimestamp}>
-                  {formatTimestampTr(failureTimestamp, now)}
+                  {formatTimestampTr(failureTimestamp, now, locale)}
                 </time>
               </p>
             ) : null}
@@ -1297,7 +1501,13 @@ export function ExploreWorkspace({
                 className="explore-subsequent-error"
                 data-subsequent-explore-error="true"
               >
-                <strong>Son yeniden inceleme başarısız oldu:</strong>{" "}
+                <strong>
+                  {tx(
+                    "Son yeniden inceleme başarısız oldu:",
+                    "Latest re-inspection failed:",
+                    locale,
+                  )}
+                </strong>{" "}
                 <code className="state-banner-detail">
                   {subsequentFailureReason}
                 </code>
@@ -1308,9 +1518,13 @@ export function ExploreWorkspace({
 
         <div className="explore-section" data-section="verification-diff">
           <h2 className="explore-section-title">
-            Bağımsız Doğrulama Karşılaştırma Tablosu
+            {tx(
+              "Bağımsız Doğrulama Karşılaştırma Tablosu",
+              "Independent Verification Comparison",
+              locale,
+            )}
           </h2>
-          {renderDiffTable(latestFailure.diff_table, schemaFieldMap)}
+          {renderDiffTable(latestFailure.diff_table, schemaFieldMap, locale)}
         </div>
 
         <form
@@ -1334,7 +1548,11 @@ export function ExploreWorkspace({
               className="explore-field-label"
               htmlFor={reExploreFeedbackId}
             >
-              Yeniden inceleme notu (isteğe bağlı)
+              {tx(
+                "Yeniden inceleme notu (isteğe bağlı)",
+                "Re-inspection note (optional)",
+                locale,
+              )}
             </label>
             <input
               id={reExploreFeedbackId}
@@ -1344,7 +1562,11 @@ export function ExploreWorkspace({
               maxLength={MAX_FEEDBACK_NOTE_LENGTH}
               value={reExploreFeedback}
               onChange={(event) => setReExploreFeedback(event.target.value)}
-              placeholder="Örn: Tutar bilgisini üçüncü sütundan al, başlık etiketini koru"
+              placeholder={tx(
+                "Örn: Tutar bilgisini üçüncü sütundan al, başlık etiketini koru",
+                "e.g. Read the amount from the third column and keep the title label",
+                locale,
+              )}
               disabled={isMutating}
               aria-invalid={feedbackError !== null ? true : undefined}
               aria-describedby={
@@ -1361,16 +1583,27 @@ export function ExploreWorkspace({
               aria-busy={isMutating}
             >
               <RefreshIcon className={isMutating ? "spin" : undefined} />
-              <span>Şemayı koruyarak yeniden incele</span>
+              <span>
+                {tx(
+                  "Şemayı koruyarak yeniden incele",
+                  "Re-inspect keeping schema",
+                  locale,
+                )}
+              </span>
             </button>
           </div>
         </form>
 
         <div className="explore-reset-box">
-          <h3 className="explore-reset-title">Şema kilidini sıfırla</h3>
+          <h3 className="explore-reset-title">
+            {tx("Şema kilidini sıfırla", "Reset locked schema", locale)}
+          </h3>
           <p className="explore-reset-copy">
-            Onayladığınızda mevcut kayıtlar ve başlangıç durumu sıfırlanır;
-            geçmiş değişiklik akışı korunur.
+            {tx(
+              "Onayladığınızda mevcut kayıtlar ve başlangıç durumu sıfırlanır; geçmiş değişiklik akışı korunur.",
+              "When confirmed, current records and baseline state are cleared; historical change feed is preserved.",
+              locale,
+            )}
           </p>
 
           <div className="explore-checkbox-row">
@@ -1384,8 +1617,11 @@ export function ExploreWorkspace({
               disabled={isMutating}
             />
             <label className="explore-checkbox-label" htmlFor={confirmResetId}>
-              Mevcut kayıtların ve başlangıç durumunun sıfırlanacağını
-              onaylıyorum
+              {tx(
+                "Mevcut kayıtların ve başlangıç durumunun sıfırlanacağını onaylıyorum",
+                "I confirm that current records and baseline state will be cleared",
+                locale,
+              )}
             </label>
           </div>
 
@@ -1397,7 +1633,11 @@ export function ExploreWorkspace({
               aria-busy={isMutating}
               onClick={() => triggerReExplore(true)}
             >
-              Şema kilidini sıfırlayarak baştan incele
+              {tx(
+                "Şema kilidini sıfırlayarak baştan incele",
+                "Reset locked schema & inspect from scratch",
+                locale,
+              )}
             </button>
           </div>
         </div>
@@ -1410,9 +1650,10 @@ export function ExploreWorkspace({
   const recoveryState = isRejected ? "rejected" : "failed";
   const sanitizedFailureReason =
     session?.state === "failed"
-      ? localizeDiagnosticMessageTr(
+      ? localizeDiagnosticMessage(
           session.failure_reason,
           MAX_ERROR_DETAIL_LENGTH,
+          locale,
         )
       : null;
 
@@ -1424,7 +1665,9 @@ export function ExploreWorkspace({
     const trimmed = retryFeedback.trim();
     if (Array.from(trimmed).length > MAX_FEEDBACK_NOTE_LENGTH) {
       setFeedbackError(
-        `Geri bildirim notu en fazla ${MAX_FEEDBACK_NOTE_LENGTH} karakter olabilir.`,
+        locale === "en"
+          ? `Feedback note can be at most ${MAX_FEEDBACK_NOTE_LENGTH} characters.`
+          : `Geri bildirim notu en fazla ${MAX_FEEDBACK_NOTE_LENGTH} karakter olabilir.`,
       );
       return;
     }
@@ -1441,7 +1684,7 @@ export function ExploreWorkspace({
     <section
       className="explore-workspace explore-workspace--recovery"
       data-explore-state={recoveryState}
-      aria-label="İnceleme durumu"
+      aria-label={tx("İnceleme durumu", "Inspection status", locale)}
     >
       <div
         className={
@@ -1455,14 +1698,32 @@ export function ExploreWorkspace({
         <div className="explore-banner-body">
           {isRejected ? (
             <p>
-              <strong>İnceleme iptal edildi.</strong> İsterseniz geri bildirim
-              ekleyerek sayfayı yeniden inceleyebilirsiniz.
+              {locale === "en" ? (
+                <>
+                  <strong>Inspection cancelled.</strong> You can add a feedback
+                  note and inspect the page again.
+                </>
+              ) : (
+                <>
+                  <strong>İnceleme iptal edildi.</strong> İsterseniz geri
+                  bildirim ekleyerek sayfayı yeniden inceleyebilirsiniz.
+                </>
+              )}
             </p>
           ) : session?.state === "failed" ? (
             <>
               <p>
-                <strong>Sayfa incelemesi tamamlanamadı.</strong> Geri bildirim
-                ekleyerek yeniden deneyebilirsiniz.
+                {locale === "en" ? (
+                  <>
+                    <strong>Page inspection could not finish.</strong> You can
+                    add a feedback note and try again.
+                  </>
+                ) : (
+                  <>
+                    <strong>Sayfa incelemesi tamamlanamadı.</strong> Geri
+                    bildirim ekleyerek yeniden deneyebilirsiniz.
+                  </>
+                )}
               </p>
               {sanitizedFailureReason !== null ? (
                 <code className="state-banner-detail">
@@ -1472,8 +1733,17 @@ export function ExploreWorkspace({
             </>
           ) : (
             <p>
-              <strong>Aktif bir sayfa incelemesi bulunmuyor.</strong> Sayfayı
-              yeniden inceleyerek örnek kayıtları oluşturabilirsiniz.
+              {locale === "en" ? (
+                <>
+                  <strong>No active page inspection.</strong> Inspect the page
+                  again to generate sample records.
+                </>
+              ) : (
+                <>
+                  <strong>Aktif bir sayfa incelemesi bulunmuyor.</strong>{" "}
+                  Sayfayı yeniden inceleyerek örnek kayıtları oluşturabilirsiniz.
+                </>
+              )}
             </p>
           )}
         </div>
@@ -1497,7 +1767,11 @@ export function ExploreWorkspace({
 
         <div className="explore-field">
           <label className="explore-field-label" htmlFor={retryFeedbackId}>
-            Geri bildirim notu (isteğe bağlı)
+            {tx(
+              "Geri bildirim notu (isteğe bağlı)",
+              "Feedback note (optional)",
+              locale,
+            )}
           </label>
           <input
             id={retryFeedbackId}
@@ -1507,7 +1781,11 @@ export function ExploreWorkspace({
             maxLength={MAX_FEEDBACK_NOTE_LENGTH}
             value={retryFeedback}
             onChange={(event) => setRetryFeedback(event.target.value)}
-            placeholder="Örn: Yalnızca ana listedeki güncel duyuruları çıkar"
+            placeholder={tx(
+              "Örn: Yalnızca ana listedeki güncel duyuruları çıkar",
+              "e.g. Extract only current announcements from the main list",
+              locale,
+            )}
             disabled={isMutating}
             aria-invalid={feedbackError !== null ? true : undefined}
             aria-describedby={
@@ -1524,7 +1802,7 @@ export function ExploreWorkspace({
             aria-busy={isMutating}
           >
             <RefreshIcon className={isMutating ? "spin" : undefined} />
-            <span>Yeniden incele</span>
+            <span>{tx("Yeniden incele", "Inspect again", locale)}</span>
           </button>
 
           {canDeleteUnapproved ? (
@@ -1536,7 +1814,7 @@ export function ExploreWorkspace({
               }}
               disabled={isMutating}
             >
-              Kaynağı sil
+              {tx("Kaynağı sil", "Delete source", locale)}
             </button>
           ) : null}
         </div>

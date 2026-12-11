@@ -1,5 +1,6 @@
 import type { components } from "../api/generated";
 import type { ConnectionStatus } from "../api/sseClient";
+import { getActiveLocale, tx, type Locale } from "../i18n";
 import {
   areTimestampsSameRun,
   compareTimestampsDesc,
@@ -25,12 +26,21 @@ export type BriefStatus = BriefDTO["status"];
 
 export const DEFAULT_SUSPECT_ESCALATION_THRESHOLD = 3;
 
-const KNOWN_FIELD_LABELS_TR: Readonly<Record<string, string>> = {
-  id: "Kimlik",
-  title: "Başlık",
-  deadline: "Son başvuru",
-  stipend: "Tutar",
-  url: "Bağlantı",
+const KNOWN_FIELD_LABELS: Record<Locale, Readonly<Record<string, string>>> = {
+  tr: {
+    id: "Kimlik",
+    title: "Başlık",
+    deadline: "Son başvuru",
+    stipend: "Tutar",
+    url: "Bağlantı",
+  },
+  en: {
+    id: "ID",
+    title: "Title",
+    deadline: "Deadline",
+    stipend: "Stipend",
+    url: "Link",
+  },
 };
 
 export interface TableColumn {
@@ -169,8 +179,13 @@ function isNonNegativeSafeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function normalizeTurkishSearch(text: string): string {
-  return text.normalize("NFC").toLocaleLowerCase("tr-TR");
+function normalizeSearch(
+  text: string,
+  locale: Locale = getActiveLocale(),
+): string {
+  return text
+    .normalize("NFC")
+    .toLocaleLowerCase(locale === "en" ? "en-US" : "tr-TR");
 }
 
 function isKeyDriftErrorMessage(message: string | null | undefined): boolean {
@@ -182,9 +197,12 @@ function isKeyDriftErrorMessage(message: string | null | undefined): boolean {
 
 /**
  * Resolves display label for a schema field: prefers non-blank FieldDef.label (m3),
- * then falls back to known Turkish labels and humanized snake_case identifiers.
+ * then falls back to known locale labels and humanized snake_case identifiers.
  */
-export function getFieldLabel(fieldOrName: string | FieldDef): string {
+export function getFieldLabel(
+  fieldOrName: string | FieldDef,
+  locale: Locale = getActiveLocale(),
+): string {
   let fieldName: string;
   if (typeof fieldOrName === "string") {
     fieldName = fieldOrName;
@@ -198,7 +216,7 @@ export function getFieldLabel(fieldOrName: string | FieldDef): string {
     fieldName = fieldOrName.name;
   }
 
-  const known = KNOWN_FIELD_LABELS_TR[fieldName];
+  const known = KNOWN_FIELD_LABELS[locale][fieldName];
   if (known !== undefined) {
     return known;
   }
@@ -220,11 +238,12 @@ export function getFieldLabel(fieldOrName: string | FieldDef): string {
 export function deriveTableColumns(
   schema: RecordSchema | null | undefined,
   recordKey: readonly string[],
+  locale: Locale = getActiveLocale(),
 ): DerivedTableColumns {
   if (schema === null || schema === undefined) {
     return {
       titleField: null,
-      titleLabel: "Başlık",
+      titleLabel: tx("Başlık", "Title", locale),
       urlField: null,
       columns: [],
       allTrackedFields: [],
@@ -267,7 +286,7 @@ export function deriveTableColumns(
     }
     columns.push({
       name: field.name,
-      label: getFieldLabel(field),
+      label: getFieldLabel(field, locale),
       field,
       align:
         field.type === "int" || field.type === "float" ? "right" : "left",
@@ -277,7 +296,9 @@ export function deriveTableColumns(
   return {
     titleField,
     titleLabel:
-      titleField !== null ? getFieldLabel(titleField) : "Başlık",
+      titleField !== null
+        ? getFieldLabel(titleField, locale)
+        : tx("Başlık", "Title", locale),
     urlField,
     columns,
     allTrackedFields: trackedFields,
@@ -471,6 +492,7 @@ export function parseBulkSummaryCounts(
  */
 export function formatLatestRunSummaryTr(
   summary: LatestRunDiffSummary,
+  locale: Locale = getActiveLocale(),
 ): string | null {
   if (summary.total === 0) {
     return null;
@@ -478,13 +500,13 @@ export function formatLatestRunSummaryTr(
 
   const parts: string[] = [];
   if (summary.newCount > 0) {
-    parts.push(`${summary.newCount} yeni`);
+    parts.push(`${summary.newCount} ${tx("yeni", "new", locale)}`);
   }
   if (summary.changedCount > 0) {
-    parts.push(`${summary.changedCount} değişti`);
+    parts.push(`${summary.changedCount} ${tx("değişti", "changed", locale)}`);
   }
   if (summary.goneCount > 0) {
-    parts.push(`${summary.goneCount} kalktı`);
+    parts.push(`${summary.goneCount} ${tx("kalktı", "gone", locale)}`);
   }
 
   return parts.length > 0 ? parts.join(" · ") : null;
@@ -677,7 +699,7 @@ function recordMatchesQuery(
   normalizedQuery: string,
   schema?: RecordSchema | null,
 ): boolean {
-  if (normalizeTurkishSearch(record.record_key).includes(normalizedQuery)) {
+  if (normalizeSearch(record.record_key).includes(normalizedQuery)) {
     return true;
   }
 
@@ -692,13 +714,13 @@ function recordMatchesQuery(
       }
       const rawStr =
         typeof rawValue === "string" ? rawValue : String(rawValue);
-      if (normalizeTurkishSearch(rawStr).includes(normalizedQuery)) {
+      if (normalizeSearch(rawStr).includes(normalizedQuery)) {
         return true;
       }
       const formatted = formatFieldValue(rawValue, field);
       if (
         formatted !== "—" &&
-        normalizeTurkishSearch(formatted).includes(normalizedQuery)
+        normalizeSearch(formatted).includes(normalizedQuery)
       ) {
         return true;
       }
@@ -715,7 +737,7 @@ function recordMatchesQuery(
       continue;
     }
     const text = typeof value === "string" ? value : String(value);
-    if (normalizeTurkishSearch(text).includes(normalizedQuery)) {
+    if (normalizeSearch(text).includes(normalizedQuery)) {
       return true;
     }
   }
@@ -732,7 +754,7 @@ export function filterRecords(
   options: FilterRecordsOptions,
 ): RecordDTO[] {
   const { query, filter, latestRunDiffs, schema } = options;
-  const normalizedQuery = normalizeTurkishSearch(query.trim());
+  const normalizedQuery = normalizeSearch(query.trim());
 
   return records.filter((record) => {
     if (filter === "gone") {
@@ -890,20 +912,23 @@ export function deriveSourceOperationalState(
   };
 }
 
-export function getHealthLabelTr(healthState: HealthState): string {
+export function getHealthLabelTr(
+  healthState: HealthState,
+  locale: Locale = getActiveLocale(),
+): string {
   switch (healthState) {
     case "healthy":
-      return "Sağlıklı";
+      return tx("Sağlıklı", "Healthy", locale);
     case "suspect":
-      return "Şüpheli";
+      return tx("Şüpheli", "Suspect", locale);
     case "needs_attention":
-      return "İlgilenmeniz gerekiyor";
+      return tx("İlgilenmeniz gerekiyor", "Needs attention", locale);
     case "confirmed_drift":
-      return "Kayma doğrulandı";
+      return tx("Kayma doğrulandı", "Layout changed", locale);
     case "repairing":
-      return "Onarılıyor";
+      return tx("Onarılıyor", "Repairing", locale);
     case "probation":
-      return "İzlemede";
+      return tx("İzlemede", "Monitoring", locale);
   }
 }
 
@@ -972,14 +997,17 @@ export function canShowManualRepairButton(
   );
 }
 
-export function getConnectionStatusLabelTr(status: ConnectionStatus): string {
+export function getConnectionStatusLabelTr(
+  status: ConnectionStatus,
+  locale: Locale = getActiveLocale(),
+): string {
   switch (status) {
     case "connected":
-      return "Canlı";
+      return tx("Canlı", "Live", locale);
     case "connecting":
-      return "Bağlanıyor";
+      return tx("Bağlanıyor", "Connecting", locale);
     case "disconnected":
-      return "Bağlantı kesildi";
+      return tx("Bağlantı kesildi", "Disconnected", locale);
   }
 }
 
@@ -996,26 +1024,29 @@ export type GraduationBadgeSource = Pick<
 };
 
 /**
- * Derives localized Turkish graduation badge labels per M2c D1 & strict D2:
- * "Otomatik ($0)" is shown ONLY when graduation_state === "scripted" AND extractor_kind === "code".
+ * Derives localized graduation badge labels per M2c D1 & strict D2:
+ * "Otomatik ($0)" / "Auto ($0)" is shown ONLY when graduation_state === "scripted" AND extractor_kind === "code".
  */
 export function getGraduationBadgeLabelTr(
   source: GraduationBadgeSource,
+  locale: Locale = getActiveLocale(),
 ): string | null {
   switch (source.graduation_state) {
     case "probation":
-      return `Doğrulama ${source.probation_verified_runs}/${source.probation_required_runs}`;
+      return `${tx("Doğrulama", "Verifying", locale)} ${source.probation_verified_runs}/${source.probation_required_runs}`;
     case "scripted":
-      return source.extractor_kind === "code" ? "Otomatik ($0)" : null;
+      return source.extractor_kind === "code"
+        ? tx("Otomatik ($0)", "Auto ($0)", locale)
+        : null;
     case "exploring": {
       if (source.latest_explore_state === "running") {
-        return "Sayfa inceleniyor…";
+        return tx("Sayfa inceleniyor…", "Inspecting page…", locale);
       }
       if (source.latest_explore_state === "awaiting_approval") {
-        return "Onay bekliyor";
+        return tx("Onay bekliyor", "Awaiting approval", locale);
       }
       if (source.latest_explore_state === "failed") {
-        return "İnceleme başarısız";
+        return tx("İnceleme başarısız", "Inspection failed", locale);
       }
       if (
         source.schema_locked === true ||
@@ -1023,9 +1054,9 @@ export function getGraduationBadgeLabelTr(
           source.active_spec_version !== null &&
           source.active_spec_version !== undefined)
       ) {
-        return "Yeniden inceleme gerekli";
+        return tx("Yeniden inceleme gerekli", "Re-inspection needed", locale);
       }
-      return "İnceleme bekleniyor";
+      return tx("İnceleme bekleniyor", "Pending inspection", locale);
     }
   }
 }
@@ -1036,9 +1067,12 @@ export interface BriefProvenance {
 }
 
 /**
- * Formats a schedule interval in seconds into calm Turkish copy (D1).
+ * Formats a schedule interval in seconds into calm copy in the active locale.
  */
-export function formatScheduleInterval(seconds: number): string {
+export function formatScheduleInterval(
+  seconds: number,
+  locale: Locale = getActiveLocale(),
+): string {
   if (!Number.isFinite(seconds) || seconds <= 0) {
     return "—";
   }
@@ -1047,73 +1081,95 @@ export function formatScheduleInterval(seconds: number): string {
   if (totalSeconds <= 0) {
     return "—";
   }
+  const secUnit = (n: number) =>
+    locale === "en" ? (n === 1 ? "second" : "seconds") : "saniye";
+  const minUnit = (n: number) =>
+    locale === "en" ? (n === 1 ? "minute" : "minutes") : "dakika";
+  const hourUnit = (n: number) =>
+    locale === "en" ? (n === 1 ? "hour" : "hours") : "saat";
+
   if (totalSeconds < 60) {
-    return `${totalSeconds} saniye`;
+    return `${totalSeconds} ${secUnit(totalSeconds)}`;
   }
   if (totalSeconds % 3600 === 0) {
-    return `${totalSeconds / 3600} saat`;
+    const h = totalSeconds / 3600;
+    return `${h} ${hourUnit(h)}`;
   }
   if (totalSeconds % 60 === 0) {
     if (totalSeconds < 3600) {
-      return `${totalSeconds / 60} dakika`;
+      const m = totalSeconds / 60;
+      return `${m} ${minUnit(m)}`;
     }
     const hours = Math.floor(totalSeconds / 3600);
     const minutes = Math.floor((totalSeconds % 3600) / 60);
-    return `${hours} saat ${minutes} dakika`;
+    return `${hours} ${hourUnit(hours)} ${minutes} ${minUnit(minutes)}`;
   }
 
   if (totalSeconds < 3600) {
     const minutes = Math.floor(totalSeconds / 60);
     const remSeconds = totalSeconds % 60;
-    return `${minutes} dakika ${remSeconds} saniye`;
+    return `${minutes} ${minUnit(minutes)} ${remSeconds} ${secUnit(remSeconds)}`;
   }
 
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.round((totalSeconds % 3600) / 60);
   if (minutes === 60) {
-    return `${hours + 1} saat`;
+    return `${hours + 1} ${hourUnit(hours + 1)}`;
   }
-  return minutes > 0 ? `${hours} saat ${minutes} dakika` : `${hours} saat`;
+  return minutes > 0
+    ? `${hours} ${hourUnit(hours)} ${minutes} ${minUnit(minutes)}`
+    : `${hours} ${hourUnit(hours)}`;
 }
 
 /**
- * Maps BriefDTO provenance status to Turkish D2 labels distinguishing LLM-authored text
- * ("Model özeti") from deterministic host fallback ("Otomatik özet") and transient pending state.
+ * Maps BriefDTO provenance status to localized D2 labels distinguishing LLM-authored text
+ * from deterministic host fallback and transient pending state.
  */
 export function formatBriefProvenance(
   brief: Pick<BriefDTO, "status" | "model_used">,
+  locale: Locale = getActiveLocale(),
 ): BriefProvenance {
   switch (brief.status) {
     case "ok":
-      return { label: "Model özeti", tone: "llm" };
+      return { label: tx("Model özeti", "AI summary", locale), tone: "llm" };
     case "fallback_host":
-      return { label: "Otomatik özet", tone: "fallback" };
+      return {
+        label: tx("Otomatik özet", "Auto summary", locale),
+        tone: "fallback",
+      };
     case "pending":
-      return { label: "Özet hazırlanıyor…", tone: "pending" };
+      return {
+        label: tx("Özet hazırlanıyor…", "Preparing summary…", locale),
+        tone: "pending",
+      };
   }
 }
 
 /**
- * Formats AlertDTO severity / BriefItemScoreDTO priority in strict Turkish (D1).
+ * Formats AlertDTO severity / BriefItemScoreDTO priority in the active locale.
  */
-export function formatAlertSeverity(severity: AlertDTO["severity"]): string {
+export function formatAlertSeverity(
+  severity: AlertDTO["severity"],
+  locale: Locale = getActiveLocale(),
+): string {
   switch (severity) {
     case "high":
-      return "Yüksek";
+      return tx("Yüksek", "High", locale);
     case "medium":
-      return "Orta";
+      return tx("Orta", "Medium", locale);
     case "low":
-      return "Düşük";
+      return tx("Düşük", "Low", locale);
   }
 }
 
 /**
- * Formats an upcoming next_run_at ISO timestamp as a calm Turkish relative time
- * (e.g., "Yakında", "12 dk sonra", "2 saat sonra").
+ * Formats an upcoming next_run_at ISO timestamp as a calm relative time
+ * (e.g., "Yakında" / "Soon", "12 dk sonra" / "in 12 min", "2 saat sonra" / "in 2 hr").
  */
 export function formatRelativeSchedule(
   iso: string | null | undefined,
   now?: Date,
+  locale: Locale = getActiveLocale(),
 ): string {
   if (typeof iso !== "string") {
     return "—";
@@ -1134,27 +1190,31 @@ export function formatRelativeSchedule(
   const diffMs = targetMs - referenceMs;
 
   if (diffMs <= 60_000) {
-    return "Yakında";
+    return tx("Yakında", "Soon", locale);
   }
 
   if (diffMs < 3_600_000) {
     const minutes = Math.round(diffMs / 60_000);
     if (minutes >= 60) {
-      return "1 saat sonra";
+      return tx("1 saat sonra", "in 1 hr", locale);
     }
-    return `${Math.max(1, minutes)} dk sonra`;
+    const clamped = Math.max(1, minutes);
+    return locale === "en" ? `in ${clamped} min` : `${clamped} dk sonra`;
   }
 
   if (diffMs < 86_400_000) {
     const hours = Math.round(diffMs / 3_600_000);
     if (hours >= 24) {
-      return "1 gün sonra";
+      return tx("1 gün sonra", "in 1 day", locale);
     }
-    return `${Math.max(1, hours)} saat sonra`;
+    const clamped = Math.max(1, hours);
+    return locale === "en" ? `in ${clamped} hr` : `${clamped} saat sonra`;
   }
 
-  const days = Math.round(diffMs / 86_400_000);
-  return `${Math.max(1, days)} gün sonra`;
+  const days = Math.max(1, Math.round(diffMs / 86_400_000));
+  return locale === "en"
+    ? `in ${days} ${days === 1 ? "day" : "days"}`
+    : `${days} gün sonra`;
 }
 
 function normalizeErrorDetail(detail: string | null | undefined): string {
@@ -1167,106 +1227,208 @@ function normalizeErrorDetail(detail: string | null | undefined): string {
 }
 
 /**
- * Localizes backend English API/network error details into calm Turkish UI copy (D1).
+ * Localizes backend English API/network error details into calm UI copy in the active locale.
  * Scoped strictly to general API errors (M4a-1 m2 / Opus W3): rebaseline-only and
  * repair-only rules live in formatRebaselineErrorMessage and formatRepairErrorMessage.
- * Never surfaces raw English backend strings or internal entity IDs to the user.
  */
 export function localizeApiErrorDetailTr(
   status: number | null,
   detail: string | null | undefined,
   fallback: string,
+  locale: Locale = getActiveLocale(),
 ): string {
   const normalized = normalizeErrorDetail(detail);
 
   if (normalized.length > 0) {
     if (/radar batch run is already in progress/i.test(normalized)) {
-      return "Bu radar için kontrol zaten sürüyor.";
+      return tx(
+        "Bu radar için kontrol zaten sürüyor.",
+        "A check is already running for this radar.",
+        locale,
+      );
     }
-    if (/cannot modify radar .* while a batch run is in progress/i.test(normalized)) {
-      return "Toplu kontrol sürerken radar düzenlenemez.";
+    if (
+      /cannot modify radar .* while a batch run is in progress/i.test(
+        normalized,
+      )
+    ) {
+      return tx(
+        "Toplu kontrol sürerken radar düzenlenemez.",
+        "Cannot edit this radar while a batch check is running.",
+        locale,
+      );
     }
-    if (/cannot delete radar .* while a batch run is in progress/i.test(normalized)) {
-      return "Toplu kontrol sürerken radar silinemez.";
+    if (
+      /cannot delete radar .* while a batch run is in progress/i.test(
+        normalized,
+      )
+    ) {
+      return tx(
+        "Toplu kontrol sürerken radar silinemez.",
+        "Cannot delete this radar while a batch check is running.",
+        locale,
+      );
     }
     if (
       /cannot (?:detach|reassign|move|assign|change).*batch run|while radar .* has an active batch run/i.test(
         normalized,
       )
     ) {
-      return "İlgili radarda toplu kontrol sürerken kaynak üyeliği değiştirilemez.";
+      return tx(
+        "İlgili radarda toplu kontrol sürerken kaynak üyeliği değiştirilemez.",
+        "Cannot change source membership while the radar has an active check.",
+        locale,
+      );
     }
     if (/run (?:is )?already in progress/i.test(normalized)) {
-      return "Bu kaynak için kontrol zaten sürüyor.";
+      return tx(
+        "Bu kaynak için kontrol zaten sürüyor.",
+        "A check is already running for this source.",
+        locale,
+      );
     }
-    if (/\b(?:confirmed_drift|repairing)\b|repair is (?:already )?(?:active|in progress)/i.test(normalized)) {
-      return "Otomatik onarım sürerken bu işlem başlatılamaz; işlem tamamlanınca yeniden deneyin.";
+    if (
+      /\b(?:confirmed_drift|repairing)\b|repair is (?:already )?(?:active|in progress)/i.test(
+        normalized,
+      )
+    ) {
+      return tx(
+        "Otomatik onarım sürerken bu işlem başlatılamaz; işlem tamamlanınca yeniden deneyin.",
+        "Cannot start this action while automatic repair is running; try again once it finishes.",
+        locale,
+      );
     }
     if (/radar not found/i.test(normalized)) {
-      return "Seçili radar bulunamadı.";
+      return tx("Seçili radar bulunamadı.", "Selected radar was not found.", locale);
     }
     if (/source not found/i.test(normalized)) {
-      return "Seçili kaynak bulunamadı.";
+      return tx(
+        "Seçili kaynak bulunamadı.",
+        "Selected source was not found.",
+        locale,
+      );
     }
     if (/alert not found/i.test(normalized)) {
-      return "Uyarı artık mevcut değil.";
+      return tx("Uyarı artık mevcut değil.", "Alert no longer exists.", locale);
     }
     if (/feedback not found/i.test(normalized)) {
-      return "Geri bildirim kaydı bulunamadı.";
+      return tx(
+        "Geri bildirim kaydı bulunamadı.",
+        "Feedback entry was not found.",
+        locale,
+      );
     }
-    if (/(?:brief|changeevent|change event|record) not found/i.test(normalized)) {
-      return "İlgili kayıt artık mevcut değil.";
+    if (
+      /(?:brief|changeevent|change event|record) not found/i.test(normalized)
+    ) {
+      return tx(
+        "İlgili kayıt artık mevcut değil.",
+        "The requested item no longer exists.",
+        locale,
+      );
     }
     if (/\bcursor\b/i.test(normalized)) {
-      return "Sayfa bilgisi geçersiz; liste yenilenerek tekrar denenebilir.";
+      return tx(
+        "Sayfa bilgisi geçersiz; liste yenilenerek tekrar denenebilir.",
+        "Pagination cursor is invalid; refresh the list and try again.",
+        locale,
+      );
     }
     if (
       /(?:database|radar batch service|run orchestrator) is not initialized/i.test(
         normalized,
       )
     ) {
-      return "Yerel servis henüz hazır değil; biraz sonra yeniden deneyin.";
+      return tx(
+        "Yerel servis henüz hazır değil; biraz sonra yeniden deneyin.",
+        "Local service is still starting up; please try again shortly.",
+        locale,
+      );
     }
     if (/\bsandbox\b|sandbox_unavailable/i.test(normalized)) {
-      return "Çıkarıcı ortamı şu anda kullanılamıyor; mevcut kayıtlar korundu.";
+      return tx(
+        "Çıkarıcı ortamı şu anda kullanılamıyor; mevcut kayıtlar korundu.",
+        "Extractor runtime is currently unavailable; existing records were kept.",
+        locale,
+      );
     }
     if (/failed to fetch|networkerror|load failed/i.test(normalized)) {
-      return "Yerel sunucuya ulaşılamadı; bağlantıyı kontrol edin.";
+      return tx(
+        "Yerel sunucuya ulaşılamadı; bağlantıyı kontrol edin.",
+        "Could not reach the local server; check your connection.",
+        locale,
+      );
     }
   }
 
   if (status === 409) {
-    return "İşlem başka bir kontrolle çakıştı; bitince yeniden deneyin.";
+    return tx(
+      "İşlem başka bir kontrolle çakıştı; bitince yeniden deneyin.",
+      "Action conflicted with another running check; try again once it finishes.",
+      locale,
+    );
   }
   if (status === 404) {
-    return "İstenen kayıt bulunamadı.";
+    return tx(
+      "İstenen kayıt bulunamadı.",
+      "The requested item was not found.",
+      locale,
+    );
   }
   if (status === 400 || status === 422) {
-    return "Girilen bilgiler geçersiz; alanları kontrol edip yeniden deneyin.";
+    return tx(
+      "Girilen bilgiler geçersiz; alanları kontrol edip yeniden deneyin.",
+      "Input is invalid; check the fields and try again.",
+      locale,
+    );
   }
   if (status === 502) {
-    return "Uzak sunucudan geçersiz yanıt alındı; biraz sonra yeniden deneyin.";
+    return tx(
+      "Uzak sunucudan geçersiz yanıt alındı; biraz sonra yeniden deneyin.",
+      "Upstream server returned an invalid response; try again shortly.",
+      locale,
+    );
   }
   if (status === 503) {
-    return "Yerel servis şu anda kullanılamıyor.";
+    return tx(
+      "Yerel servis şu anda kullanılamıyor.",
+      "Local service is currently unavailable.",
+      locale,
+    );
   }
 
   return fallback;
 }
 
 /**
- * Scoped Turkish error formatter for POST /api/sources/{id}/rebaseline (M4a-1 m2 / Opus W3).
+ * Scoped error formatter for POST /api/sources/{id}/rebaseline (M4a-1 m2 / Opus W3).
  */
 export function formatRebaselineErrorMessage(
   status: number | null,
   detail: string | null | undefined,
-  fallback = "Başlangıç listesi yenilenemedi; mevcut kayıtlar korundu.",
+  fallback?: string,
+  locale: Locale = getActiveLocale(),
 ): string {
+  const effectiveFallback =
+    fallback ??
+    tx(
+      "Başlangıç listesi yenilenemedi; mevcut kayıtlar korundu.",
+      "Could not reset the baseline list; existing records were kept.",
+      locale,
+    );
   if (status === 422) {
-    return "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.";
+    return tx(
+      "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.",
+      "The live page did not match the expected record format; existing records were kept.",
+      locale,
+    );
   }
   if (status === 502) {
-    return "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.";
+    return tx(
+      "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.",
+      "Could not reach the source page right now; existing records were kept.",
+      locale,
+    );
   }
 
   const normalized = normalizeErrorDetail(detail);
@@ -1276,58 +1438,98 @@ export function formatRebaselineErrorMessage(
         normalized,
       )
     ) {
-      return "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.";
+      return tx(
+        "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.",
+        "Could not reach the source page right now; existing records were kept.",
+        locale,
+      );
     }
     if (
       /is in ['"]exploring['"] state.*rebaseline|exploring.*cannot be rebaselined/i.test(
         normalized,
       )
     ) {
-      return "Kaynak inceleme aşamasındayken başlangıç listesi yenilenemez.";
+      return tx(
+        "Kaynak inceleme aşamasındayken başlangıç listesi yenilenemez.",
+        "Cannot reset the baseline while the source is still being inspected.",
+        locale,
+      );
     }
     if (
       /\b(?:confirmed_drift|repairing)\b|cannot be rebaselined while repair is active/i.test(
         normalized,
       )
     ) {
-      return "Otomatik onarım sürerken başlangıç listesi yenilenemez; işlem tamamlanınca yeniden deneyin.";
+      return tx(
+        "Otomatik onarım sürerken başlangıç listesi yenilenemez; işlem tamamlanınca yeniden deneyin.",
+        "Cannot reset the baseline while automatic repair is running; try again once it finishes.",
+        locale,
+      );
     }
     if (/has no active sourcespec.*rebaseline/i.test(normalized)) {
-      return "Aktif çıkarıcı tanımı olmayan kaynakta başlangıç listesi yenilenemez.";
+      return tx(
+        "Aktif çıkarıcı tanımı olmayan kaynakta başlangıç listesi yenilenemez.",
+        "Cannot reset the baseline for a source without an active extractor.",
+        locale,
+      );
     }
     if (/active spec changed during rebaseline/i.test(normalized)) {
-      return "İşlem sırasında kaynak yapısı güncellendi; sayfayı yenileyip tekrar deneyin.";
+      return tx(
+        "İşlem sırasında kaynak yapısı güncellendi; sayfayı yenileyip tekrar deneyin.",
+        "Source configuration changed during the reset; refresh and try again.",
+        locale,
+      );
     }
     if (/cannot be rebaselined/i.test(normalized)) {
-      return "Kaynak şu anki durumunda yeniden başlangıç noktası olarak kaydedilemez.";
+      return tx(
+        "Kaynak şu anki durumunda yeniden başlangıç noktası olarak kaydedilemez.",
+        "This source cannot be reset to a new baseline in its current state.",
+        locale,
+      );
     }
     if (
       /\b(?:rebaseline\b.*\b(?:validation|extracted|fill rate|min_records|min_fill_rate)|min_fill_rate|min_records|fill[_ ]rate|validation failed|extractor_error|extract_error|extractor failed|invalid_output|nonzero_exit|does not allow empty)\b/i.test(
         normalized,
       )
     ) {
-      return "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.";
+      return tx(
+        "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.",
+        "The live page did not match the expected record format; existing records were kept.",
+        locale,
+      );
     }
   }
 
-  return localizeApiErrorDetailTr(status, detail, fallback);
+  return localizeApiErrorDetailTr(status, detail, effectiveFallback, locale);
 }
 
 /**
- * Scoped Turkish error formatter for POST /api/sources/{id}/repair (M4a-2 D1, m2/W3).
+ * Scoped error formatter for POST /api/sources/{id}/repair (M4a-2 D1, m2/W3).
  */
 export function formatRepairErrorMessage(
   status: number | null,
   detail: string | null | undefined,
-  fallback = "Otomatik onarım başlatılamadı; mevcut kayıtlar korundu.",
+  fallback?: string,
+  locale: Locale = getActiveLocale(),
 ): string {
+  const effectiveFallback =
+    fallback ??
+    tx(
+      "Otomatik onarım başlatılamadı; mevcut kayıtlar korundu.",
+      "Could not start automatic repair; existing records were kept.",
+      locale,
+    );
   const normalized = normalizeErrorDetail(detail);
 
   if (
     status === 400 ||
     /\bbuiltin\b|cannot be automatically repaired/i.test(normalized)
   ) {
-    return "Yerleşik çıkarıcılar için otomatik onarım kullanılamaz.";
+    return tx(
+      "Yerleşik çıkarıcılar için otomatik onarım kullanılamaz.",
+      "Automatic repair is not available for built-in extractors.",
+      locale,
+    );
   }
 
   if (
@@ -1336,33 +1538,101 @@ export function formatRepairErrorMessage(
       normalized,
     )
   ) {
-    return "Dil modeli yapılandırılmadığı için otomatik onarım şu anda kullanılamıyor.";
+    return tx(
+      "Dil modeli yapılandırılmadığı için otomatik onarım şu anda kullanılamıyor.",
+      "Automatic repair is unavailable because no language model is configured.",
+      locale,
+    );
   }
 
   if (normalized.length > 0) {
-    if (/daily.*(?:limit|cap|quota)|repair attempts today|max_daily/i.test(normalized)) {
-      return "Bu kaynak için günlük otomatik onarım sınırına ulaşıldı; yarın tekrar deneyebilir veya kaynağı yeniden inceleyebilirsiniz.";
+    if (
+      /daily.*(?:limit|cap|quota)|repair attempts today|max_daily/i.test(
+        normalized,
+      )
+    ) {
+      return tx(
+        "Bu kaynak için günlük otomatik onarım sınırına ulaşıldı; yarın tekrar deneyebilir veya kaynağı yeniden inceleyebilirsiniz.",
+        "Daily automatic repair limit reached for this source; try again tomorrow or re-inspect the source.",
+        locale,
+      );
     }
     if (
       /\b(?:confirmed_drift|repairing)\b|already repairing|repair.*already in progress/i.test(
         normalized,
       )
     ) {
-      return "Bu kaynak için otomatik onarım zaten sürüyor.";
+      return tx(
+        "Bu kaynak için otomatik onarım zaten sürüyor.",
+        "Automatic repair is already running for this source.",
+        locale,
+      );
     }
-    if (/\b(?:healthy|probation)\b|does not need repair|not in a repairable/i.test(normalized)) {
-      return "Kaynak şu anda onarım gerektirmiyor.";
+    if (
+      /\b(?:healthy|probation)\b|does not need repair|not in a repairable/i.test(
+        normalized,
+      )
+    ) {
+      return tx(
+        "Kaynak şu anda onarım gerektirmiyor.",
+        "This source does not currently need repair.",
+        locale,
+      );
     }
-    if (/\bexploring\b|no active sourcespec|no active spec/i.test(normalized)) {
-      return "Kaynak inceleme aşamasındayken otomatik onarım başlatılamaz.";
+    if (
+      /\bexploring\b|no active sourcespec|no active spec/i.test(normalized)
+    ) {
+      return tx(
+        "Kaynak inceleme aşamasındayken otomatik onarım başlatılamaz.",
+        "Cannot start automatic repair while the source is being inspected.",
+        locale,
+      );
     }
-    if (/no (?:stored )?snapshot|missing.*snapshot|no broken bundle/i.test(normalized)) {
-      return "Onarım için kayıtlı sayfa örneği bulunamadı; önce yeni bir kontrol çalıştırın.";
+    if (
+      /no (?:stored )?snapshot|missing.*snapshot|no broken bundle/i.test(
+        normalized,
+      )
+    ) {
+      return tx(
+        "Onarım için kayıtlı sayfa örneği bulunamadı; önce yeni bir kontrol çalıştırın.",
+        "No saved page snapshot is available for repair; run a check first.",
+        locale,
+      );
     }
     if (/run (?:is )?already in progress/i.test(normalized)) {
-      return "Bu kaynak için kontrol zaten sürüyor; bitince yeniden deneyin.";
+      return tx(
+        "Bu kaynak için kontrol zaten sürüyor; bitince yeniden deneyin.",
+        "A check is already running for this source; try again once it finishes.",
+        locale,
+      );
     }
   }
 
-  return localizeApiErrorDetailTr(status, detail, fallback);
+  return localizeApiErrorDetailTr(status, detail, effectiveFallback, locale);
+}
+
+const PROBATION_BADGE_TR_RE = /^Doğrulama\s+(\d+)\s*\/\s*(\d+)$/i;
+
+/**
+ * Localizes server-emitted probation badge text (e.g. "Doğrulama 1/2") into
+ * the active UI locale ("Verifying 1/2" in EN) while preserving unknown values.
+ */
+export function localizeProbationBadge(
+  badge: string | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string | null {
+  if (typeof badge !== "string") {
+    return null;
+  }
+  const trimmed = badge.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (locale === "en") {
+    const match = PROBATION_BADGE_TR_RE.exec(trimmed);
+    if (match !== null) {
+      return `Verifying ${match[1]}/${match[2]}`;
+    }
+  }
+  return trimmed;
 }

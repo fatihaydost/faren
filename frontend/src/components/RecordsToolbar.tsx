@@ -1,6 +1,7 @@
 import { Fragment, useId, type ReactNode } from "react";
 
-import { formatTimestampTr } from "../lib/format";
+import { useLocale, type Locale } from "../i18n";
+import { formatCount, formatTimestampTr } from "../lib/format";
 import {
   filterRecords,
   formatLatestRunSummaryTr,
@@ -47,17 +48,13 @@ interface SummaryPart {
   readonly label: string;
 }
 
-const FILTER_OPTIONS: readonly FilterOption[] = [
-  { mode: "all", label: "Tümü" },
-  { mode: "changed", label: "Değişenler" },
-  { mode: "gone", label: "Kalkanlar" },
-];
-
-const TR_COUNT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
-
-const DEFAULT_SEARCH_PLACEHOLDER = "Kayıt ara";
+function getFilterOptions(locale: Locale): readonly FilterOption[] {
+  return [
+    { mode: "all", label: locale === "en" ? "All" : "Tümü" },
+    { mode: "changed", label: locale === "en" ? "Changed" : "Değişenler" },
+    { mode: "gone", label: locale === "en" ? "Removed" : "Kalkanlar" },
+  ];
+}
 
 /**
  * Computes loaded-page segmented filter counts consistent with filterRecords and C1.
@@ -84,7 +81,10 @@ export function deriveRecordsFilterCounts(
   };
 }
 
-function buildSummaryParts(latestRunDiffs: LatestRunDiffs): SummaryPart[] {
+function buildSummaryParts(
+  latestRunDiffs: LatestRunDiffs,
+  locale: Locale,
+): SummaryPart[] {
   const { summary } = latestRunDiffs;
   const parts: SummaryPart[] = [];
 
@@ -92,21 +92,21 @@ function buildSummaryParts(latestRunDiffs: LatestRunDiffs): SummaryPart[] {
     parts.push({
       kind: "new",
       glyph: <span className="diff-dot" aria-hidden="true" />,
-      label: `${TR_COUNT_FORMATTER.format(summary.newCount)} yeni`,
+      label: `${formatCount(summary.newCount, locale)} ${locale === "en" ? "new" : "yeni"}`,
     });
   }
   if (summary.changedCount > 0) {
     parts.push({
       kind: "changed",
       glyph: <ArrowRightIcon />,
-      label: `${TR_COUNT_FORMATTER.format(summary.changedCount)} değişti`,
+      label: `${formatCount(summary.changedCount, locale)} ${locale === "en" ? "changed" : "değişti"}`,
     });
   }
   if (summary.goneCount > 0) {
     parts.push({
       kind: "gone",
       glyph: <MinusCircleIcon />,
-      label: `${TR_COUNT_FORMATTER.format(summary.goneCount)} kalktı`,
+      label: `${formatCount(summary.goneCount, locale)} ${locale === "en" ? "gone" : "kalktı"}`,
     });
   }
 
@@ -116,6 +116,7 @@ function buildSummaryParts(latestRunDiffs: LatestRunDiffs): SummaryPart[] {
 function renderSummaryAction(
   latestRunDiffs: LatestRunDiffs,
   onOpenChanges: () => void,
+  locale: Locale,
   now?: Date,
 ): ReactNode | null {
   if (
@@ -127,24 +128,25 @@ function renderSummaryAction(
 
   if (
     latestRunDiffs.isFromLatestRun &&
-    formatLatestRunSummaryTr(latestRunDiffs.summary) !== null
+    formatLatestRunSummaryTr(latestRunDiffs.summary, locale) !== null
   ) {
-    const parts = buildSummaryParts(latestRunDiffs);
+    const parts = buildSummaryParts(latestRunDiffs, locale);
     if (parts.length === 0) {
       return null;
     }
 
     const summaryPartsText = parts.map((part) => part.label).join(" · ");
+    const prefix = locale === "en" ? "Last check:" : "Son kontrolde:";
 
     return (
       <button
         type="button"
         className="toolbar-summary"
         data-summary-mode="latest-run"
-        aria-label={`Son kontrolde: ${summaryPartsText}`}
+        aria-label={`${prefix} ${summaryPartsText}`}
         onClick={onOpenChanges}
       >
-        <span className="toolbar-summary-prefix">Son kontrolde:</span>{" "}
+        <span className="toolbar-summary-prefix">{prefix}</span>{" "}
         <span className="toolbar-summary-parts">
           {parts.map((part, index) => (
             <Fragment key={part.kind}>
@@ -186,9 +188,9 @@ function renderSummaryAction(
       >
         <ClockIcon />
         <span>
-          Son değişiklik{" "}
+          {locale === "en" ? "Last change" : "Son değişiklik"}{" "}
           <time dateTime={historicalChangeAt}>
-            {formatTimestampTr(historicalChangeAt, now)}
+            {formatTimestampTr(historicalChangeAt, now, locale)}
           </time>
         </span>
       </button>
@@ -209,11 +211,20 @@ export function RecordsToolbar({
   hasMoreRecords = false,
   loadedCount,
   totalCount,
-  searchPlaceholder = DEFAULT_SEARCH_PLACEHOLDER,
+  searchPlaceholder,
   now,
 }: RecordsToolbarProps) {
+  const { locale, tx } = useLocale();
   const searchInputId = useId();
-  const summaryAction = renderSummaryAction(latestRunDiffs, onOpenChanges, now);
+  const effectiveSearchPlaceholder =
+    searchPlaceholder ?? tx("Kayıt ara", "Search records");
+  const filterOptions = getFilterOptions(locale);
+  const summaryAction = renderSummaryAction(
+    latestRunDiffs,
+    onOpenChanges,
+    locale,
+    now,
+  );
 
   const showDetailedScopeCounts =
     hasMoreRecords &&
@@ -225,7 +236,7 @@ export function RecordsToolbar({
     <div className="toolbar">
       <div className="toolbar-controls">
         <label className="search" htmlFor={searchInputId}>
-          <span className="sr-only">{searchPlaceholder}</span>
+          <span className="sr-only">{effectiveSearchPlaceholder}</span>
           <SearchIcon />
           <input
             id={searchInputId}
@@ -234,12 +245,16 @@ export function RecordsToolbar({
             className="search-input"
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
-            placeholder={searchPlaceholder}
+            placeholder={effectiveSearchPlaceholder}
           />
         </label>
 
-        <div className="seg" role="group" aria-label="Kayıt filtresi">
-          {FILTER_OPTIONS.map((option) => {
+        <div
+          className="seg"
+          role="group"
+          aria-label={tx("Kayıt filtresi", "Record filter")}
+        >
+          {filterOptions.map((option) => {
             const isActive = filter === option.mode;
             const count = counts[option.mode];
 
@@ -256,7 +271,7 @@ export function RecordsToolbar({
                   <>
                     {" "}
                     <span className="seg-count num">
-                      {TR_COUNT_FORMATTER.format(count)}
+                      {formatCount(count, locale)}
                     </span>
                   </>
                 ) : null}
@@ -268,8 +283,10 @@ export function RecordsToolbar({
         {hasMoreRecords ? (
           <span className="toolbar-scope" data-scope="loaded-only">
             {showDetailedScopeCounts
-              ? `Yüklenenler içinde (${TR_COUNT_FORMATTER.format(loadedCount)} / ${TR_COUNT_FORMATTER.format(totalCount)})`
-              : "Yüklenenler içinde"}
+              ? locale === "en"
+                ? `Within loaded (${formatCount(loadedCount, locale)} / ${formatCount(totalCount, locale)})`
+                : `Yüklenenler içinde (${formatCount(loadedCount, locale)} / ${formatCount(totalCount, locale)})`
+              : tx("Yüklenenler içinde", "Within loaded")}
           </span>
         ) : null}
       </div>

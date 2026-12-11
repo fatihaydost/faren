@@ -46,6 +46,7 @@ from faren.llm.model_config import (
     DEFAULT_OPENROUTER_BASE_URL,
     DEFAULT_SECRETS_ENV_PATH,
     FAREN_ALLOW_PAID_MODELS_ENV,
+    FAREN_SECRETS_PATH_ENV,
     OPENROUTER_API_KEY_ENV,
     ModelConfigRepository,
     ModelConfigRow,
@@ -55,6 +56,7 @@ from faren.llm.model_config import (
     is_loopback_base_url,
     is_openrouter_host,
     load_openrouter_api_key,
+    resolve_secrets_env_path,
 )
 from faren.llm.models import (
     DEFAULT_CALL_DEADLINE_S,
@@ -123,6 +125,7 @@ __all__ = [
     "DEFAULT_SECRETS_ENV_PATH",
     "DEFAULT_TIMEOUT_S",
     "FAREN_ALLOW_PAID_MODELS_ENV",
+    "FAREN_SECRETS_PATH_ENV",
     "GLOBAL_BUDGET_KEY",
     "MIN_MAX_TOKENS",
     "OPENROUTER_API_KEY_ENV",
@@ -196,4 +199,5 @@ __all__ = [
     "normalize_finish_reason",
     "parse_retry_after",
     "redact_secrets",
+    "resolve_secrets_env_path",
 ]
