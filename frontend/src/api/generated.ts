@@ -909,12 +909,25 @@ export interface components {
          * @description Candidate SourceSpec summary shown during preview approval (omits raw extractor source).
          */
         ExploreCandidateSpecSummaryDTO: {
+            /** Candidate Seed Url */
+            candidate_seed_url?: string | null;
+            /**
+             * Domain Changed
+             * @default false
+             */
+            domain_changed: boolean;
             expectations: components["schemas"]["Expectations"];
             /**
              * Extractor Kind
              * @enum {string}
              */
             extractor_kind: "builtin" | "code";
+            /**
+             * Fetch Tier
+             * @default static_http
+             * @enum {string}
+             */
+            fetch_tier: "static_http" | "feed" | "pdf" | "browser";
             /** Record Key */
             record_key: string[];
             record_schema: components["schemas"]["RecordSchema"];
@@ -1017,6 +1030,8 @@ export interface components {
          * @description Request payload for ``POST /api/sources/explore``.
          */
         ExploreStartRequest: {
+            /** Fetch Tier */
+            fetch_tier?: ("static_http" | "feed" | "pdf" | "browser") | null;
             /** Goal */
             goal?: string | null;
             /** Name */
@@ -1415,6 +1430,17 @@ export interface components {
          * @description Read-only health check payload reporting SQLite WAL mode, schema, sandbox pin, and LLM.
          */
         HealthResponse: {
+            /**
+             * Browser Available
+             * @default false
+             */
+            browser_available: boolean;
+            /**
+             * Browser Sandbox Mode
+             * @default unavailable
+             * @enum {string}
+             */
+            browser_sandbox_mode: "sandboxed" | "no_sandbox_fallback" | "unavailable";
             /** Db Journal Mode */
             db_journal_mode: string;
             /**
@@ -1763,6 +1789,8 @@ export interface components {
             confirm_schema_reset: boolean;
             /** Feedback Note */
             feedback_note?: string | null;
+            /** Fetch Tier */
+            fetch_tier?: ("static_http" | "feed" | "pdf" | "browser") | null;
         };
         /**
          * RecordDTO
@@ -2223,6 +2251,8 @@ export interface components {
             consecutive_suspect_runs: number;
             /** Extractor Kind */
             extractor_kind?: ("builtin" | "code") | null;
+            /** Fetch Tier */
+            fetch_tier?: ("static_http" | "feed" | "pdf" | "browser") | null;
             /**
              * Graduation State
              * @enum {string}
@@ -2389,6 +2419,8 @@ export interface components {
             consecutive_suspect_runs: number;
             /** Extractor Kind */
             extractor_kind?: ("builtin" | "code") | null;
+            /** Fetch Tier */
+            fetch_tier?: ("static_http" | "feed" | "pdf" | "browser") | null;
             /**
              * Graduation State
              * @enum {string}

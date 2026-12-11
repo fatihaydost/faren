@@ -10,6 +10,7 @@ from faren.sources.models import (
     BrowserAction,
     ExtractorCode,
     FetchPlan,
+    FetchTier,
     SourceSpec,
     UrlTemplatePagination,
 )
@@ -28,14 +29,14 @@ from faren.sources.patch import (
 def _base_spec(
     *,
     seed_url: str = "https://grants.example.org/list",
-    tier: str = "static_http",
+    tier: FetchTier = "static_http",
     secret_header_refs: dict[str, str] | None = None,
 ) -> SourceSpec:
     return SourceSpec(
         version=1,
         fetch_plan=FetchPlan(
             seed_urls=[seed_url],
-            tier=tier,  # type: ignore[arg-type]
+            tier=tier,
             secret_header_refs=secret_header_refs or {},
         ),
         record_schema=RecordSchema(

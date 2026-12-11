@@ -91,7 +91,16 @@ from faren.api.security import (
 )
 from faren.api.sources_router import create_sources_router
 from faren.api.sse import EventBus, create_sse_router
+from faren.browser.config import (
+    DEFAULT_BROWSER_DOCKER_BIN,
+    BrowserRunnerConfig,
+    BrowserSandboxMode,
+    parse_allow_no_sandbox_env,
+)
+from faren.browser.fetcher import BrowserFetcher, BrowserHealthInfo
+from faren.browser.image_builder import resolve_browser_image_id
 from faren.events import SSEEvent
+from faren.fetch.dispatcher import AcquisitionDispatcher, PlanFetcherProtocol
 from faren.fetch.http_fetcher import Tier1HttpFetcher
 from faren.fetch.snapshot_store import SnapshotStore
 from faren.fetch.ssrf import (
@@ -309,6 +318,15 @@ def _resolve_lifespan_paths(
     return resolved_snapshot_dir, resolved_sandbox_run_dir, data_dir
 
 
+def _resolve_browser_run_dir(
+    browser_run_base_dir: Path | None,
+    resolved_sandbox_run_dir: Path,
+) -> Path:
+    if browser_run_base_dir is not None:
+        return browser_run_base_dir.expanduser().resolve()
+    return resolved_sandbox_run_dir.parent / "browser-runs"
+
+
 def _resolve_sandbox_run_dir(
     sandbox_run_base_dir: Path | None,
     resolved_db_path: Path,
@@ -479,9 +497,11 @@ def create_app(
     fetch_policy: FetchPolicy | None = None,
     snapshot_dir: Path | None = None,
     sandbox_run_base_dir: Path | None = None,
+    browser_run_base_dir: Path | None = None,
     docker_bin: str | None = None,
     docker_runner: SandboxRunner | None = None,
     sandbox_runner: SandboxRunner | None = None,
+    browser_fetcher: PlanFetcherProtocol | None = None,
     llm: Any = None,
     secrets_env_path: Path | None = None,
     global_daily_token_budget: int | None = None,
@@ -536,6 +556,16 @@ def create_app(
         raise TypeError(
             "sandbox_run_base_dir must be a Path or None, "
             f"got {type(sandbox_run_base_dir).__name__}"
+        )
+    if browser_run_base_dir is not None and not isinstance(browser_run_base_dir, Path):
+        raise TypeError(
+            "browser_run_base_dir must be a Path or None, "
+            f"got {type(browser_run_base_dir).__name__}"
+        )
+    if browser_fetcher is not None and not isinstance(browser_fetcher, PlanFetcherProtocol):
+        raise TypeError(
+            "browser_fetcher must implement PlanFetcherProtocol, "
+            f"got {type(browser_fetcher).__name__}"
         )
     if docker_bin is not None and not isinstance(docker_bin, str):
         raise TypeError(f"docker_bin must be a str or None, got {type(docker_bin).__name__}")
@@ -607,6 +637,7 @@ def create_app(
             created_sandbox_runner: SandboxRunner | None = None
             created_builtin_runner: BuiltinExtractorRunner | None = None
             created_docker_runner: DockerSandboxRunner | None = None
+            active_browser_fetcher: PlanFetcherProtocol | None = None
             created_llm_transport: OpenAICompatTransport | None = None
             uninstall_log_redaction: Callable[[], None] | None = None
             active_analyst_service: AnalystService | None = None
@@ -657,7 +688,65 @@ def create_app(
                     )
 
                 snapshot_store = SnapshotStore(resolved_snapshot_dir)
-                fetcher = Tier1HttpFetcher(policy=active_policy)
+                http_fetcher = Tier1HttpFetcher(policy=active_policy)
+
+                if browser_fetcher is not None:
+                    active_browser_fetcher = browser_fetcher
+                elif sandbox_runner is None:
+                    resolved_browser_run_dir = _resolve_browser_run_dir(
+                        browser_run_base_dir, resolved_sandbox_run_dir
+                    )
+                    expected_browser_image_id: str | None = None
+                    try:
+                        expected_browser_image_id = resolve_browser_image_id(data_dir=data_dir)
+                    except ValueError as br_cfg_exc:
+                        logger.error(
+                            "Invalid faren-browser image pin (rebuild with "
+                            "`uv run faren browser build`): %s",
+                            br_cfg_exc,
+                        )
+                    browser_config = BrowserRunnerConfig(
+                        run_base_dir=resolved_browser_run_dir,
+                        allow_no_sandbox=parse_allow_no_sandbox_env(),
+                        expected_image_id=expected_browser_image_id,
+                        docker_bin=docker_bin or DEFAULT_BROWSER_DOCKER_BIN,
+                    )
+                    active_browser_fetcher = BrowserFetcher(
+                        config=browser_config,
+                        policy=active_policy,
+                        data_dir=data_dir,
+                    )
+
+                if active_browser_fetcher is not None:
+                    reap_browser_fn = getattr(active_browser_fetcher, "reap_orphans", None)
+                    if callable(reap_browser_fn):
+                        try:
+                            reap_br_outcome = reap_browser_fn()
+                            if inspect.isawaitable(reap_br_outcome):
+                                await reap_br_outcome
+                        except Exception:
+                            logger.warning(
+                                "Startup orphan browser reap failed; continuing without browser",
+                                exc_info=True,
+                            )
+                    check_br_health_fn = getattr(
+                        active_browser_fetcher, "check_health_status", None
+                    )
+                    if callable(check_br_health_fn):
+                        try:
+                            br_health_outcome = check_br_health_fn(force=True)
+                            if inspect.isawaitable(br_health_outcome):
+                                await br_health_outcome
+                        except Exception:
+                            logger.warning(
+                                "Startup browser health probe failed",
+                                exc_info=True,
+                            )
+
+                fetcher = AcquisitionDispatcher(
+                    http_fetcher=http_fetcher,
+                    browser_fetcher=active_browser_fetcher,
+                )
 
                 sandbox_semaphore: asyncio.Semaphore | None = None
                 active_docker_runner: SandboxRunner | None = None
@@ -854,7 +943,12 @@ def create_app(
                     else (enable_self_healing and active_llm is not None)
                 )
                 active_health_canary: HealthCanary | None = (
-                    HealthCanary(active_llm, db, secrets=target_secrets)
+                    HealthCanary(
+                        active_llm,
+                        db,
+                        sandbox_runner=active_sandbox_runner,
+                        secrets=target_secrets,
+                    )
                     if self_healing_active
                     else None
                 )
@@ -863,6 +957,7 @@ def create_app(
                         db=db,
                         snapshot_store=snapshot_store,
                         sandbox_runner=active_sandbox_runner,
+                        fetcher=fetcher,
                         llm=active_llm,
                         lock_registry=lock_registry,
                         event_publisher=bus,
@@ -946,6 +1041,8 @@ def create_app(
                 fastapi_app.state.fetch_policy = active_policy
                 fastapi_app.state.dev_loopback_allow = dev_allow_list
                 fastapi_app.state.snapshot_store = snapshot_store
+                fastapi_app.state.http_fetcher = http_fetcher
+                fastapi_app.state.browser_fetcher = active_browser_fetcher
                 fastapi_app.state.fetcher = fetcher
                 fastapi_app.state.sandbox_semaphore = sandbox_semaphore
                 fastapi_app.state.run_concurrency_semaphore = run_concurrency_semaphore
@@ -970,10 +1067,10 @@ def create_app(
                 fastapi_app.state.shutting_down = True
                 shutdown_assertion: AssertionError | None = None
 
-                # C9 + n7 strict shutdown order:
+                # C9 + n7 + M4b n3 strict shutdown order:
                 # 1. RadarScheduler -> 2. RadarBatchService + AnalystService + RepairerService
-                # -> 3. ExploreService -> 4. EventBus -> 5. SandboxRunner -> 6. LLM transport
-                # -> 7. Database.
+                # -> 3. ExploreService -> 4. EventBus -> 5. BrowserFetcher -> 6. SandboxRunner
+                # -> 7. LLM transport -> 8. Database.
                 if radar_scheduler is not None:
                     try:
                         await radar_scheduler.close()
@@ -1041,6 +1138,18 @@ def create_app(
                             "Failed to close EventBus during shutdown",
                             exc_info=True,
                         )
+                if active_browser_fetcher is not None:
+                    aclose_browser_fn = getattr(active_browser_fetcher, "aclose", None)
+                    if callable(aclose_browser_fn):
+                        try:
+                            br_close_res = aclose_browser_fn()
+                            if inspect.isawaitable(br_close_res):
+                                await br_close_res
+                        except Exception:
+                            logger.warning(
+                                "Failed to close BrowserFetcher during shutdown",
+                                exc_info=True,
+                            )
                 runners_to_close: list[object] = []
                 seen_runner_ids: set[int] = set()
                 fallback_runners: tuple[object, ...] = (
@@ -1088,6 +1197,8 @@ def create_app(
                 fastapi_app.state.sandbox_run_base_dir = sandbox_run_base_dir
                 fastapi_app.state.sandbox_image_pin_source = "none"
                 fastapi_app.state.fetcher = None
+                fastapi_app.state.browser_fetcher = None
+                fastapi_app.state.http_fetcher = None
                 fastapi_app.state.snapshot_store = None
                 fastapi_app.state.fetch_policy = None
                 fastapi_app.state.dev_loopback_allow = []
@@ -1136,6 +1247,8 @@ def create_app(
     app.state.fetch_policy = None
     app.state.dev_loopback_allow = []
     app.state.snapshot_store = None
+    app.state.http_fetcher = None
+    app.state.browser_fetcher = None
     app.state.fetcher = None
     app.state.sandbox_semaphore = None
     app.state.run_concurrency_semaphore = None
@@ -1166,6 +1279,24 @@ def create_app(
             "none",
         )
         llm_configured = bool(getattr(request.app.state, "llm_configured", False))
+        browser_available = False
+        browser_sandbox_mode: BrowserSandboxMode = "unavailable"
+        active_br = getattr(request.app.state, "browser_fetcher", None)
+        if active_br is not None:
+            check_fn = getattr(active_br, "check_health_status", None)
+            if callable(check_fn):
+                br_res = check_fn()
+                br_info = await br_res if inspect.isawaitable(br_res) else br_res
+                if isinstance(br_info, BrowserHealthInfo):
+                    browser_available = br_info.available
+                    browser_sandbox_mode = br_info.sandbox_mode
+            else:
+                get_fn = getattr(active_br, "get_health_status", None)
+                if callable(get_fn):
+                    br_info = get_fn()
+                    if isinstance(br_info, BrowserHealthInfo):
+                        browser_available = br_info.available
+                        browser_sandbox_mode = br_info.sandbox_mode
         return HealthResponse(
             status="ok",
             version=__version__,
@@ -1174,6 +1305,8 @@ def create_app(
             dev_loopback_allow=dev_allow,
             sandbox_image_pin_source=pin_source,
             llm_configured=llm_configured,
+            browser_available=browser_available,
+            browser_sandbox_mode=browser_sandbox_mode,
         )
 
     app.include_router(create_sse_router())

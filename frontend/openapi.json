@@ -961,6 +961,22 @@
         "additionalProperties": false,
         "description": "Candidate SourceSpec summary shown during preview approval (omits raw extractor source).",
         "properties": {
+          "candidate_seed_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Seed Url"
+          },
+          "domain_changed": {
+            "default": false,
+            "title": "Domain Changed",
+            "type": "boolean"
+          },
           "expectations": {
             "$ref": "#/components/schemas/Expectations"
           },
@@ -970,6 +986,17 @@
               "code"
             ],
             "title": "Extractor Kind",
+            "type": "string"
+          },
+          "fetch_tier": {
+            "default": "static_http",
+            "enum": [
+              "static_http",
+              "feed",
+              "pdf",
+              "browser"
+            ],
+            "title": "Fetch Tier",
             "type": "string"
           },
           "record_key": {
@@ -1213,6 +1240,23 @@
         "additionalProperties": false,
         "description": "Request payload for ``POST /api/sources/explore``.",
         "properties": {
+          "fetch_tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "static_http",
+                  "feed",
+                  "pdf",
+                  "browser"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetch Tier"
+          },
           "goal": {
             "anyOf": [
               {
@@ -2070,6 +2114,21 @@
         "additionalProperties": false,
         "description": "Read-only health check payload reporting SQLite WAL mode, schema, sandbox pin, and LLM.",
         "properties": {
+          "browser_available": {
+            "default": false,
+            "title": "Browser Available",
+            "type": "boolean"
+          },
+          "browser_sandbox_mode": {
+            "default": "unavailable",
+            "enum": [
+              "sandboxed",
+              "no_sandbox_fallback",
+              "unavailable"
+            ],
+            "title": "Browser Sandbox Mode",
+            "type": "string"
+          },
           "db_journal_mode": {
             "title": "Db Journal Mode",
             "type": "string"
@@ -2789,6 +2848,23 @@
               }
             ],
             "title": "Feedback Note"
+          },
+          "fetch_tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "static_http",
+                  "feed",
+                  "pdf",
+                  "browser"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetch Tier"
           }
         },
         "title": "ReExploreRequest",
@@ -3860,6 +3936,23 @@
             ],
             "title": "Extractor Kind"
           },
+          "fetch_tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "static_http",
+                  "feed",
+                  "pdf",
+                  "browser"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetch Tier"
+          },
           "graduation_state": {
             "enum": [
               "exploring",
@@ -4318,6 +4411,23 @@
               }
             ],
             "title": "Extractor Kind"
+          },
+          "fetch_tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "static_http",
+                  "feed",
+                  "pdf",
+                  "browser"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetch Tier"
           },
           "graduation_state": {
             "enum": [

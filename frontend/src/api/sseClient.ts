@@ -32,6 +32,7 @@ type ExtractEventStatus = ExtractCompletedPayload["status"];
 type ExploreSessionState = ExploreUpdatedPayload["state"];
 type GraduationState = GraduationChangedPayload["new_state"];
 type SandboxImagePinSource = HealthResponse["sandbox_image_pin_source"];
+export type BrowserSandboxMode = HealthResponse["browser_sandbox_mode"];
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
@@ -143,6 +144,12 @@ const SANDBOX_IMAGE_PIN_SOURCE_MAP: Record<SandboxImagePinSource, true> = {
   env: true,
   file: true,
   none: true,
+};
+
+const BROWSER_SANDBOX_MODE_MAP: Record<BrowserSandboxMode, true> = {
+  sandboxed: true,
+  no_sandbox_fallback: true,
+  unavailable: true,
 };
 
 const FETCH_STATUS_MAP: Record<FetchEventStatus, true> = {
@@ -972,6 +979,8 @@ export function parseHealthResponse(raw: unknown): HealthResponse | null {
   const rawDevLoopbackAllow = raw["dev_loopback_allow"];
   const rawPinSource = raw["sandbox_image_pin_source"];
   const rawLlmConfigured = raw["llm_configured"];
+  const rawBrowserAvailable = raw["browser_available"];
+  const rawBrowserSandboxMode = raw["browser_sandbox_mode"];
 
   if (status !== "ok") {
     return null;
@@ -1006,6 +1015,24 @@ export function parseHealthResponse(raw: unknown): HealthResponse | null {
     return null;
   }
 
+  const browserAvailable =
+    rawBrowserAvailable === undefined ? false : rawBrowserAvailable;
+  if (typeof browserAvailable !== "boolean") {
+    return null;
+  }
+
+  const browserSandboxMode =
+    rawBrowserSandboxMode === undefined ? "unavailable" : rawBrowserSandboxMode;
+  if (
+    typeof browserSandboxMode !== "string" ||
+    !Object.prototype.hasOwnProperty.call(
+      BROWSER_SANDBOX_MODE_MAP,
+      browserSandboxMode,
+    )
+  ) {
+    return null;
+  }
+
   return {
     status,
     version,
@@ -1014,6 +1041,8 @@ export function parseHealthResponse(raw: unknown): HealthResponse | null {
     dev_loopback_allow: devLoopbackAllow,
     sandbox_image_pin_source: sandboxImagePinSource,
     llm_configured: llmConfigured,
+    browser_available: browserAvailable,
+    browser_sandbox_mode: browserSandboxMode as BrowserSandboxMode,
   };
 }
 

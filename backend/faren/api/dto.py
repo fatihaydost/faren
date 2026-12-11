@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
+from faren.browser.config import BrowserSandboxMode
 from faren.radar.models import (
     MAX_SCHEDULE_INTERVAL_S,
     MIN_SCHEDULE_INTERVAL_S,
@@ -25,7 +26,7 @@ from faren.records.models import (
     RecordSchema,
     RecordStatus,
 )
-from faren.sources.models import MAX_SUMMARY_LENGTH
+from faren.sources.models import MAX_SUMMARY_LENGTH, FetchTier
 from faren.storage.repositories import (
     ExploreSessionState,
     ProbationOutcome,
@@ -120,6 +121,8 @@ class HealthResponse(BaseModel):
     dev_loopback_allow: list[str] = Field(default=[])
     sandbox_image_pin_source: SandboxImagePinSource = "none"
     llm_configured: bool = False
+    browser_available: bool = False
+    browser_sandbox_mode: BrowserSandboxMode = "unavailable"
 
 
 class LatestRunSummaryDTO(BaseModel):
@@ -224,6 +227,7 @@ class SourceSummaryDTO(BaseModel):
     seed_url: str = Field(..., min_length=1)
     active_spec_version: int | None = Field(default=None, ge=1)
     extractor_kind: ExtractorKind | None = None
+    fetch_tier: FetchTier | None = None
     graduation_state: GraduationState
     health_state: HealthState
     is_stale: bool
@@ -574,6 +578,9 @@ class ExploreCandidateSpecSummaryDTO(BaseModel):
     record_key: list[str] = Field(..., min_length=1)
     expectations: Expectations
     extractor_kind: ExtractorKind
+    fetch_tier: FetchTier = "static_http"
+    domain_changed: bool = False
+    candidate_seed_url: str | None = None
     summary: str = Field(default="", max_length=MAX_SUMMARY_LENGTH)
 
     @field_validator("version", mode="before")
@@ -660,6 +667,7 @@ class ExploreStartRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     seed_url: str = Field(..., min_length=1)
     goal: str | None = Field(default=None, max_length=500)
+    fetch_tier: FetchTier | None = None
 
     @field_validator("name", "seed_url")
     @classmethod
@@ -716,6 +724,7 @@ class ReExploreRequest(BaseModel):
 
     feedback_note: str | None = Field(default=None, max_length=500)
     confirm_schema_reset: bool = False
+    fetch_tier: FetchTier | None = None
 
 
 class ReplayRequest(BaseModel):

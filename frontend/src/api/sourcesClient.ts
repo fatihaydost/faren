@@ -68,6 +68,7 @@ export type RecordStatus = RecordDTO["status"];
 export type ChangeKind = ChangeEventDTO["kind"];
 export type FieldType = FieldDef["type"];
 export type ExtractorKind = NonNullable<SourceSummaryDTO["extractor_kind"]>;
+export type FetchTier = NonNullable<SourceSummaryDTO["fetch_tier"]>;
 export type ExploreSessionState = ExploreSessionDTO["state"];
 export type ProbationOutcome = ProbationVerificationDTO["outcome"];
 export type CanaryDiffStatus = CanaryDiffRowDTO["status"];
@@ -170,6 +171,13 @@ const RUN_STATUS_MAP: Record<RunStatus, true> = {
 const EXTRACTOR_KIND_MAP: Record<ExtractorKind, true> = {
   builtin: true,
   code: true,
+};
+
+const FETCH_TIER_MAP: Record<FetchTier, true> = {
+  static_http: true,
+  feed: true,
+  pdf: true,
+  browser: true,
 };
 
 const EXPLORE_SESSION_STATE_MAP: Record<ExploreSessionState, true> = {
@@ -313,6 +321,10 @@ function isFieldType(value: unknown): value is FieldType {
 
 function isExtractorKind(value: unknown): value is ExtractorKind {
   return hasEnumKey(EXTRACTOR_KIND_MAP, value);
+}
+
+function isFetchTier(value: unknown): value is FetchTier {
+  return hasEnumKey(FETCH_TIER_MAP, value);
 }
 
 function isExploreSessionState(value: unknown): value is ExploreSessionState {
@@ -648,6 +660,12 @@ export function parseExploreCandidateSpecSummary(
   const recordKey = parseUniqueNonBlankStringArray(raw["record_key"]);
   const expectations = parseExpectations(raw["expectations"]);
   const extractorKind = raw["extractor_kind"];
+  const fetchTier =
+    raw["fetch_tier"] === undefined ? "static_http" : raw["fetch_tier"];
+  const domainChanged =
+    raw["domain_changed"] === undefined ? false : raw["domain_changed"];
+  const candidateSeedUrl =
+    raw["candidate_seed_url"] === undefined ? null : raw["candidate_seed_url"];
   const summary = raw["summary"] === undefined ? "" : raw["summary"];
 
   if (
@@ -657,6 +675,9 @@ export function parseExploreCandidateSpecSummary(
     recordKey.length === 0 ||
     expectations === null ||
     !isExtractorKind(extractorKind) ||
+    !isFetchTier(fetchTier) ||
+    typeof domainChanged !== "boolean" ||
+    !isNullableString(candidateSeedUrl) ||
     typeof summary !== "string"
   ) {
     return null;
@@ -668,6 +689,9 @@ export function parseExploreCandidateSpecSummary(
     record_key: recordKey,
     expectations,
     extractor_kind: extractorKind,
+    fetch_tier: fetchTier,
+    domain_changed: domainChanged,
+    candidate_seed_url: candidateSeedUrl,
     summary,
   };
 }
@@ -798,6 +822,7 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
   const seedUrl = raw["seed_url"];
   const rawActiveSpecVersion = raw["active_spec_version"];
   const rawExtractorKind = raw["extractor_kind"];
+  const rawFetchTier = raw["fetch_tier"];
   const graduationState = raw["graduation_state"];
   const healthState = raw["health_state"];
   const isStale = raw["is_stale"];
@@ -821,6 +846,8 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
     rawActiveSpecVersion === undefined ? null : rawActiveSpecVersion;
   const extractorKind =
     rawExtractorKind === undefined ? null : rawExtractorKind;
+  const fetchTier =
+    rawFetchTier === undefined ? "static_http" : rawFetchTier;
   const probationVerifiedRuns =
     rawProbationVerifiedRuns === undefined ? 0 : rawProbationVerifiedRuns;
   const probationRequiredRuns =
@@ -848,6 +875,7 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
     !isNonBlankString(seedUrl) ||
     !isNullablePositiveSafeInt(activeSpecVersion) ||
     (extractorKind !== null && !isExtractorKind(extractorKind)) ||
+    !isFetchTier(fetchTier) ||
     !isGraduationState(graduationState) ||
     !isHealthState(healthState) ||
     typeof isStale !== "boolean" ||
@@ -882,6 +910,7 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
     seed_url: seedUrl,
     active_spec_version: activeSpecVersion,
     extractor_kind: extractorKind,
+    fetch_tier: fetchTier,
     graduation_state: graduationState,
     health_state: healthState,
     is_stale: isStale,
