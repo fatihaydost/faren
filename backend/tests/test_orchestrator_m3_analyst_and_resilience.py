@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,7 @@ from faren.storage.repositories import (
     RadarRepository,
     RadarRow,
     RecordRepository,
+    RunRepository,
     SnapshotRepository,
     SourceRepository,
     SourceRow,
@@ -1435,6 +1437,306 @@ async def test_assertion_error_from_publisher_propagates_uncaught(tmp_path: Path
             await orch.run_source("src_assert_pub")
 
         assert not orch.get_source_lock("src_assert_pub").locked()
+        runner.close(wait=True)
+    finally:
+        await db.close()
+
+
+async def test_interrupted_run_updates_schedule_next_run_at_and_preserves_fetch_errors(
+    tmp_path: Path,
+) -> None:
+    """C1/n1: interrupted run advances next_run_at by 1 full interval & preserves fetch errors."""
+    db = Database(tmp_path / "interrupted_sched.db")
+    await db.initialize()
+    try:
+        store = SnapshotStore(tmp_path / "snapshots")
+        builtin = BuiltinExtractorRunner(create_default_builtin_registry(), store.open_reader)
+        fetcher = _HtmlFetcher("v1")
+        spy = _SpyPublisher()
+        clock = _ManualClock()
+
+        await _seed_source(
+            db,
+            "src_int_sched",
+            schedule_enabled=True,
+            schedule_interval_s=300,
+        )
+        await _seed_source(
+            db,
+            "src_int_unsched",
+            schedule_enabled=False,
+            schedule_interval_s=300,
+        )
+        # Seed pre-existing consecutive_fetch_errors=2 and a past next_run_at on both sources.
+        past_due = _T0 - timedelta(minutes=10)
+        await db.run(
+            lambda conn: SourceRepository.update_run_schedule_outcome(
+                conn,
+                "src_int_sched",
+                consecutive_fetch_errors=2,
+                next_run_at=past_due,
+                updated_at=_T0,
+            )
+        )
+        await db.run(
+            lambda conn: SourceRepository.update_run_schedule_outcome(
+                conn,
+                "src_int_unsched",
+                consecutive_fetch_errors=2,
+                next_run_at=None,
+                updated_at=_T0,
+            )
+        )
+
+        class _CrashingSandboxRunner:
+            async def run(self, request: SandboxRequest) -> SandboxRunResult:
+                _ = request
+                raise RuntimeError("unexpected sandbox transport failure")
+
+        orch = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=_CrashingSandboxRunner(),
+            event_publisher=spy,
+            llm=ForbiddenLLM(),
+            clock=clock,
+        )
+
+        with pytest.raises(RuntimeError, match="unexpected sandbox transport failure"):
+            await orch.run_source("src_int_sched")
+
+        run_row = await db.run(lambda conn: RunRepository.latest_for_source(conn, "src_int_sched"))
+        assert run_row is not None
+        assert run_row.status == "interrupted"
+        assert run_row.finished_at is not None
+
+        src_after = await db.run(lambda conn: SourceRepository.get(conn, "src_int_sched"))
+        assert src_after is not None
+        assert src_after.consecutive_fetch_errors == 2
+        assert src_after.next_run_at == run_row.finished_at + timedelta(seconds=300)
+        assert not orch.get_source_lock("src_int_sched").locked()
+
+        # Disabled schedule keeps next_run_at=None while preserving consecutive_fetch_errors=2.
+        with pytest.raises(RuntimeError, match="unexpected sandbox transport failure"):
+            await orch.run_source("src_int_unsched")
+
+        unsched_after = await db.run(lambda conn: SourceRepository.get(conn, "src_int_unsched"))
+        assert unsched_after is not None
+        assert unsched_after.consecutive_fetch_errors == 2
+        assert unsched_after.next_run_at is None
+
+        builtin.close(wait=True)
+    finally:
+        await db.close()
+
+
+async def test_schedule_finalize_brief_runtime_error_logged_and_assertion_error_propagates(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Post-lock schedule_finalize_brief RuntimeError is logged safely; AssertionError raises."""
+    db = Database(tmp_path / "sched_dispatch_err.db")
+    await db.initialize()
+    try:
+        store = SnapshotStore(tmp_path / "snapshots")
+        runner = BuiltinExtractorRunner(create_default_builtin_registry(), store.open_reader)
+        fetcher = _HtmlFetcher("v1")
+        spy = _SpyPublisher()
+        clock = _ManualClock()
+
+        await _seed_source(db, "src_dispatch_err")
+
+        # Establish baseline v1 cleanly.
+        orch_plain = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=runner,
+            event_publisher=spy,
+            llm=ForbiddenLLM(),
+            clock=clock,
+        )
+        r_base = await orch_plain.run_source("src_dispatch_err")
+        assert r_base.status == "ok"
+
+        # (1) Closed AnalystService raises RuntimeError on schedule_finalize_brief ->
+        # logged as warning, RunResult still returned, pending brief stays committed in SQLite!
+        closed_analyst = AnalystService(
+            db=db,
+            llm=ForbiddenLLM(),
+            event_publisher=spy,
+            now_fn=clock,
+        )
+        await closed_analyst.close()
+
+        orch_closed = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=runner,
+            event_publisher=spy,
+            llm=ForbiddenLLM(),
+            analyst_service=closed_analyst,
+            clock=clock,
+        )
+        fetcher.mode = "v2"
+        with caplog.at_level(logging.WARNING, logger="faren.sources.orchestrator"):
+            r_v2 = await orch_closed.run_source("src_dispatch_err")
+
+        assert r_v2.status == "ok"
+        assert r_v2.changes_detected == 3
+        assert not orch_closed.get_source_lock("src_dispatch_err").locked()
+        assert any(
+            "Failed to schedule background Analyst finalization" in rec.message
+            for rec in caplog.records
+        )
+        pending_v2 = await db.run(
+            lambda conn: RadarBriefRepository.get_by_run_id(conn, r_v2.run_id)
+        )
+        assert pending_v2 is not None
+        assert pending_v2.status == "pending"
+
+        # (2) AssertionError from schedule_finalize_brief propagates uncaught!
+        class _AssertingAnalyst(AnalystService):
+            def schedule_finalize_brief(self, brief_id: str) -> asyncio.Task[Any]:
+                _ = brief_id
+                raise AssertionError("forbidden dispatch assertion")
+
+        asserting_analyst = _AssertingAnalyst(
+            db=db,
+            llm=ForbiddenLLM(),
+            event_publisher=spy,
+            now_fn=clock,
+        )
+        orch_assert = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=runner,
+            event_publisher=spy,
+            llm=ForbiddenLLM(),
+            analyst_service=asserting_analyst,
+            clock=clock,
+        )
+        fetcher.mode = "v1"
+        with pytest.raises(AssertionError, match="forbidden dispatch assertion"):
+            await orch_assert.run_source("src_dispatch_err")
+
+        assert not orch_assert.get_source_lock("src_dispatch_err").locked()
+        latest_run = await db.run(
+            lambda conn: RunRepository.latest_for_source(conn, "src_dispatch_err")
+        )
+        assert latest_run is not None and latest_run.status == "ok"
+        pending_latest = await db.run(
+            lambda conn: RadarBriefRepository.get_by_run_id(conn, latest_run.run_id)
+        )
+        assert pending_latest is not None and pending_latest.status == "pending"
+
+        await asserting_analyst.close()
+        runner.close(wait=True)
+    finally:
+        await db.close()
+
+
+async def test_concurrent_mid_run_m3_source_edits_preserved_on_stage5_commit(
+    tmp_path: Path,
+) -> None:
+    """Concurrent edits to schedule_enabled/interval/radar_id/notify_on_gone survive Stage 5."""
+    db = Database(tmp_path / "mid_run_m3_edits.db")
+    await db.initialize()
+    try:
+        store = SnapshotStore(tmp_path / "snapshots")
+        runner = BuiltinExtractorRunner(create_default_builtin_registry(), store.open_reader)
+        spy = _SpyPublisher()
+        clock = _ManualClock()
+
+        await _seed_radar(db, "rad_mid_edit", name="Mid-Run Radar")
+        await _seed_source(
+            db,
+            "src_mid_edit",
+            radar_id=None,
+            schedule_enabled=False,
+            schedule_interval_s=300,
+            notify_on_gone=False,
+        )
+
+        # Establish baseline v1 first.
+        base_fetcher = _HtmlFetcher("v1")
+        orch_base = SourceRunOrchestrator(
+            db=db,
+            fetcher=base_fetcher,
+            snapshot_store=store,
+            sandbox_runner=runner,
+            event_publisher=spy,
+            llm=ForbiddenLLM(),
+            clock=clock,
+        )
+        r_base = await orch_base.run_source("src_mid_edit")
+        assert r_base.status == "ok"
+
+        async def _apply_mid_run_edits() -> None:
+            await db.run(
+                lambda conn: SourceRepository.update_schedule(
+                    conn,
+                    "src_mid_edit",
+                    schedule_enabled=True,
+                    schedule_interval_s=900,
+                    radar_id="rad_mid_edit",
+                    notify_on_gone=True,
+                    now=clock(),
+                )
+            )
+
+        class _HookedFetcher:
+            def __init__(self, on_fetch: Callable[[], Awaitable[None]]) -> None:
+                self._on_fetch = on_fetch
+
+            async def fetch_plan(self, plan: FetchPlan) -> list[FetchedDocument]:
+                await self._on_fetch()
+                raw = _render_v1_without_sch06().encode("utf-8")
+                return [
+                    FetchedDocument(
+                        url=plan.seed_urls[0],
+                        status_code=200,
+                        content_type="text/html; charset=utf-8",
+                        raw_bytes=raw,
+                        sha256=hashlib.sha256(raw).hexdigest(),
+                    )
+                ]
+
+        spy.events.clear()
+        orch_hooked = SourceRunOrchestrator(
+            db=db,
+            fetcher=_HookedFetcher(_apply_mid_run_edits),
+            snapshot_store=store,
+            sandbox_runner=runner,
+            event_publisher=spy,
+            llm=ForbiddenLLM(),
+            clock=clock,
+        )
+        r_edit = await orch_hooked.run_source("src_mid_edit")
+        assert r_edit.status == "ok"
+
+        # Stage 5 re-read fresh SourceRow -> observed notify_on_gone=True, emitted 1 gone event!
+        assert r_edit.changes_detected == 1
+        evts = await db.run(lambda conn: ChangeEventRepository.list_for_run(conn, r_edit.run_id))
+        assert len(evts) == 1 and evts[0].kind == "gone"
+
+        # All mid-run M3 field edits survived Stage 5 AND next_run_at used the 900s interval!
+        src_after = await db.run(lambda conn: SourceRepository.get(conn, "src_mid_edit"))
+        assert src_after is not None
+        assert src_after.schedule_enabled is True
+        assert src_after.schedule_interval_s == 900
+        assert src_after.radar_id == "rad_mid_edit"
+        assert src_after.notify_on_gone is True
+        assert src_after.next_run_at == r_edit.finished_at + timedelta(seconds=900)
+
+        # Stage 3+ SSE events dynamically reflect the newly assigned radar_id!
+        post_fetch_events = [evt for evt in spy.events if not isinstance(evt, RunStartedEvent)]
+        assert post_fetch_events
+        assert all(evt.radar_id == "rad_mid_edit" for evt in post_fetch_events)
+
         runner.close(wait=True)
     finally:
         await db.close()

@@ -364,7 +364,7 @@ def _compute_post_run_schedule_outcome(
     if run_status == "fetch_error":
         next_fetch_errors = source.consecutive_fetch_errors + 1
         backoff_errors = next_fetch_errors
-    elif run_status == "sandbox_unavailable":
+    elif run_status in ("sandbox_unavailable", "interrupted"):
         next_fetch_errors = source.consecutive_fetch_errors
         backoff_errors = 0
     else:
@@ -533,16 +533,26 @@ def _open_and_verify_snapshot_reader(
 
 
 class SourceRunOrchestrator:
-    """Single-source M1 pipeline orchestrator with strict commit-before-publish SSE ordering.
+    """Single-source monitoring, probation, and Analyst-dispatch pipeline orchestrator.
 
     Invariants:
-    - Per-source non-blocking ``asyncio.Lock`` rejects overlapping runs with
-      ``RunAlreadyInProgressError`` instead of interleaving diffs.
-    - Every SSE event is published strictly AFTER its owning ``await db.run(...)`` commits.
+    - Per-source non-blocking ``asyncio.Lock`` rejects overlapping runs, replays, or explores
+      with ``RunAlreadyInProgressError`` instead of interleaving diffs.
+    - Every SSE event is published strictly AFTER its owning ``await db.run(...)`` commits,
+      carrying the source's live ``SourceRow.radar_id``.
+    - Every terminal commit path (``ok``, ``fetch_error``, ``sandbox_unavailable``,
+      ``extract_error``, ``quarantined``, ``needs_attention``, ``interrupted``) updates schedule
+      completion bookkeeping (``consecutive_fetch_errors`` and ``next_run_at``) inside the
+      terminal SQLite transaction.
     - Any unhandled exception after persisting ``runs(status="running")`` finalizes the row to
-      ``status="interrupted"`` in SQLite, publishes terminal ``run.finished(status="interrupted")``
-      post-commit, releases the per-source lock, and re-raises.
-    - M1a NEVER accesses or invokes ``llm`` (verifiable via ``ForbiddenLLM``).
+      ``status="interrupted"`` in SQLite, advances schedule state, publishes terminal
+      ``run.finished(status="interrupted")`` post-commit, releases the per-source lock, and
+      re-raises.
+    - Stage 5 atomically persists ``radar_briefs(status="pending")`` for confirmed actionable
+      changes, releases the per-source lock, and schedules background ``AnalystService``
+      finalization (unless ``defer_analyst_dispatch=True`` for Radar batch consolidation).
+    - Scripted, baseline, unchanged, and already-verified probation runs invoke zero LLM calls
+      (verifiable via ``ForbiddenLLM``); ``AssertionError`` is never swallowed.
     """
 
     def __init__(
@@ -1456,13 +1466,6 @@ class SourceRunOrchestrator:
                         }
                     )
                     SourceRepository.update(conn, updated_source)
-                    SourceRepository.update_run_schedule_outcome(
-                        conn,
-                        updated_source.source_id,
-                        consecutive_fetch_errors=next_fetch_errors,
-                        next_run_at=next_run_at,
-                        updated_at=updated_at,
-                    )
 
                     health_metrics = HealthMetrics(
                         record_count=extract_record_count,
@@ -1647,13 +1650,6 @@ class SourceRunOrchestrator:
                         }
                     )
                     SourceRepository.update(conn, updated_source)
-                    SourceRepository.update_run_schedule_outcome(
-                        conn,
-                        updated_source.source_id,
-                        consecutive_fetch_errors=next_fetch_errors,
-                        next_run_at=next_run_at,
-                        updated_at=updated_at,
-                    )
 
                     preserved_transition = HealthTransition(
                         previous_state=current_source.health_state,
@@ -1872,13 +1868,6 @@ class SourceRunOrchestrator:
                     }
                 )
                 SourceRepository.update(conn, updated_source)
-                SourceRepository.update_run_schedule_outcome(
-                    conn,
-                    updated_source.source_id,
-                    consecutive_fetch_errors=next_fetch_errors,
-                    next_run_at=next_run_at,
-                    updated_at=updated_at,
-                )
 
                 health_metrics = HealthMetrics(
                     record_count=len(validated_records),
@@ -2081,13 +2070,6 @@ class SourceRunOrchestrator:
                 }
             )
             SourceRepository.update(conn, updated_source)
-            SourceRepository.update_run_schedule_outcome(
-                conn,
-                updated_source.source_id,
-                consecutive_fetch_errors=next_fetch_errors,
-                next_run_at=next_run_at,
-                updated_at=updated_at,
-            )
             final_run = RunRow(
                 run_id=run_id,
                 source_id=current_source.source_id,
@@ -2169,7 +2151,32 @@ class SourceRunOrchestrator:
             )
             RunRepository.update(conn, interrupted_run)
             current_source = SourceRepository.get(conn, source.source_id)
-            return current_source if current_source is not None else source
+            if current_source is None:
+                return source
+            next_fetch_errors, next_run_at = _compute_post_run_schedule_outcome(
+                current_source,
+                run_status="interrupted",
+                finished_at=finished_at,
+            )
+            updated_at = max(
+                finished_at,
+                current_source.created_at,
+                current_source.updated_at,
+            )
+            SourceRepository.update_run_schedule_outcome(
+                conn,
+                current_source.source_id,
+                consecutive_fetch_errors=next_fetch_errors,
+                next_run_at=next_run_at,
+                updated_at=updated_at,
+            )
+            return current_source.model_copy(
+                update={
+                    "consecutive_fetch_errors": next_fetch_errors,
+                    "next_run_at": next_run_at,
+                    "updated_at": updated_at,
+                }
+            )
 
         try:
             current_source = await self._db.run(_commit_interrupted)
