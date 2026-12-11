@@ -1,4 +1,5 @@
 import type { components } from "../api/generated";
+import { getActiveLocale, type Locale } from "../i18n";
 
 type FieldDef = components["schemas"]["FieldDef"];
 
@@ -10,37 +11,77 @@ const ISO_UTC_OR_OFFSET_TS_RE =
 const ISO_NAIVE_DATETIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/;
 
-const TR_DATE_UTC_FORMATTER = new Intl.DateTimeFormat("tr-TR", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-  timeZone: "UTC",
-});
+const DATE_UTC_FORMATTERS: Record<Locale, Intl.DateTimeFormat> = {
+  tr: new Intl.DateTimeFormat("tr-TR", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }),
+  en: new Intl.DateTimeFormat("en-US", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }),
+};
 
-const TR_DATE_LOCAL_FORMATTER = new Intl.DateTimeFormat("tr-TR", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-});
+const DATE_LOCAL_FORMATTERS: Record<Locale, Intl.DateTimeFormat> = {
+  tr: new Intl.DateTimeFormat("tr-TR", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }),
+  en: new Intl.DateTimeFormat("en-US", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }),
+};
 
-const TR_DAY_MONTH_LOCAL_FORMATTER = new Intl.DateTimeFormat("tr-TR", {
-  day: "numeric",
-  month: "short",
-});
+const DAY_MONTH_LOCAL_FORMATTERS: Record<Locale, Intl.DateTimeFormat> = {
+  tr: new Intl.DateTimeFormat("tr-TR", {
+    day: "numeric",
+    month: "short",
+  }),
+  en: new Intl.DateTimeFormat("en-US", {
+    day: "numeric",
+    month: "short",
+  }),
+};
 
-const TR_TIME_LOCAL_FORMATTER = new Intl.DateTimeFormat("tr-TR", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
+const TIME_LOCAL_FORMATTERS: Record<Locale, Intl.DateTimeFormat> = {
+  tr: new Intl.DateTimeFormat("tr-TR", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }),
+  en: new Intl.DateTimeFormat("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }),
+};
 
-const TR_INT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
+const INT_FORMATTERS: Record<Locale, Intl.NumberFormat> = {
+  tr: new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 }),
+  en: new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }),
+};
 
-const TR_FLOAT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 4,
-});
+const FLOAT_FORMATTERS: Record<Locale, Intl.NumberFormat> = {
+  tr: new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 4 }),
+  en: new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }),
+};
+
+/**
+ * Formats an integer count using the active locale's grouping separator.
+ */
+export function formatCount(
+  count: number,
+  locale: Locale = getActiveLocale(),
+): string {
+  return INT_FORMATTERS[locale].format(count);
+}
 
 const MS_PER_DAY = 86_400_000;
 
@@ -223,9 +264,13 @@ export function formatDisplayUrl(url: string): string {
 }
 
 /**
- * Formats an ISO date (YYYY-MM-DD) or ISO timestamp into a Turkish short date (e.g., "15 Ara 2026").
+ * Formats an ISO date (YYYY-MM-DD) or ISO timestamp into a locale short date
+ * (e.g., "15 Ara 2026" in TR or "Dec 15, 2026" in EN).
  */
-export function formatDateTr(isoDateOrTimestamp: string): string {
+export function formatDateTr(
+  isoDateOrTimestamp: string,
+  locale: Locale = getActiveLocale(),
+): string {
   const trimmed = isoDateOrTimestamp.trim();
   if (trimmed.length === 0) {
     return "—";
@@ -233,22 +278,26 @@ export function formatDateTr(isoDateOrTimestamp: string): string {
 
   const dateOnly = parseIsoDateOnlyUtc(trimmed);
   if (dateOnly !== null) {
-    return TR_DATE_UTC_FORMATTER.format(dateOnly);
+    return DATE_UTC_FORMATTERS[locale].format(dateOnly);
   }
 
   const timestampDate = parseTimestampDate(trimmed);
   if (timestampDate !== null) {
-    return TR_DATE_LOCAL_FORMATTER.format(timestampDate);
+    return DATE_LOCAL_FORMATTERS[locale].format(timestampDate);
   }
 
   return trimmed;
 }
 
 /**
- * Formats an ISO timestamp into a calm Turkish relative/clock label
- * (e.g., "bugün 09:42", "dün 14:15", "1 Eki 08:15", or "1 Eki 2025 08:15").
+ * Formats an ISO timestamp into a calm relative/clock label in the active locale
+ * (e.g., "bugün 09:42" / "today 09:42", "dün 14:15" / "yesterday 14:15").
  */
-export function formatTimestampTr(isoTimestamp: string, now?: Date): string {
+export function formatTimestampTr(
+  isoTimestamp: string,
+  now?: Date,
+  locale: Locale = getActiveLocale(),
+): string {
   const trimmed = isoTimestamp.trim();
   if (trimmed.length === 0) {
     return "—";
@@ -271,24 +320,28 @@ export function formatTimestampTr(isoTimestamp: string, now?: Date): string {
     reference.getDate(),
   );
   const dayDiff = Math.round((referenceDayUtc - targetDayUtc) / MS_PER_DAY);
-  const timeText = TR_TIME_LOCAL_FORMATTER.format(target);
+  const timeText = TIME_LOCAL_FORMATTERS[locale].format(target);
 
   if (dayDiff === 0) {
-    return `bugün ${timeText}`;
+    return locale === "en" ? `today ${timeText}` : `bugün ${timeText}`;
   }
   if (dayDiff === 1) {
-    return `dün ${timeText}`;
+    return locale === "en" ? `yesterday ${timeText}` : `dün ${timeText}`;
   }
   if (target.getFullYear() === reference.getFullYear()) {
-    return `${TR_DAY_MONTH_LOCAL_FORMATTER.format(target)} ${timeText}`;
+    return `${DAY_MONTH_LOCAL_FORMATTERS[locale].format(target)} ${timeText}`;
   }
-  return `${TR_DATE_LOCAL_FORMATTER.format(target)} ${timeText}`;
+  return `${DATE_LOCAL_FORMATTERS[locale].format(target)} ${timeText}`;
 }
 
 /**
- * Formats a schema-typed record field value for Turkish display without inventing units or currency.
+ * Formats a schema-typed record field value for display without inventing units or currency.
  */
-export function formatFieldValue(value: unknown, field: FieldDef): string {
+export function formatFieldValue(
+  value: unknown,
+  field: FieldDef,
+  locale: Locale = getActiveLocale(),
+): string {
   if (value === null || value === undefined) {
     return "—";
   }
@@ -296,7 +349,9 @@ export function formatFieldValue(value: unknown, field: FieldDef): string {
   switch (field.type) {
     case "int": {
       if (typeof value === "number") {
-        return Number.isFinite(value) ? TR_INT_FORMATTER.format(value) : "—";
+        return Number.isFinite(value)
+          ? INT_FORMATTERS[locale].format(value)
+          : "—";
       }
       if (typeof value === "string") {
         const trimmed = value.trim();
@@ -306,7 +361,9 @@ export function formatFieldValue(value: unknown, field: FieldDef): string {
     }
     case "float": {
       if (typeof value === "number") {
-        return Number.isFinite(value) ? TR_FLOAT_FORMATTER.format(value) : "—";
+        return Number.isFinite(value)
+          ? FLOAT_FORMATTERS[locale].format(value)
+          : "—";
       }
       if (typeof value === "string") {
         const trimmed = value.trim();
@@ -317,12 +374,15 @@ export function formatFieldValue(value: unknown, field: FieldDef): string {
     case "date": {
       if (typeof value === "string") {
         const trimmed = value.trim();
-        return trimmed.length === 0 ? "—" : formatDateTr(trimmed);
+        return trimmed.length === 0 ? "—" : formatDateTr(trimmed, locale);
       }
       return String(value);
     }
     case "bool": {
       if (typeof value === "boolean") {
+        if (locale === "en") {
+          return value ? "Yes" : "No";
+        }
         return value ? "Evet" : "Hayır";
       }
       if (typeof value === "string") {
