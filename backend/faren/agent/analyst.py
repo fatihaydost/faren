@@ -1189,6 +1189,78 @@ class AnalystService:
         )
         return bounded_headline, bounded_summary, items
 
+    async def _render_and_commit(
+        self,
+        context: _BriefContext,
+        *,
+        final_status: Literal["ok", "fallback_host"],
+        final_headline: str,
+        final_summary: str,
+        final_items: list[ItemScore],
+        analyst_model: str | None,
+        llm_calls: int,
+        total_tokens: int,
+    ) -> tuple[RadarBriefRow, AlertRow] | None:
+        brief = context.brief
+        now = self._now()
+        alert_id = f"alt_{new_ulid()}"
+        web_alert = render_web_alert_from_brief(
+            alert_id=alert_id,
+            brief_id=brief.brief_id,
+            radar_id=brief.radar_id,
+            radar_name=context.radar.name if context.radar is not None else None,
+            source_id=brief.source_id,
+            source_name=(
+                context.source_names.get(brief.source_id) if brief.source_id is not None else None
+            ),
+            run_id=brief.run_id,
+            headline=final_headline,
+            summary=final_summary,
+            items=final_items,
+            probation_badge=context.probation_badge,
+            created_at=now,
+            secrets=self._secrets,
+        )
+        alert_row = AlertRow(
+            alert_id=web_alert.alert_id,
+            brief_id=web_alert.brief_id,
+            radar_id=web_alert.radar_id,
+            source_id=web_alert.source_id,
+            run_id=web_alert.run_id,
+            severity=web_alert.severity,
+            title=web_alert.title,
+            body=web_alert.body,
+            links=[link.model_dump(mode="json") for link in web_alert.links],
+            probation_badge=web_alert.probation_badge,
+            read_at=None,
+            created_at=web_alert.created_at,
+        )
+        final_source_ids = sorted(set(brief.source_ids) | {evt.source_id for evt in context.events})
+        serialized_items = [item.model_dump(mode="json") for item in final_items]
+
+        def _commit_tx(conn: sqlite3.Connection) -> tuple[RadarBriefRow, AlertRow] | None:
+            finalized = RadarBriefRepository.finalize_pending(
+                conn,
+                brief.brief_id,
+                status=final_status,
+                headline=final_headline,
+                summary=final_summary,
+                items=serialized_items,
+                source_ids=final_source_ids,
+                analyst_model=analyst_model,
+                llm_calls=llm_calls,
+                total_tokens=total_tokens,
+            )
+            if finalized is None:
+                return None
+            persisted_alert = AlertRepository.insert(
+                conn,
+                alert_row.model_copy(update={"run_id": finalized.run_id}),
+            )
+            return finalized, persisted_alert
+
+        return await self._db.run(_commit_tx)
+
     async def _finalize_pending_brief_impl(
         self,
         brief_id: str,
@@ -1331,64 +1403,49 @@ class AnalystService:
                     context, overflow_count=overflow_count
                 )
 
-        now = self._now()
-        alert_id = f"alt_{new_ulid()}"
-        web_alert = render_web_alert_from_brief(
-            alert_id=alert_id,
-            brief_id=brief.brief_id,
-            radar_id=brief.radar_id,
-            radar_name=context.radar.name if context.radar is not None else None,
-            source_id=brief.source_id,
-            source_name=(
-                context.source_names.get(brief.source_id) if brief.source_id is not None else None
-            ),
-            run_id=brief.run_id,
-            headline=final_headline,
-            summary=final_summary,
-            items=final_items,
-            probation_badge=context.probation_badge,
-            created_at=now,
-            secrets=self._secrets,
-        )
-        alert_row = AlertRow(
-            alert_id=web_alert.alert_id,
-            brief_id=web_alert.brief_id,
-            radar_id=web_alert.radar_id,
-            source_id=web_alert.source_id,
-            run_id=web_alert.run_id,
-            severity=web_alert.severity,
-            title=web_alert.title,
-            body=web_alert.body,
-            links=[link.model_dump(mode="json") for link in web_alert.links],
-            probation_badge=web_alert.probation_badge,
-            read_at=None,
-            created_at=web_alert.created_at,
-        )
-        final_source_ids = sorted(set(brief.source_ids) | {evt.source_id for evt in context.events})
-        serialized_items = [item.model_dump(mode="json") for item in final_items]
-
-        def _commit_tx(conn: sqlite3.Connection) -> tuple[RadarBriefRow, AlertRow] | None:
-            finalized = RadarBriefRepository.finalize_pending(
-                conn,
-                brief.brief_id,
-                status=final_status,
-                headline=final_headline,
-                summary=final_summary,
-                items=serialized_items,
-                source_ids=final_source_ids,
+        try:
+            committed = await self._render_and_commit(
+                context,
+                final_status=final_status,
+                final_headline=final_headline,
+                final_summary=final_summary,
+                final_items=final_items,
                 analyst_model=analyst_model,
                 llm_calls=llm_calls,
                 total_tokens=total_tokens,
             )
-            if finalized is None:
-                return None
-            persisted_alert = AlertRepository.insert(
-                conn,
-                alert_row.model_copy(update={"run_id": finalized.run_id}),
+        except AssertionError:
+            raise
+        except Exception as exc:
+            if final_status == "fallback_host":
+                logger.error(
+                    "Analyst fallback_host finalization failed for brief %s (%s): %s",
+                    brief_id,
+                    type(exc).__name__,
+                    redact_secrets(str(exc), self._secrets),
+                )
+                raise
+            logger.error(
+                "Unexpected post-LLM Analyst error for brief %s (%s); using fallback_host: %s",
+                brief_id,
+                type(exc).__name__,
+                redact_secrets(str(exc), self._secrets),
             )
-            return finalized, persisted_alert
-
-        committed = await self._db.run(_commit_tx)
+            analyst_model = None
+            final_status = "fallback_host"
+            final_headline, final_summary, final_items = self._build_host_fallback(
+                context, overflow_count=overflow_count
+            )
+            committed = await self._render_and_commit(
+                context,
+                final_status=final_status,
+                final_headline=final_headline,
+                final_summary=final_summary,
+                final_items=final_items,
+                analyst_model=analyst_model,
+                llm_calls=llm_calls,
+                total_tokens=total_tokens,
+            )
         if committed is None:
             return None
 
@@ -1423,23 +1480,47 @@ class AnalystService:
         return await self._finalize_pending_brief_impl(brief_id, allow_llm=True)
 
     async def sweep_pending_briefs_on_startup(self) -> int:
-        """Promote orphaned ``status='pending'`` briefs into ``fallback_host`` + alerts (0 LLM)."""
+        """Promote orphaned ``status='pending'`` briefs into ``fallback_host`` + alerts (0 LLM).
+
+        Each row is isolated (W4): a non-``AssertionError`` failure is logged (redacted) and the
+        sweep continues with the remaining rows so one corrupt brief never blocks startup.
+        Returns the number of successfully recovered briefs.
+        """
         recovered = 0
+        failed_ids: set[str] = set()
         while True:
-            pending_rows = await self._db.run(
-                lambda conn: RadarBriefRepository.list_pending(
-                    conn, limit=_PENDING_SWEEP_BATCH_LIMIT
-                )
-            )
-            if not pending_rows:
+            fetch_limit = _PENDING_SWEEP_BATCH_LIMIT + len(failed_ids)
+
+            def _list_pending_tx(
+                conn: sqlite3.Connection, limit: int = fetch_limit
+            ) -> list[RadarBriefRow]:
+                return RadarBriefRepository.list_pending(conn, limit=limit)
+
+            pending_rows = await self._db.run(_list_pending_tx)
+            candidates = [row for row in pending_rows if row.brief_id not in failed_ids]
+            if not candidates:
                 break
             batch_recovered = 0
-            for row in pending_rows:
-                result = await self._finalize_pending_brief_impl(row.brief_id, allow_llm=False)
+            batch_failed = 0
+            for row in candidates:
+                try:
+                    result = await self._finalize_pending_brief_impl(row.brief_id, allow_llm=False)
+                except AssertionError:
+                    raise
+                except Exception as exc:
+                    failed_ids.add(row.brief_id)
+                    batch_failed += 1
+                    logger.error(
+                        "Startup sweep skipped pending brief %s (%s): %s",
+                        row.brief_id,
+                        type(exc).__name__,
+                        redact_secrets(str(exc), self._secrets),
+                    )
+                    continue
                 if result is not None:
                     recovered += 1
                     batch_recovered += 1
-            if batch_recovered == 0:
+            if batch_recovered == 0 and batch_failed == 0:
                 break
         return recovered
 
