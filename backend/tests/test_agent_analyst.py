@@ -2469,6 +2469,24 @@ async def test_analyst_startup_sweep_isolates_corrupt_row_and_post_llm_error_rec
         assert b_corrupt in caplog.text
         assert secret_tok not in caplog.text
 
+        # A batch made only of failing oldest rows must advance, not end the sweep.
+        b_corrupt_old = await db.run(lambda c: _seed_pending(c, 6))
+        b_healthy_new = await db.run(lambda c: _seed_pending(c, 7))
+
+        def _corrupt_old_loader(conn: sqlite3.Connection, brief_id: str) -> Any:
+            if brief_id in {b_corrupt, b_corrupt_old}:
+                raise ValueError(f"corrupt brief row payload {secret_tok}")
+            return original_loader(conn, brief_id)
+
+        monkeypatch.setattr(analyst_mod, "_PENDING_SWEEP_BATCH_LIMIT", 1)
+        monkeypatch.setattr(svc, "_load_brief_context_tx", _corrupt_old_loader)
+        assert await svc.sweep_pending_briefs_on_startup() == 1
+        healthy_row = await db.run(lambda c: RadarBriefRepository.get(c, b_healthy_new))
+        assert healthy_row is not None and healthy_row.status == "fallback_host"
+        corrupt_old_row = await db.run(lambda c: RadarBriefRepository.get(c, b_corrupt_old))
+        assert corrupt_old_row is not None and corrupt_old_row.status == "pending"
+        monkeypatch.setattr(analyst_mod, "_PENDING_SWEEP_BATCH_LIMIT", 100)
+
         # AssertionError from a row still propagates out of the sweep.
         def _assert_loader(conn: sqlite3.Connection, brief_id: str) -> Any:
             raise AssertionError("ForbiddenLLM-style invariant violation")

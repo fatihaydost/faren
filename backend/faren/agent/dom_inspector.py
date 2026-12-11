@@ -217,8 +217,8 @@ class InspectResult:
 class DomParseCache:
     """Bounded, thread-safe LRU of cleaned inspect soups scoped to ONE agent session (m6/m10).
 
-    Keys are ``(raw_bytes_path, sha256)`` from the immutable bundle manifest, so a cache hit
-    skips both the snapshot read and the BeautifulSoup parse. Cached trees are only read
+    Keys are ``(raw_bytes_path, sha256, content_type)`` from the immutable bundle manifest, so a
+    cache hit skips both the snapshot read and the BeautifulSoup parse. Cached trees are only read
     (``select`` / bounded rendering) after insertion. The owning session must ``clear()`` it.
     """
 
@@ -228,17 +228,17 @@ class DomParseCache:
         if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
             raise ValueError(f"max_entries must be an integer >= 1, got {max_entries!r}")
         self._max_entries: int = max_entries
-        self._entries: OrderedDict[tuple[str, str], BeautifulSoup] = OrderedDict()
+        self._entries: OrderedDict[tuple[str, str, str], BeautifulSoup] = OrderedDict()
         self._lock: threading.Lock = threading.Lock()
 
-    def get(self, key: tuple[str, str]) -> BeautifulSoup | None:
+    def get(self, key: tuple[str, str, str]) -> BeautifulSoup | None:
         with self._lock:
             soup = self._entries.get(key)
             if soup is not None:
                 self._entries.move_to_end(key)
             return soup
 
-    def put(self, key: tuple[str, str], soup: BeautifulSoup) -> None:
+    def put(self, key: tuple[str, str, str], soup: BeautifulSoup) -> None:
         with self._lock:
             self._entries[key] = soup
             self._entries.move_to_end(key)
@@ -817,7 +817,7 @@ def _sync_inspect_snapshot(
 ) -> InspectResult:
     _check_cancelled(cancel_event)
     doc = reader.bundle.documents[doc_index]
-    cache_key = (doc.raw_bytes_path, doc.sha256.lower())
+    cache_key = (doc.raw_bytes_path, doc.sha256.lower(), doc.content_type)
     cached = cache.get(cache_key) if cache is not None else None
     if cached is not None:
         soup = cached
@@ -832,6 +832,7 @@ def _sync_inspect_snapshot(
         _strip_noise_tags_and_comments(soup, cancel_event=cancel_event)
         _strip_non_semantic_attrs(soup, cancel_event=cancel_event)
         if cache is not None:
+            _check_cancelled(cancel_event)
             cache.put(cache_key, soup)
 
     if text_range is None:

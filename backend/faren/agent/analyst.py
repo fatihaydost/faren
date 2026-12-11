@@ -1501,6 +1501,7 @@ class AnalystService:
             if not candidates:
                 break
             batch_recovered = 0
+            batch_failed = 0
             for row in candidates:
                 try:
                     result = await self._finalize_pending_brief_impl(row.brief_id, allow_llm=False)
@@ -1508,6 +1509,7 @@ class AnalystService:
                     raise
                 except Exception as exc:
                     failed_ids.add(row.brief_id)
+                    batch_failed += 1
                     logger.error(
                         "Startup sweep skipped pending brief %s (%s): %s",
                         row.brief_id,
@@ -1518,7 +1520,7 @@ class AnalystService:
                 if result is not None:
                     recovered += 1
                     batch_recovered += 1
-            if batch_recovered == 0:
+            if batch_recovered == 0 and batch_failed == 0:
                 break
         return recovered
 
