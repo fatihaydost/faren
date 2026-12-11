@@ -17,11 +17,14 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import TypeAdapter
 from pydantic.json_schema import models_json_schema
 
 from faren import __version__
+from faren.actions.mcp_client import McpClientManager
+from faren.actions.registry import ToolRegistry
 from faren.agent.analyst import AnalystService
 from faren.agent.health_canary import HealthCanary
 from faren.agent.repairer import RepairerService
@@ -60,6 +63,16 @@ from faren.api.dto import (
     LatestRunSummaryDTO,
     ManualSpecEditPayloadDTO,
     ManualSpecEditResponse,
+    McpDiscoveredToolDTO,
+    McpServerCreateRequest,
+    McpServerDeleteResponse,
+    McpServerDiscoverRequest,
+    McpServerDTO,
+    McpServersListResponse,
+    McpServerUpdateRequest,
+    McpToolCallDTO,
+    McpToolCallsListResponse,
+    McpToolTestRequest,
     ModelConfigRoleUpdateRequest,
     ModelConfigRoleUpdateResponse,
     ModelConfigsListResponse,
@@ -113,6 +126,7 @@ from faren.api.dto import (
     WorkspaceUsageResponse,
 )
 from faren.api.explore_router import create_explore_router
+from faren.api.mcp_router import create_mcp_router
 from faren.api.radars_router import create_radars_router
 from faren.api.security import (
     LocalhostGuardMiddleware,
@@ -187,6 +201,7 @@ from faren.storage.repositories import (
     AppSettingsRepository,
     AuditLogRepository,
     ExploreSessionRepository,
+    McpToolCallRepository,
     RadarBriefRepository,
     RepairAttemptRepository,
     RunEventRepository,
@@ -299,6 +314,16 @@ _API_DTO_MODELS: tuple[type[Any], ...] = (
     ModelConfigRoleUpdateResponse,
     PreferencesDTO,
     PreferencesUpdateRequest,
+    McpDiscoveredToolDTO,
+    McpServerDTO,
+    McpServersListResponse,
+    McpServerCreateRequest,
+    McpServerUpdateRequest,
+    McpServerDeleteResponse,
+    McpServerDiscoverRequest,
+    McpToolTestRequest,
+    McpToolCallDTO,
+    McpToolCallsListResponse,
 )
 
 
@@ -571,6 +596,7 @@ def create_app(
     analyst_service: AnalystService | None = None,
     analyst_llm: Any = _UNSET,
     enable_self_healing: bool | None = None,
+    mcp_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Create the Faren FastAPI app without opening SQLite or touching disk until lifespan start."""
     if (
@@ -1089,6 +1115,20 @@ def create_app(
                     event_bus=bus,
                     secrets_provider=redaction_registry.snapshot,
                 )
+                mcp_client = McpClientManager(
+                    policy=active_policy,
+                    secret_resolver=secret_resolver,
+                    secrets_provider=redaction_registry.snapshot,
+                    transport=mcp_transport,
+                    self_bind_port=valid_bind_port,
+                )
+                tool_registry = ToolRegistry(
+                    db=db,
+                    client=mcp_client,
+                    policy=active_policy,
+                    self_bind_port=valid_bind_port,
+                    secrets_provider=redaction_registry.snapshot,
+                )
                 radar_batch_service = RadarBatchService(
                     db=db,
                     executor=orchestrator,
@@ -1115,10 +1155,10 @@ def create_app(
                     secrets_provider=redaction_registry.snapshot,
                 )
 
-                # n6 + M5 S5: Startup-only 90-day retention pruning (preserves pending briefs).
+                # n6 + M5 S5 + M6a M5: Startup-only 90-day retention pruning.
                 retention_cutoff = datetime.now(UTC) - timedelta(days=DEFAULT_RETENTION_DAYS)
 
-                def _prune_retention(conn: sqlite3.Connection) -> tuple[int, int, int, int]:
+                def _prune_retention(conn: sqlite3.Connection) -> tuple[int, int, int, int, int]:
                     pruned_alerts = AlertRepository.prune_older_than(conn, cutoff=retention_cutoff)
                     pruned_briefs = RadarBriefRepository.prune_older_than(
                         conn, cutoff=retention_cutoff
@@ -1129,19 +1169,39 @@ def create_app(
                     pruned_audit = AuditLogRepository.prune_older_than(
                         conn, cutoff=retention_cutoff
                     )
-                    return pruned_briefs, pruned_alerts, pruned_run_events, pruned_audit
+                    pruned_mcp_calls = McpToolCallRepository.prune_older_than(
+                        conn, cutoff=retention_cutoff
+                    )
+                    return (
+                        pruned_briefs,
+                        pruned_alerts,
+                        pruned_run_events,
+                        pruned_audit,
+                        pruned_mcp_calls,
+                    )
 
-                pruned_briefs, pruned_alerts, pruned_events, pruned_audit = await db.run(
-                    _prune_retention
-                )
-                if pruned_briefs > 0 or pruned_alerts > 0 or pruned_events > 0 or pruned_audit > 0:
+                (
+                    pruned_briefs,
+                    pruned_alerts,
+                    pruned_events,
+                    pruned_audit,
+                    pruned_mcp_calls,
+                ) = await db.run(_prune_retention)
+                if (
+                    pruned_briefs > 0
+                    or pruned_alerts > 0
+                    or pruned_events > 0
+                    or pruned_audit > 0
+                    or pruned_mcp_calls > 0
+                ):
                     logger.info(
-                        "Pruned %d briefs, %d alerts, %d run_events, %d audit_log rows "
-                        "(> %d days) on startup",
+                        "Pruned %d briefs, %d alerts, %d run_events, %d audit_log, "
+                        "%d mcp_tool_calls rows (> %d days) on startup",
                         pruned_briefs,
                         pruned_alerts,
                         pruned_events,
                         pruned_audit,
+                        pruned_mcp_calls,
                         DEFAULT_RETENTION_DAYS,
                     )
 
@@ -1157,6 +1217,8 @@ def create_app(
                 fastapi_app.state.secret_store = secret_store
                 fastapi_app.state.redaction_registry = redaction_registry
                 fastapi_app.state.spec_manager = spec_manager
+                fastapi_app.state.mcp_client = mcp_client
+                fastapi_app.state.tool_registry = tool_registry
                 fastapi_app.state.model_config_lock = asyncio.Lock()
                 fastapi_app.state.openrouter_api_key = openrouter_api_key
                 fastapi_app.state.instance_lock = instance_lock
@@ -1311,6 +1373,8 @@ def create_app(
                             exc_info=True,
                         )
                 fastapi_app.state.explore_service = None
+                fastapi_app.state.tool_registry = None
+                fastapi_app.state.mcp_client = None
                 fastapi_app.state.spec_manager = None
                 fastapi_app.state.secret_store = None
                 fastapi_app.state.redaction_registry = None
@@ -1364,6 +1428,8 @@ def create_app(
     app.state.secret_store = None
     app.state.redaction_registry = None
     app.state.spec_manager = None
+    app.state.mcp_client = None
+    app.state.tool_registry = None
     app.state.model_config_lock = None
     app.state.openrouter_api_key = None
     app.state.instance_lock = None
@@ -1452,6 +1518,7 @@ def create_app(
     app.include_router(create_xray_router())
     app.include_router(create_radars_router())
     app.include_router(create_settings_router())
+    app.include_router(create_mcp_router())
 
     return app
 

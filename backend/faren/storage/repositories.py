@@ -65,6 +65,9 @@ AlertSeverity = Literal["high", "medium", "low"]
 FeedbackVote = Literal["up", "down"]
 AuditActor = Literal["user", "agent", "system"]
 AppLocale = Literal["tr", "en"]
+McpToolPolicy = Literal["disabled", "read_only", "require_approval"]
+McpToolInvocationKind = Literal["test", "read", "approved_action"]
+McpToolCallStatus = Literal["ok", "error", "timeout", "blocked"]
 
 UI_LOCALE_SETTING_KEY: str = "ui_locale"
 DEFAULT_UI_LOCALE: AppLocale = "tr"
@@ -72,6 +75,12 @@ RUN_EVENT_PAYLOAD_MAX_BYTES: int = 16_384
 AUDIT_LOG_DETAIL_MAX_BYTES: int = 8_192
 RUN_EVENTS_RETENTION_DAYS: int = 90
 AUDIT_LOG_RETENTION_DAYS: int = 90
+MCP_TOOL_CALLS_RETENTION_DAYS: int = 90
+MCP_TOOL_CALL_ARGS_MAX_BYTES: int = 8_192
+MCP_TOOL_CALL_RESULT_MAX_BYTES: int = 16_384
+MCP_TOOL_CALL_ERROR_MAX_BYTES: int = 1_024
+MCP_SERVER_LAST_ERROR_MAX_CHARS: int = 500
+MCP_SERVER_DISCOVERED_TOOLS_MAX_BYTES: int = 262_144
 
 DEFAULT_STALE_RUN_ERROR_MESSAGE: str = (
     "Run interrupted by unexpected process termination before completion"
@@ -4964,12 +4973,398 @@ class AppSettingsRepository:
         return locale
 
 
+class McpServerNameConflictError(Exception):
+    """Raised when an ``mcp_servers`` insert/update violates ``UNIQUE (name)``."""
+
+
+class McpServerRow(BaseModel):
+    """Persisted row in ``mcp_servers`` (M6a)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    server_id: str
+    name: str
+    transport: str = "streamable_http"
+    endpoint_url: str
+    auth_secret_name: str | None = None
+    auth_header_name: str = "Authorization"
+    auth_prefix: str = ""
+    enabled: bool = True
+    timeout_s: float = 15.0
+    discovered_tools_json: str = "[]"
+    tool_policies_json: str = "{}"
+    last_discovered_at: UtcDatetime | None = None
+    last_error: str | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_row(self) -> McpServerRow:
+        _require_non_blank(self.server_id, "server_id")
+        _require_non_blank(self.name, "name")
+        _require_non_blank(self.transport, "transport")
+        _require_non_blank(self.endpoint_url, "endpoint_url")
+        _require_non_blank(self.auth_header_name, "auth_header_name")
+        if self.auth_secret_name is not None:
+            _require_non_blank(self.auth_secret_name, "auth_secret_name")
+        if (
+            isinstance(self.timeout_s, bool)
+            or not math.isfinite(self.timeout_s)
+            or self.timeout_s < 1.0
+            or self.timeout_s > 60.0
+        ):
+            raise ValueError("timeout_s must be finite and within [1.0, 60.0]")
+        if len(self.discovered_tools_json.encode("utf-8")) > MCP_SERVER_DISCOVERED_TOOLS_MAX_BYTES:
+            raise ValueError(
+                f"discovered_tools_json exceeds {MCP_SERVER_DISCOVERED_TOOLS_MAX_BYTES} bytes"
+            )
+        if self.last_error is not None and len(self.last_error) > MCP_SERVER_LAST_ERROR_MAX_CHARS:
+            raise ValueError(f"last_error exceeds {MCP_SERVER_LAST_ERROR_MAX_CHARS} characters")
+        return self
+
+
+_MCP_SERVER_SELECT_COLUMNS: str = (
+    "server_id, name, transport, endpoint_url, auth_secret_name, auth_header_name, "
+    "auth_prefix, enabled, timeout_s, discovered_tools_json, tool_policies_json, "
+    "last_discovered_at, last_error, created_at, updated_at"
+)
+
+
+def _row_to_mcp_server(row: sqlite3.Row) -> McpServerRow:
+    return McpServerRow(
+        server_id=str(row["server_id"]),
+        name=str(row["name"]),
+        transport=str(row["transport"]),
+        endpoint_url=str(row["endpoint_url"]),
+        auth_secret_name=(
+            str(row["auth_secret_name"]) if row["auth_secret_name"] is not None else None
+        ),
+        auth_header_name=str(row["auth_header_name"]),
+        auth_prefix=str(row["auth_prefix"]),
+        enabled=bool(int(row["enabled"])),
+        timeout_s=float(row["timeout_s"]),
+        discovered_tools_json=str(row["discovered_tools_json"]),
+        tool_policies_json=str(row["tool_policies_json"]),
+        last_discovered_at=(
+            parse_sqlite_utc(str(row["last_discovered_at"]))
+            if row["last_discovered_at"] is not None
+            else None
+        ),
+        last_error=str(row["last_error"]) if row["last_error"] is not None else None,
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+        updated_at=parse_sqlite_utc(str(row["updated_at"])),
+    )
+
+
+class McpServerRepository:
+    """Transactional CRUD repository for ``mcp_servers`` (M6a)."""
+
+    @staticmethod
+    def create(conn: sqlite3.Connection, server: McpServerRow) -> McpServerRow:
+        """Insert a new MCP server row; raises ``McpServerNameConflictError`` on name conflict."""
+        validated = McpServerRow.model_validate(server.model_dump())
+        try:
+            conn.execute(
+                """
+                INSERT INTO mcp_servers (
+                    server_id,
+                    name,
+                    transport,
+                    endpoint_url,
+                    auth_secret_name,
+                    auth_header_name,
+                    auth_prefix,
+                    enabled,
+                    timeout_s,
+                    discovered_tools_json,
+                    tool_policies_json,
+                    last_discovered_at,
+                    last_error,
+                    created_at,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    validated.server_id,
+                    validated.name,
+                    validated.transport,
+                    validated.endpoint_url,
+                    validated.auth_secret_name,
+                    validated.auth_header_name,
+                    validated.auth_prefix,
+                    1 if validated.enabled else 0,
+                    validated.timeout_s,
+                    validated.discovered_tools_json,
+                    validated.tool_policies_json,
+                    (
+                        format_sqlite_utc(validated.last_discovered_at)
+                        if validated.last_discovered_at is not None
+                        else None
+                    ),
+                    validated.last_error,
+                    format_sqlite_utc(validated.created_at),
+                    format_sqlite_utc(validated.updated_at),
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "mcp_servers.name" in str(
+                exc
+            ) or "UNIQUE constraint failed: mcp_servers.name" in str(exc):
+                raise McpServerNameConflictError(
+                    f"MCP server name {validated.name!r} already exists"
+                ) from exc
+            raise
+        return validated
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, server_id: str) -> McpServerRow | None:
+        """Return ``McpServerRow`` for ``server_id``, or ``None`` if absent."""
+        _require_non_blank(server_id, "server_id")
+        row = conn.execute(
+            f"SELECT {_MCP_SERVER_SELECT_COLUMNS} FROM mcp_servers WHERE server_id = ?",
+            (server_id,),
+        ).fetchone()
+        return _row_to_mcp_server(row) if row is not None else None
+
+    @staticmethod
+    def get_by_name(conn: sqlite3.Connection, name: str) -> McpServerRow | None:
+        """Return ``McpServerRow`` matching exact ``name``, or ``None``."""
+        _require_non_blank(name, "name")
+        row = conn.execute(
+            f"SELECT {_MCP_SERVER_SELECT_COLUMNS} FROM mcp_servers WHERE name = ?",
+            (name,),
+        ).fetchone()
+        return _row_to_mcp_server(row) if row is not None else None
+
+    @staticmethod
+    def list_all(conn: sqlite3.Connection) -> list[McpServerRow]:
+        """List all registered MCP servers ordered by ``name ASC, server_id ASC``."""
+        rows = conn.execute(
+            f"SELECT {_MCP_SERVER_SELECT_COLUMNS} FROM mcp_servers ORDER BY name ASC, server_id ASC"
+        ).fetchall()
+        return [_row_to_mcp_server(row) for row in rows]
+
+    @staticmethod
+    def update(conn: sqlite3.Connection, server: McpServerRow) -> McpServerRow:
+        """Update an existing MCP server row; raises ``LookupError`` if missing."""
+        validated = McpServerRow.model_validate(server.model_dump())
+        try:
+            cursor = conn.execute(
+                """
+                UPDATE mcp_servers
+                SET name = ?,
+                    transport = ?,
+                    endpoint_url = ?,
+                    auth_secret_name = ?,
+                    auth_header_name = ?,
+                    auth_prefix = ?,
+                    enabled = ?,
+                    timeout_s = ?,
+                    discovered_tools_json = ?,
+                    tool_policies_json = ?,
+                    last_discovered_at = ?,
+                    last_error = ?,
+                    updated_at = ?
+                WHERE server_id = ?
+                """,
+                (
+                    validated.name,
+                    validated.transport,
+                    validated.endpoint_url,
+                    validated.auth_secret_name,
+                    validated.auth_header_name,
+                    validated.auth_prefix,
+                    1 if validated.enabled else 0,
+                    validated.timeout_s,
+                    validated.discovered_tools_json,
+                    validated.tool_policies_json,
+                    (
+                        format_sqlite_utc(validated.last_discovered_at)
+                        if validated.last_discovered_at is not None
+                        else None
+                    ),
+                    validated.last_error,
+                    format_sqlite_utc(validated.updated_at),
+                    validated.server_id,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "mcp_servers.name" in str(
+                exc
+            ) or "UNIQUE constraint failed: mcp_servers.name" in str(exc):
+                raise McpServerNameConflictError(
+                    f"MCP server name {validated.name!r} already exists"
+                ) from exc
+            raise
+        if cursor.rowcount == 0:
+            raise LookupError(f"McpServer not found: {validated.server_id}")
+        return validated
+
+    @staticmethod
+    def delete(conn: sqlite3.Connection, server_id: str) -> bool:
+        """Delete an MCP server row (cascades ``mcp_tool_calls``); returns True if deleted."""
+        _require_non_blank(server_id, "server_id")
+        cursor = conn.execute("DELETE FROM mcp_servers WHERE server_id = ?", (server_id,))
+        return int(cursor.rowcount) > 0
+
+
+class McpToolCallRow(BaseModel):
+    """Persisted bounded, redacted MCP tool call record in ``mcp_tool_calls`` (M6a)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    call_id: str
+    server_id: str
+    tool_name: str
+    invocation_kind: McpToolInvocationKind
+    args_json: str = "{}"
+    status: McpToolCallStatus
+    result_preview: str | None = None
+    error_message: str | None = None
+    duration_ms: int = 0
+    created_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_row(self) -> McpToolCallRow:
+        _require_non_blank(self.call_id, "call_id")
+        _require_non_blank(self.server_id, "server_id")
+        _require_non_blank(self.tool_name, "tool_name")
+        if isinstance(self.duration_ms, bool) or self.duration_ms < 0:
+            raise ValueError("duration_ms must be a non-negative integer")
+        if len(self.args_json.encode("utf-8")) > MCP_TOOL_CALL_ARGS_MAX_BYTES:
+            raise ValueError(f"args_json exceeds {MCP_TOOL_CALL_ARGS_MAX_BYTES} UTF-8 bytes")
+        if (
+            self.result_preview is not None
+            and len(self.result_preview.encode("utf-8")) > MCP_TOOL_CALL_RESULT_MAX_BYTES
+        ):
+            raise ValueError(f"result_preview exceeds {MCP_TOOL_CALL_RESULT_MAX_BYTES} UTF-8 bytes")
+        if (
+            self.error_message is not None
+            and len(self.error_message.encode("utf-8")) > MCP_TOOL_CALL_ERROR_MAX_BYTES
+        ):
+            raise ValueError(f"error_message exceeds {MCP_TOOL_CALL_ERROR_MAX_BYTES} UTF-8 bytes")
+        return self
+
+
+def _row_to_mcp_tool_call(row: sqlite3.Row) -> McpToolCallRow:
+    raw_kind = str(row["invocation_kind"])
+    kind: McpToolInvocationKind = (
+        "test" if raw_kind == "test" else ("read" if raw_kind == "read" else "approved_action")
+    )
+    raw_status = str(row["status"])
+    status: McpToolCallStatus = (
+        "ok"
+        if raw_status == "ok"
+        else (
+            "error"
+            if raw_status == "error"
+            else ("timeout" if raw_status == "timeout" else "blocked")
+        )
+    )
+    return McpToolCallRow(
+        call_id=str(row["call_id"]),
+        server_id=str(row["server_id"]),
+        tool_name=str(row["tool_name"]),
+        invocation_kind=kind,
+        args_json=str(row["args_json"]),
+        status=status,
+        result_preview=str(row["result_preview"]) if row["result_preview"] is not None else None,
+        error_message=str(row["error_message"]) if row["error_message"] is not None else None,
+        duration_ms=int(row["duration_ms"]),
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+    )
+
+
+class McpToolCallRepository:
+    """Transactional CRUD and retention repository for ``mcp_tool_calls`` (M6a)."""
+
+    @staticmethod
+    def insert(conn: sqlite3.Connection, call: McpToolCallRow) -> McpToolCallRow:
+        """Persist a bounded, redacted MCP tool call row."""
+        validated = McpToolCallRow.model_validate(call.model_dump())
+        conn.execute(
+            """
+            INSERT INTO mcp_tool_calls (
+                call_id,
+                server_id,
+                tool_name,
+                invocation_kind,
+                args_json,
+                status,
+                result_preview,
+                error_message,
+                duration_ms,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                validated.call_id,
+                validated.server_id,
+                validated.tool_name,
+                validated.invocation_kind,
+                validated.args_json,
+                validated.status,
+                validated.result_preview,
+                validated.error_message,
+                validated.duration_ms,
+                format_sqlite_utc(validated.created_at),
+            ),
+        )
+        return validated
+
+    @staticmethod
+    def list_for_server(
+        conn: sqlite3.Connection,
+        server_id: str,
+        *,
+        limit: int = 25,
+    ) -> list[McpToolCallRow]:
+        """List recent MCP tool calls for ``server_id`` newest-first (bounded ``1..100``)."""
+        _require_non_blank(server_id, "server_id")
+        if isinstance(limit, bool) or limit < 1 or limit > 100:
+            raise ValueError("limit must be an integer between 1 and 100")
+        rows = conn.execute(
+            """
+            SELECT
+                call_id,
+                server_id,
+                tool_name,
+                invocation_kind,
+                args_json,
+                status,
+                result_preview,
+                error_message,
+                duration_ms,
+                created_at
+            FROM mcp_tool_calls
+            WHERE server_id = ?
+            ORDER BY created_at DESC, call_id DESC
+            LIMIT ?
+            """,
+            (server_id, limit),
+        ).fetchall()
+        return [_row_to_mcp_tool_call(row) for row in rows]
+
+    @staticmethod
+    def prune_older_than(conn: sqlite3.Connection, *, cutoff: datetime) -> int:
+        """Delete ``mcp_tool_calls`` older than ``cutoff`` UTC (90-day startup retention)."""
+        cutoff_iso = format_sqlite_utc(validate_utc_datetime(cutoff))
+        cursor = conn.execute("DELETE FROM mcp_tool_calls WHERE created_at < ?", (cutoff_iso,))
+        return int(cursor.rowcount)
+
+
 __all__ = [
     "AUDIT_LOG_DETAIL_MAX_BYTES",
     "AUDIT_LOG_RETENTION_DAYS",
     "DEFAULT_STALE_EXPLORE_FAILURE_REASON",
     "DEFAULT_STALE_RUN_ERROR_MESSAGE",
     "DEFAULT_UI_LOCALE",
+    "MCP_SERVER_DISCOVERED_TOOLS_MAX_BYTES",
+    "MCP_SERVER_LAST_ERROR_MAX_CHARS",
+    "MCP_TOOL_CALLS_RETENTION_DAYS",
+    "MCP_TOOL_CALL_ARGS_MAX_BYTES",
+    "MCP_TOOL_CALL_ERROR_MAX_BYTES",
+    "MCP_TOOL_CALL_RESULT_MAX_BYTES",
     "RUN_EVENTS_RETENTION_DAYS",
     "RUN_EVENT_PAYLOAD_MAX_BYTES",
     "UI_LOCALE_SETTING_KEY",
@@ -4995,6 +5390,14 @@ __all__ = [
     "HealthCanaryOutcome",
     "InvalidCursorError",
     "LatestRunEventSummary",
+    "McpServerNameConflictError",
+    "McpServerRepository",
+    "McpServerRow",
+    "McpToolCallRepository",
+    "McpToolCallRow",
+    "McpToolCallStatus",
+    "McpToolInvocationKind",
+    "McpToolPolicy",
     "ProbationOutcome",
     "ProbationVerificationRepository",
     "ProbationVerificationRow",

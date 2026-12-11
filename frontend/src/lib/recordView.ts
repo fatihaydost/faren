@@ -1827,8 +1827,24 @@ export function formatSettingsErrorMessage(
   if (normalized.length > 0) {
     if (
       status === 409 &&
-      /referenced|in use|active.*source|source.*uses/i.test(normalized)
+      /referenced|in use|active.*source|source.*uses|mcp server/i.test(normalized)
     ) {
+      const hasMcp = /mcp server/i.test(normalized);
+      const hasSource = /source/i.test(normalized);
+      if (hasMcp && hasSource) {
+        return tx(
+          "Bu gizli anahtar etkin kaynaklar ve MCP sunucuları tarafından kullanılıyor; önce bağlamalarını kaldırın.",
+          "This secret is referenced by active sources and MCP servers; remove those bindings first.",
+          locale,
+        );
+      }
+      if (hasMcp) {
+        return tx(
+          "Bu gizli anahtar kayıtlı bir MCP sunucusu tarafından kullanılıyor; önce sunucunun bağlamasını kaldırın.",
+          "This secret is referenced by a registered MCP server; remove the binding from that server first.",
+          locale,
+        );
+      }
       return tx(
         "Bu gizli anahtar etkin bir kaynak tarafından kullanılıyor; önce kaynağın bağlamasını kaldırın.",
         "This secret is referenced by an active source; remove the binding from that source first.",
@@ -1874,6 +1890,111 @@ export function formatSettingsErrorMessage(
       return tx(
         "Her rol için en az bir etkin model hedefi gereklidir.",
         "At least one enabled model target is required for each role.",
+        locale,
+      );
+    }
+  }
+
+  return localizeApiErrorDetailTr(status, detail, fallback, locale);
+}
+
+/**
+ * Scoped error formatter for M6a MCP Server Registry, Discovery, and Tool Test APIs.
+ */
+export function formatMcpErrorMessage(
+  status: number | null,
+  detail: string | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string {
+  const normalized = normalizeErrorDetail(detail);
+  const fallback = tx(
+    "MCP sunucusu işlemi tamamlanamadı; ayarları kontrol edip tekrar deneyin.",
+    "Could not complete the MCP server operation; check your settings and try again.",
+    locale,
+  );
+
+  if (normalized.length > 0) {
+    if (status === 409 && /already exists|duplicate/i.test(normalized)) {
+      return tx(
+        "Bu adla kayıtlı bir MCP sunucusu zaten var.",
+        "An MCP server with this name already exists.",
+        locale,
+      );
+    }
+    if (status === 409 && /in progress|busy|endpoint_url changed/i.test(normalized)) {
+      return tx(
+        "Bu MCP sunucusunda başka bir işlem sürüyor; tamamlandığında yeniden deneyin.",
+        "Another operation is already in progress for this MCP server; try again once it finishes.",
+        locale,
+      );
+    }
+    if (status === 403 && /disabled|read_only|policy/i.test(normalized)) {
+      return tx(
+        "Bu araç yalnızca sunucu etkinken ve araç politikası 'Salt-okuma' iken test edilebilir.",
+        "This tool can only be tested when the server is enabled and the tool policy is set to Read-only.",
+        locale,
+      );
+    }
+    if (status === 404 && /tool.*not.*discovered/i.test(normalized)) {
+      return tx(
+        "Araç bu sunucuda bulunamadı; önce araçları yeniden keşfedin.",
+        "Tool was not found on this server; rediscover tools first.",
+        locale,
+      );
+    }
+    if (status === 404) {
+      return tx(
+        "MCP sunucusu bulunamadı.",
+        "MCP server was not found.",
+        locale,
+      );
+    }
+    if (status === 504 || /timed out|timeout/i.test(normalized)) {
+      return tx(
+        "MCP sunucusu zaman aşımına uğradı; yanıt süresini veya uç noktayı kontrol edin.",
+        "The MCP server timed out; check the timeout setting or endpoint.",
+        locale,
+      );
+    }
+    if (/redirect/i.test(normalized)) {
+      return tx(
+        "MCP sunucusu yönlendirme (3xx) döndürdü; güvenlik gereği yönlendirmeler engellenir.",
+        "The MCP server returned a redirect (3xx); redirects are blocked for safety.",
+        locale,
+      );
+    }
+    if (/allowed_domains|not authorized|secret.*not found|kind=|auth_header|auth_prefix/i.test(normalized)) {
+      return tx(
+        "Kimlik doğrulama gizli anahtarı bu MCP alan adı veya başlık türüyle uyumlu değil.",
+        "The selected authentication secret is not authorized for this MCP host or header kind.",
+        locale,
+      );
+    }
+    if (/endpoint_url|ssrf|private|loopback|https|userinfo|own loopback|localhost|scheme/i.test(normalized)) {
+      return tx(
+        "MCP uç noktası adresi güvenlik kuralları nedeniyle kabul edilmedi (uzak sunucular için HTTPS zorunludur).",
+        "The MCP endpoint URL was rejected by safety rules (HTTPS is required for remote servers).",
+        locale,
+      );
+    }
+    if (/tool_policies.*endpoint_url|unknown tool name/i.test(normalized)) {
+      return tx(
+        "Araç politikaları güncel keşfedilen araç listesiyle eşleşmiyor.",
+        "Tool policies do not match the currently discovered tools.",
+        locale,
+      );
+    }
+    if (/arguments.*exceed|json object|invalid mcp tool name/i.test(normalized)) {
+      return tx(
+        "Test argümanları geçerli bir JSON nesnesi olmalı ve 8 KB sınırını aşmamalıdır.",
+        "Test arguments must be a valid JSON object within the 8 KB limit.",
+        locale,
+      );
+    }
+    if (status === 502) {
+      return tx(
+        "MCP sunucusuna bağlanılamadı veya geçersiz yanıt alındı.",
+        "Could not connect to the MCP server or received an invalid response.",
         locale,
       );
     }

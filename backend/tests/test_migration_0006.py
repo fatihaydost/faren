@@ -124,8 +124,12 @@ def test_migration_0006_preserves_existing_sources_and_enforces_single_running_p
         conn.commit()
 
         applied = run_migrations(conn, migrations_dir=DEFAULT_MIGRATIONS_DIR)
-        assert applied == ["0006_repair_attempts.sql", "0007_m5_xray_secrets_audit.sql"]
-        assert get_schema_version(conn) == "0007_m5_xray_secrets_audit.sql"
+        assert applied == [
+            "0006_repair_attempts.sql",
+            "0007_m5_xray_secrets_audit.sql",
+            "0008_m6a_mcp_servers.sql",
+        ]
+        assert get_schema_version(conn) == "0008_m6a_mcp_servers.sql"
         assert run_migrations(conn, migrations_dir=DEFAULT_MIGRATIONS_DIR) == []
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []

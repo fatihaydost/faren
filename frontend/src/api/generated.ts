@@ -192,6 +192,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mcp-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Mcp Servers */
+        get: operations["list_mcp_servers_api_mcp_servers_get"];
+        put?: never;
+        /** Create Mcp Server */
+        post: operations["create_mcp_server_api_mcp_servers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp-servers/{server_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Mcp Server */
+        get: operations["get_mcp_server_api_mcp_servers__server_id__get"];
+        /** Update Mcp Server */
+        put: operations["update_mcp_server_api_mcp_servers__server_id__put"];
+        post?: never;
+        /** Delete Mcp Server */
+        delete: operations["delete_mcp_server_api_mcp_servers__server_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp-servers/{server_id}/calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Mcp Tool Calls */
+        get: operations["list_mcp_tool_calls_api_mcp_servers__server_id__calls_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp-servers/{server_id}/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discover Mcp Server Tools */
+        post: operations["discover_mcp_server_tools_api_mcp_servers__server_id__discover_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mcp-servers/{server_id}/tools/{tool_name}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test Mcp Tool */
+        post: operations["test_mcp_tool_api_mcp_servers__server_id__tools__tool_name__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/model-configs": {
         parameters: {
             query?: never;
@@ -1909,6 +1997,225 @@ export interface components {
             spec?: components["schemas"]["SourceSpecDetailDTO"] | null;
         };
         /**
+         * McpDiscoveredToolDTO
+         * @description Sanitized metadata for a discovered MCP tool.
+         */
+        McpDiscoveredToolDTO: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Input Schema */
+            input_schema?: {
+                [key: string]: unknown;
+            };
+            /** Name */
+            name: string;
+            /** Read Only Hint */
+            read_only_hint?: boolean | null;
+        };
+        /**
+         * McpServerCreateRequest
+         * @description Creation payload for ``POST /api/mcp-servers`` (remote Streamable HTTP only).
+         */
+        McpServerCreateRequest: {
+            /**
+             * Auth Header Name
+             * @default Authorization
+             */
+            auth_header_name: string;
+            /**
+             * Auth Prefix
+             * @default
+             */
+            auth_prefix: string;
+            /** Auth Secret Name */
+            auth_secret_name?: string | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Endpoint Url */
+            endpoint_url: string;
+            /** Name */
+            name: string;
+            /**
+             * Timeout S
+             * @default 15
+             */
+            timeout_s: number;
+            /**
+             * Transport
+             * @default streamable_http
+             * @constant
+             */
+            transport: "streamable_http";
+        };
+        /**
+         * McpServerDTO
+         * @description Registered Streamable HTTP MCP server with discovered tools and policies.
+         */
+        McpServerDTO: {
+            /**
+             * Auth Header Name
+             * @default Authorization
+             */
+            auth_header_name: string;
+            /**
+             * Auth Prefix
+             * @default
+             */
+            auth_prefix: string;
+            /** Auth Secret Name */
+            auth_secret_name?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Discovered Tools */
+            discovered_tools?: components["schemas"]["McpDiscoveredToolDTO"][];
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Endpoint Url */
+            endpoint_url: string;
+            /** Last Discovered At */
+            last_discovered_at?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+            /** Name */
+            name: string;
+            /** Server Id */
+            server_id: string;
+            /** Timeout S */
+            timeout_s: number;
+            /** Tool Policies */
+            tool_policies?: {
+                [key: string]: "disabled" | "read_only" | "require_approval";
+            };
+            /**
+             * Transport
+             * @default streamable_http
+             * @constant
+             */
+            transport: "streamable_http";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * McpServerDeleteResponse
+         * @description Response payload for ``DELETE /api/mcp-servers/{server_id}``.
+         */
+        McpServerDeleteResponse: {
+            /** Deleted */
+            deleted: boolean;
+            /** Server Id */
+            server_id: string;
+        };
+        /**
+         * McpServerDiscoverRequest
+         * @description Request payload for ``POST /api/mcp-servers/{server_id}/discover`` (accepts ``{}``).
+         */
+        McpServerDiscoverRequest: Record<string, never>;
+        /**
+         * McpServerUpdateRequest
+         * @description Partial/full update payload for ``PUT /api/mcp-servers/{server_id}``.
+         */
+        McpServerUpdateRequest: {
+            /** Auth Header Name */
+            auth_header_name?: string | null;
+            /** Auth Prefix */
+            auth_prefix?: string | null;
+            /** Auth Secret Name */
+            auth_secret_name?: string | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Endpoint Url */
+            endpoint_url?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Timeout S */
+            timeout_s?: number | null;
+            /** Tool Policies */
+            tool_policies?: {
+                [key: string]: "disabled" | "read_only" | "require_approval";
+            } | null;
+        };
+        /**
+         * McpServersListResponse
+         * @description Collection payload returned by ``GET /api/mcp-servers``.
+         */
+        McpServersListResponse: {
+            /** Items */
+            items: components["schemas"]["McpServerDTO"][];
+        };
+        /**
+         * McpToolCallDTO
+         * @description Persisted bounded, redacted MCP tool call audit record.
+         */
+        McpToolCallDTO: {
+            /**
+             * Args Json
+             * @default {}
+             */
+            args_json: string;
+            /** Call Id */
+            call_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Error Message */
+            error_message?: string | null;
+            /**
+             * Invocation Kind
+             * @enum {string}
+             */
+            invocation_kind: "test" | "read" | "approved_action";
+            /** Result Preview */
+            result_preview?: string | null;
+            /** Server Id */
+            server_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "error" | "timeout" | "blocked";
+            /** Tool Name */
+            tool_name: string;
+        };
+        /**
+         * McpToolCallsListResponse
+         * @description Collection payload returned by ``GET /api/mcp-servers/{server_id}/calls``.
+         */
+        McpToolCallsListResponse: {
+            /** Items */
+            items: components["schemas"]["McpToolCallDTO"][];
+            /** Server Id */
+            server_id: string;
+        };
+        /**
+         * McpToolTestRequest
+         * @description Request payload for ``POST /api/mcp-servers/{server_id}/tools/{tool_name}/test``.
+         */
+        McpToolTestRequest: {
+            /** Arguments */
+            arguments?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
          * ModelConfigRoleUpdateRequest
          * @description Request payload for ``PUT /api/model-configs/{role}``.
          */
@@ -2820,7 +3127,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "header" | "cookie";
+            kind: "header" | "cookie" | "mcp_token";
             /** Name */
             name: string;
             /** Value */
@@ -2852,9 +3159,11 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "header" | "cookie";
+            kind: "header" | "cookie" | "mcp_token";
             /** Name */
             name: string;
+            /** Referenced By Mcp Server Ids */
+            referenced_by_mcp_server_ids?: string[];
             /** Referenced By Source Ids */
             referenced_by_source_ids?: string[];
             /** Secret Id */
@@ -2873,7 +3182,7 @@ export interface components {
             /** Allowed Domains */
             allowed_domains?: string[] | null;
             /** Kind */
-            kind?: ("header" | "cookie") | null;
+            kind?: ("header" | "cookie" | "mcp_token") | null;
             /** Value */
             value?: string | null;
         };
@@ -4044,6 +4353,260 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    list_mcp_servers_api_mcp_servers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServersListResponse"];
+                };
+            };
+        };
+    };
+    create_mcp_server_api_mcp_servers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_mcp_server_api_mcp_servers__server_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_mcp_server_api_mcp_servers__server_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_mcp_server_api_mcp_servers__server_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDeleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_mcp_tool_calls_api_mcp_servers__server_id__calls_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpToolCallsListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    discover_mcp_server_tools_api_mcp_servers__server_id__discover_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServerDiscoverRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_mcp_tool_api_mcp_servers__server_id__tools__tool_name__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+                tool_name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpToolTestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpToolCallDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -58,6 +58,11 @@ Store domain-scoped Tier 1 HTTP authentication headers and cookies encrypted at 
 
 ![Settings view showing free-model guard, workspace token usage, and per-role failover chain](docs/screenshots/settings-secrets-models-en-light.png)
 
+### MCP Server Registry, Default-Deny Tool Policies & Read-Only Test Runner
+Register remote **Streamable HTTP** MCP servers under **Settings → MCP Servers** using encrypted domain-scoped `mcp_token` or `header` secrets. Discovered tools always default to **Disabled** regardless of server hints; only tools explicitly set to **Read-only** on an enabled server can be tested inline with redacted JSON arguments, bounded outputs, and recent call history.
+
+![Settings MCP Servers tab showing default-deny tool policies and a live read-only test run](docs/screenshots/settings-mcp-en-light.png)
+
 ### Responsive Mobile Cards
 Every view adapts cleanly to `360px` viewports with `>= 44px` touch targets, zero horizontal overflow, and a one-tap language switch.
 
@@ -73,7 +78,8 @@ Every view adapts cleanly to `360px` viewports with `>= 44px` touch targets, zer
 - **Default-Deny SSRF & Localhost Isolation:** Outbound fetches resolve DNS first, reject private/loopback/link-local/metadata IP ranges, and pin verified IPs with proper TLS SNI. The HTTP API binds strictly to loopback (`127.0.0.1` / `::1`) with Host and Origin validation.
 - **Prompt-Injection Defenses:** Untrusted page text is sanitized, URL-like text is stripped from LLM-generated brief prose, and clickable alert/brief links come exclusively from host-persisted validated record URLs (never model-invented URLs).
 - **Zero Surprise Spend:** Steady-state checks use `$0` LLM calls. By default, Faren enforces an OpenRouter `:free`-only allowlist and refuses paid models unless `FAREN_ALLOW_PAID_MODELS=1` is explicitly opted in, backed by a SQLite token budget ledger (`docs/adr/002-llm-router-patch-protocol.md`).
-- **Write-Only Encrypted Source Secrets:** Domain-scoped Tier 1 HTTP headers and cookies are encrypted with Fernet using a host-only `0600` key file (`~/.config/faren/master.key` or `FAREN_MASTER_KEY`), bound strictly on exact `(scheme, host, port)` matches, stripped on redirects across host/port/scheme boundaries, and dynamically redacted from logs, snapshots, and X-Ray events.
+- **Write-Only Encrypted Source & MCP Secrets:** Domain-scoped Tier 1 HTTP headers/cookies (`header`/`cookie`) and remote MCP auth tokens (`mcp_token`/`header`) are encrypted with Fernet using a host-only `0600` key file (`~/.config/faren/master.key` or `FAREN_MASTER_KEY`), partitioned strictly by resource type with transactional `409` reference integrity across both sources and MCP servers, stripped on redirects across host/port/scheme boundaries, and dynamically redacted from logs, snapshots, X-Ray events, and MCP tool call records.
+- **Safe Streamable HTTP MCP Client & Default-Deny Tool Policies:** Remote MCP servers run over a zero-dependency `httpx` JSON-RPC 2.0 Streamable HTTP client sharing Faren's pinned-IP SSRF transport (`follow_redirects=False`, remote HTTPS-only, single total timeout, `2 MiB` streaming cap, no arbitrary host `stdio` process spawning). Discovered tools default strictly to `disabled`, endpoint changes reset policies automatically, and only persisted `read_only` tools can be tested directly.
 
 ---
 
@@ -157,10 +163,11 @@ cd frontend && npm run typecheck && npm test && npm run build
 | **UI & Public Prep** | Bilingual `TR \| EN` interface, XDG `~/.config/faren/.env` + `FAREN_SECRETS_PATH`, live screenshots | Complete | CI + Brave/Firefox audit |
 | **M4b** | Acquisition tiers: sandboxed Playwright (`faren-browser`) + Host SSRF egress proxy, sandboxed `tier="pdf"`, `update_fetch_plan` | Complete | [M4b-live.md](docs/evals/M4b-live.md) |
 | **M5** | Agent X-Ray, `SourceSpec` diff/manual dry-run/rollback, Fernet-encrypted Secrets, bilingual `TR \| EN` Analyst & templates, live `model_configs`, UI/a11y polish | Complete | CI + Brave/Firefox audit + L4 Docker |
-| **M6** | MCP server integration, non-blocking HITL action approval queue, user-defined Skills | Planned | — |
+| **M6a** | MCP Server Registry, zero-dependency pinned-IP Streamable HTTP client, default-deny tool discovery & `read_only` test runner, `Settings → MCP` bilingual UI | Complete | CI + Brave/Firefox audit + loopback E2E |
+| **M6b** | Non-blocking HITL action approval queue (`PendingAction` + `action.pending` SSE), user-defined Skills CRUD & Analyst integration | Planned | — |
 | **M7** | Feedback-driven preference learning loop, Telegram notifications, template gallery, L5 evals | Planned | — |
 
-See [`STATUS.md`](STATUS.md) for detailed open follow-ups and test counts, [`docs/spec/architecture.md`](docs/spec/architecture.md) for the full technical specification (`v1.9`), and [`docs/adr/`](docs/adr/) for architecture decision records.
+See [`STATUS.md`](STATUS.md) for detailed open follow-ups and test counts, [`docs/spec/architecture.md`](docs/spec/architecture.md) for the full technical specification (`v2.0`), and [`docs/adr/`](docs/adr/) for architecture decision records.
 
 ---
 
