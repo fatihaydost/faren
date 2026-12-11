@@ -110,6 +110,8 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "RadarUpdateRequest",
         "RadarBatchStartResponse",
         "SourceScheduleUpdateRequest",
+        "SourceRebaselineRequest",
+        "SourceRebaselineResponse",
         "BriefItemScoreDTO",
         "BriefDTO",
         "BriefsListResponse",
@@ -136,6 +138,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "/api/sources/{source_id}/replay",
         "/api/sources/{source_id}/probation",
         "/api/sources/{source_id}/schedule",
+        "/api/sources/{source_id}/rebaseline",
         "/api/radars",
         "/api/radars/{radar_id}",
         "/api/radars/{radar_id}/run",
@@ -149,6 +152,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         assert expected_path in schema["paths"], f"Missing OpenAPI path {expected_path!r}"
     assert "delete" in schema["paths"]["/api/sources/{source_id}"]
     assert "patch" in schema["paths"]["/api/sources/{source_id}/schedule"]
+    assert "post" in schema["paths"]["/api/sources/{source_id}/rebaseline"]
     assert "post" in schema["paths"]["/api/radars"]
     assert "patch" in schema["paths"]["/api/radars/{radar_id}"]
     assert "delete" in schema["paths"]["/api/radars/{radar_id}"]

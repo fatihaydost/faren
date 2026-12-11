@@ -34,6 +34,7 @@ from faren.api.dto import (
     RecordsListResponse,
     RunTriggerResponse,
     SourceDetailDTO,
+    SourceRebaselineResponse,
     SourceSummaryDTO,
 )
 from faren.events import (
@@ -1282,3 +1283,125 @@ async def test_l4_ssrf_fixture_redirect_and_missing_allowlist_blocked(tmp_path: 
                 assert "loopback" in detail_c.last_error_message
                 assert detail_c.active_record_count == 0
                 assert detail_c.baseline_established is False
+
+
+@pytest.mark.fixture
+async def test_l4_v1_to_v3_keydrift_manual_rebaseline_recovers_with_zero_llm(
+    tmp_path: Path,
+) -> None:
+    """L4 fixture test: v1 -> v3_keydrift (needs_attention) -> POST /rebaseline -> healthy (0 LLM)."""  # noqa: E501
+    source_id = "src_l4_rebaseline"
+    db_path = tmp_path / "faren.db"
+    snapshot_dir = tmp_path / "snapshots"
+
+    async with start_fixture_server(initial_mode="v1", host="127.0.0.1", port=0) as fixture:
+        await _seed_fixture_source(
+            db_path,
+            source_id=source_id,
+            seed_url=f"{fixture.base_url}/announcements",
+        )
+        policy = FetchPolicy(dev_loopback_allow=frozenset({("127.0.0.1", fixture.port)}))
+
+        async with (
+            start_faren_server(
+                db_path=db_path,
+                fetch_policy=policy,
+                snapshot_dir=snapshot_dir,
+            ) as faren,
+            httpx.AsyncClient(trust_env=False, timeout=5.0) as client,
+            _open_live_sse(faren.base_url) as sse,
+        ):
+            # 1. Baseline v1 (6 active records SCH-2026-01..06, 0 LLM calls via ForbiddenLLM).
+            baseline = await _trigger_run(client, faren, source_id)
+            assert baseline.status == "ok"
+            assert baseline.records_extracted == 6
+            assert baseline.health_state == "healthy"
+            await sse.wait_for_run_finished(source_id=source_id, expected_run_id=baseline.run_id)
+
+            # 2. Switch fixture to v3_keydrift -> needs_attention (diff quarantined, 0 LLM calls).
+            await _set_fixture_mode(client, fixture, "v3_keydrift")
+            drift = await _trigger_run(client, faren, source_id)
+            assert drift.status == "needs_attention"
+            assert drift.health_state == "needs_attention"
+            assert drift.is_stale is True
+            await sse.wait_for_run_finished(source_id=source_id, expected_run_id=drift.run_id)
+
+            # 3. Invoke manual rebaseline over real TCP under ForbiddenLLM (0 LLM calls).
+            rebaseline_resp = await client.post(
+                f"{faren.base_url}/api/sources/{source_id}/rebaseline",
+                headers=faren.write_headers,
+                json={"confirm": True},
+            )
+            assert rebaseline_resp.status_code == 200, rebaseline_resp.text
+            rebased = SourceRebaselineResponse.model_validate(rebaseline_resp.json())
+            assert rebased.archived_count == 6
+            assert rebased.new_baseline_count == 6
+            assert rebased.source.health_state == "healthy"
+            assert rebased.source.is_stale is False
+            assert rebased.source.consecutive_suspect_runs == 0
+            assert rebased.source.active_record_count == 6
+            assert rebased.source.last_run_status == "ok"
+            assert rebased.source.last_error_message is None
+
+            # Verify live SSE received health.changed + run.finished for the rebaseline run.
+            rebased_finished_sse = await sse.wait_for_run_finished(
+                source_id=source_id,
+                expected_run_id=rebased.run_id,
+            )
+            assert rebased_finished_sse.payload.status == "ok"
+            assert rebased_finished_sse.payload.records_extracted == 6
+            assert rebased_finished_sse.payload.changes_detected == 0
+            assert rebased_finished_sse.payload.health_state == "healthy"
+            assert rebased_finished_sse.payload.is_stale is False
+
+            rebased_sse = sse.domain_events_for_run(rebased.run_id)
+            assert [evt.type for evt in rebased_sse] == ["health.changed", "run.finished"]
+            health_evt = rebased_sse[0]
+            assert isinstance(health_evt, HealthChangedEvent)
+            assert health_evt.payload.previous_state == "needs_attention"
+            assert health_evt.payload.new_state == "healthy"
+            assert health_evt.payload.reason == "manual_rebaseline"
+            assert health_evt.payload.consecutive_suspect_runs == 0
+
+            # Active records are now LEGACY-01..06; prior SCH-2026-01..06 archived as gone.
+            active_page = await _get_records(client, faren, source_id, status="active")
+            assert active_page.is_stale is False
+            assert active_page.total_count == 6
+            assert [rec.record_key for rec in active_page.records] == [
+                f"LEGACY-0{i}" for i in range(1, 7)
+            ]
+
+            gone_page = await _get_records(client, faren, source_id, status="gone")
+            assert gone_page.total_count == 6
+            assert [rec.record_key for rec in gone_page.records] == [
+                f"SCH-2026-0{i}" for i in range(1, 7)
+            ]
+
+            # Audit ChangeEvent(kind="incident", quarantined=False, reason="manual_rebaseline").
+            events_page = await _get_change_events(client, faren, source_id)
+            assert events_page.total_count == 2
+            rebased_evt = next(evt for evt in events_page.events if evt.run_id == rebased.run_id)
+            assert rebased_evt.kind == "incident"
+            assert rebased_evt.quarantined is False
+            assert rebased_evt.record_key is None
+            assert rebased_evt.after == {
+                "reason": "manual_rebaseline",
+                "archived_count": 6,
+                "new_baseline_count": 6,
+            }
+
+            # Zero briefs / zero alerts generated by manual rebaseline.
+            briefs_resp = await client.get(f"{faren.base_url}/api/briefs")
+            assert briefs_resp.status_code == 200
+            assert briefs_resp.json()["items"] == []
+            alerts_resp = await client.get(f"{faren.base_url}/api/alerts")
+            assert alerts_resp.status_code == 200
+            assert alerts_resp.json()["items"] == []
+
+            # Follow-up normal run on v3_keydrift stays healthy with 0 changes & 0 LLM calls.
+            followup = await _trigger_run(client, faren, source_id)
+            assert followup.status == "ok"
+            assert followup.records_extracted == 6
+            assert followup.changes_detected == 0
+            assert followup.health_state == "healthy"
+            assert followup.is_stale is False

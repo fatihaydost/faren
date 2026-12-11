@@ -3809,6 +3809,29 @@ class FeedbackRepository:
         cursor = conn.execute("DELETE FROM feedback WHERE source_id = ?", (source_id,))
         return cursor.rowcount
 
+    @staticmethod
+    def delete_for_source_keys(
+        conn: sqlite3.Connection,
+        source_id: str,
+        record_keys: Sequence[str],
+    ) -> int:
+        """Delete feedback rows matching ``(source_id, record_key)`` in bounded chunks (n1)."""
+        if isinstance(record_keys, (str, bytes, bytearray)):
+            raise TypeError("record_keys must be a sequence of strings, not str or bytes")
+        unique_keys = list(dict.fromkeys(record_keys))
+        if not unique_keys:
+            return 0
+        deleted = 0
+        for start in range(0, len(unique_keys), _DELETE_CHUNK_SIZE):
+            chunk = unique_keys[start : start + _DELETE_CHUNK_SIZE]
+            placeholders = ", ".join("?" for _ in chunk)
+            cursor = conn.execute(
+                f"DELETE FROM feedback WHERE source_id = ? AND record_key IN ({placeholders})",
+                [source_id, *chunk],
+            )
+            deleted += cursor.rowcount
+        return deleted
+
 
 __all__ = [
     "DEFAULT_STALE_EXPLORE_FAILURE_REASON",

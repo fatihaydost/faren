@@ -24,6 +24,8 @@ from faren.api.dto import (
     RunTriggerRequest,
     RunTriggerResponse,
     SourceDetailDTO,
+    SourceRebaselineRequest,
+    SourceRebaselineResponse,
     SourceScheduleUpdateRequest,
     SourceSummaryDTO,
 )
@@ -32,6 +34,10 @@ from faren.radar.models import HealthState
 from faren.sandbox.base import SandboxConfigurationError
 from faren.sources.models import SourceSpec
 from faren.sources.orchestrator import (
+    RebaselineConflictError,
+    RebaselineFetchError,
+    RebaselineSandboxUnavailableError,
+    RebaselineValidationError,
     RunAlreadyInProgressError,
     SourceNotFoundError,
     SourceNotReadyError,
@@ -496,6 +502,74 @@ def create_sources_router() -> APIRouter:
             health_state=health_state,
             is_stale=health_state != "healthy",
             duration_ms=run_result.duration_ms,
+        )
+
+    @router.post(
+        "/api/sources/{source_id}/rebaseline",
+        response_model=SourceRebaselineResponse,
+        responses={
+            404: {"description": "Source or active SourceSpec not found."},
+            409: {
+                "description": (
+                    "Source is in 'exploring' state, has no active SourceSpec, is undergoing "
+                    "repair, or already has an active run/rebaseline in progress."
+                )
+            },
+            422: {
+                "description": (
+                    "Confirmation missing/false, or live rebaseline extraction failed "
+                    "schema, min_records, or min_fill_rate validation."
+                )
+            },
+            502: {"description": "Live fetch failed during manual rebaseline."},
+            503: {
+                "description": (
+                    "Sandbox runner is misconfigured or unavailable for this extractor."
+                )
+            },
+        },
+    )
+    async def rebaseline_source(
+        source_id: str,
+        body: SourceRebaselineRequest,
+        request: Request,
+    ) -> SourceRebaselineResponse:
+        _ = body
+        db = _require_db(request)
+        orchestrator = _require_orchestrator(request)
+
+        try:
+            rebaseline_result = await orchestrator.rebaseline_source(source_id)
+        except SourceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (
+            SourceNotReadyError,
+            RunAlreadyInProgressError,
+            RebaselineConflictError,
+        ) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except RebaselineValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RebaselineFetchError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except (SandboxConfigurationError, RebaselineSandboxUnavailableError) as exc:
+            detail = str(exc).strip() or "Sandbox runner is not configured or unavailable"
+            raise HTTPException(status_code=503, detail=detail) from exc
+
+        def _load_detail(conn: sqlite3.Connection) -> SourceDetailDTO | None:
+            latest = SourceRepository.get(conn, rebaseline_result.source.source_id)
+            source_row = latest if latest is not None else rebaseline_result.source
+            return build_source_detail_dto(conn, source_row)
+
+        source_detail = await db.run(_load_detail)
+        if source_detail is None:
+            raise HTTPException(status_code=404, detail=f"Source not found: {source_id!r}")
+
+        return SourceRebaselineResponse(
+            source=source_detail,
+            run_id=rebaseline_result.run_id,
+            archived_count=rebaseline_result.archived_count,
+            new_baseline_count=rebaseline_result.new_baseline_count,
         )
 
     @router.patch(

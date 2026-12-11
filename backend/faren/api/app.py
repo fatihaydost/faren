@@ -72,6 +72,8 @@ from faren.api.dto import (
     RunTriggerResponse,
     SandboxImagePinSource,
     SourceDetailDTO,
+    SourceRebaselineRequest,
+    SourceRebaselineResponse,
     SourceScheduleUpdateRequest,
     SourceSummaryDTO,
 )
@@ -167,6 +169,8 @@ _API_DTO_MODELS: tuple[type[Any], ...] = (
     ProbationVerificationDTO,
     SourceSummaryDTO,
     SourceDetailDTO,
+    SourceRebaselineRequest,
+    SourceRebaselineResponse,
     SourceScheduleUpdateRequest,
     RecordDTO,
     RecordsListResponse,

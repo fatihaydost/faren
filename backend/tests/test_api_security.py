@@ -852,3 +852,92 @@ async def test_m3_mutating_routes_enforce_localhost_write_guard(tmp_path: Path) 
                 f"{method} {path} -> {allowed.status_code}"
             )
             assert not any(k.lower().startswith("access-control-allow-") for k in allowed.headers)
+
+
+async def test_m4a_rebaseline_route_enforces_localhost_write_guard(tmp_path: Path) -> None:
+    """POST /api/sources/{id}/rebaseline enforces Host/Origin/Content-Type write guards."""
+    app = create_app(db_path=tmp_path / "m4a_rebaseline_guard.db")
+    path = "/api/sources/src_missing/rebaseline"
+    body = b'{"confirm":true}'
+
+    async with _lifespan_client(app) as client:
+        spoofed_host = await client.post(
+            path,
+            headers={
+                "Host": "evil.example",
+                "Origin": "http://127.0.0.1:5173",
+                "Content-Type": "application/json",
+            },
+            content=body,
+        )
+        assert spoofed_host.status_code == 403
+        assert not any(k.lower().startswith("access-control-allow-") for k in spoofed_host.headers)
+
+        no_origin = await client.post(
+            path,
+            headers={"Sec-Fetch-Site": "same-site", "Content-Type": "application/json"},
+            content=body,
+        )
+        assert no_origin.status_code == 403
+        assert not any(k.lower().startswith("access-control-allow-") for k in no_origin.headers)
+
+        foreign_origin = await client.post(
+            path,
+            headers={"Origin": "http://evil.example", "Content-Type": "application/json"},
+            content=body,
+        )
+        assert foreign_origin.status_code == 403
+        assert not any(
+            k.lower().startswith("access-control-allow-") for k in foreign_origin.headers
+        )
+
+        cross_site = await client.post(
+            path,
+            headers={
+                "Origin": "http://127.0.0.1:5173",
+                "Sec-Fetch-Site": "cross-site",
+                "Content-Type": "application/json",
+            },
+            content=body,
+        )
+        assert cross_site.status_code == 403
+
+        no_ct = await client.post(
+            path,
+            headers={"Origin": "http://127.0.0.1:5173"},
+            content=body,
+        )
+        assert no_ct.status_code == 415
+        assert not any(k.lower().startswith("access-control-allow-") for k in no_ct.headers)
+
+        bad_ct = await client.post(
+            path,
+            headers={"Origin": "http://127.0.0.1:5173", "Content-Type": "text/plain"},
+            content=body,
+        )
+        assert bad_ct.status_code == 415
+        assert not any(k.lower().startswith("access-control-allow-") for k in bad_ct.headers)
+
+        # Valid Origin + JSON passes middleware and reaches the rebaseline handler.
+        allowed = await client.post(
+            path,
+            headers={
+                "Origin": "http://127.0.0.1:5173",
+                "Content-Type": "application/json",
+            },
+            content=body,
+        )
+        assert allowed.status_code == 404
+        assert "Source not found" in allowed.json()["detail"]
+        assert not any(k.lower().startswith("access-control-allow-") for k in allowed.headers)
+
+        # Missing/false confirm reaches Pydantic validation (422) after passing write guard.
+        unconfirmed = await client.post(
+            path,
+            headers={
+                "Origin": "http://127.0.0.1:5173",
+                "Content-Type": "application/json",
+            },
+            content=b'{"confirm":false}',
+        )
+        assert unconfirmed.status_code == 422
