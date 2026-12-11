@@ -409,6 +409,7 @@ class HealthCanary:
         *,
         sandbox_runner: SandboxRunner | None = None,
         secrets: Sequence[str] = (),
+        secrets_provider: Callable[[], Sequence[str]] | None = None,
         now: Callable[[], datetime] | None = None,
         max_llm_calls_per_day: int = HEALTH_CANARY_MAX_LLM_CALLS_PER_DAY,
         call_deadline_s: float = HEALTH_CANARY_CALL_DEADLINE_S,
@@ -427,15 +428,27 @@ class HealthCanary:
         self._db = db
         self._sandbox_runner: SandboxRunner | None = sandbox_runner
         self._secrets: tuple[str, ...] = tuple(secrets)
+        self._secrets_provider = secrets_provider
         self._now: Callable[[], datetime] = now if now is not None else lambda: datetime.now(UTC)
         self._max_llm_calls_per_day = _require_int_at_least(
             max_llm_calls_per_day, 0, "max_llm_calls_per_day"
         )
         self._call_deadline_s = float(call_deadline_s)
 
+    def _active_secrets(self) -> tuple[str, ...]:
+        if self._secrets_provider is None:
+            return self._secrets
+        try:
+            dynamic = tuple(self._secrets_provider())
+        except Exception:
+            return self._secrets
+        if not dynamic:
+            return self._secrets
+        return tuple(dict.fromkeys((*self._secrets, *dynamic)))
+
     def _clean_detail(self, text: str) -> str:
         return sanitize_single_line_summary(
-            text, secrets=self._secrets, max_chars=_MAX_DETAIL_CHARS
+            text, secrets=self._active_secrets(), max_chars=_MAX_DETAIL_CHARS
         )
 
     async def evaluate(
@@ -628,7 +641,7 @@ class HealthCanary:
                     schema=schema,
                     extracted_count=extracted,
                     cleaned_dom=snapshot.cleaned_dom,
-                    secrets=self._secrets,
+                    secrets=self._active_secrets(),
                     xhr_context=snapshot.xhr_context,
                     has_script_tags=snapshot.has_script_tags,
                 ),
@@ -663,7 +676,7 @@ class HealthCanary:
         estimated = verdict.estimated_item_count
         grounded = _count_grounded_evidence(verdict.sample_evidence, snapshot.cleaned_dom)
         reason = sanitize_single_line_summary(
-            verdict.reason, secrets=self._secrets, max_chars=_MAX_REASON_CHARS
+            verdict.reason, secrets=self._active_secrets(), max_chars=_MAX_REASON_CHARS
         )
 
         def _result(outcome: HealthCanaryOutcome, detail: str) -> HealthCanaryResult:

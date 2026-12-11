@@ -31,7 +31,13 @@ from faren.agent.dom_inspector import (
     wrap_untrusted_snapshot,
 )
 from faren.agent.models import sanitize_single_line_summary
-from faren.events import EventPublisher, SSEEvent, make_analyst_completed_event
+from faren.events import (
+    AnalystCompletedEvent,
+    EventPublisher,
+    SSEEvent,
+    make_analyst_completed_event,
+    persist_sse_event_in_tx,
+)
 from faren.ids import new_ulid
 from faren.llm.guards import estimate_messages_tokens
 from faren.llm.model_config import PaidModelNotAllowedError
@@ -1390,7 +1396,7 @@ class AnalystService:
         llm_calls: int,
         total_tokens: int,
         secrets: Sequence[str] | None = None,
-    ) -> tuple[RadarBriefRow, AlertRow] | None:
+    ) -> tuple[RadarBriefRow, AlertRow, AnalystCompletedEvent] | None:
         active_secrets = self._active_secrets() if secrets is None else secrets
         brief = context.brief
         now = self._now()
@@ -1430,7 +1436,9 @@ class AnalystService:
         final_source_ids = sorted(set(brief.source_ids) | {evt.source_id for evt in context.events})
         serialized_items = [item.model_dump(mode="json") for item in final_items]
 
-        def _commit_tx(conn: sqlite3.Connection) -> tuple[RadarBriefRow, AlertRow] | None:
+        def _commit_tx(
+            conn: sqlite3.Connection,
+        ) -> tuple[RadarBriefRow, AlertRow, AnalystCompletedEvent] | None:
             finalized = RadarBriefRepository.finalize_pending(
                 conn,
                 brief.brief_id,
@@ -1449,7 +1457,21 @@ class AnalystService:
                 conn,
                 alert_row.model_copy(update={"run_id": finalized.run_id}),
             )
-            return finalized, persisted_alert
+            analyst_event = make_analyst_completed_event(
+                brief_id=finalized.brief_id,
+                alert_id=persisted_alert.alert_id,
+                status=final_status,
+                headline=finalized.headline,
+                item_count=len(final_items),
+                llm_calls=llm_calls,
+                total_tokens=total_tokens,
+                radar_id=finalized.radar_id,
+                source_id=finalized.source_id,
+                run_id=finalized.run_id,
+                now=now,
+            )
+            persist_sse_event_in_tx(conn, analyst_event, secrets=active_secrets)
+            return finalized, persisted_alert, analyst_event
 
         return await self._db.run(_commit_tx)
 
@@ -1661,24 +1683,10 @@ class AnalystService:
         if committed is None:
             return None
 
-        finalized_brief, persisted_alert = committed
+        finalized_brief, persisted_alert, analyst_event = committed
 
-        # Commit-before-publish (§3.9): publish analyst.completed ONLY after SQLite commit!
-        self._safe_publish(
-            make_analyst_completed_event(
-                brief_id=finalized_brief.brief_id,
-                alert_id=persisted_alert.alert_id,
-                status=final_status,
-                headline=finalized_brief.headline,
-                item_count=len(final_items),
-                llm_calls=llm_calls,
-                total_tokens=total_tokens,
-                radar_id=finalized_brief.radar_id,
-                source_id=finalized_brief.source_id,
-                run_id=finalized_brief.run_id,
-                now=self._now(),
-            )
-        )
+        # Commit-before-publish (§3.9, M5 C6): publish the exact persisted event post-commit!
+        self._safe_publish(analyst_event)
         return AnalystResult(
             brief=finalized_brief,
             alert=persisted_alert,
