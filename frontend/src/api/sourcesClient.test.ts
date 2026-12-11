@@ -1699,7 +1699,7 @@ describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedul
     await expect(triggerRadarRun("")).rejects.toThrow(/radarId/i);
   });
 
-  it("updateSourceSchedule sends PATCH /api/sources/{id}/schedule and surfaces 409 conflicts", async () => {
+  it("updateSourceSchedule sends PATCH /api/sources/{id}/schedule, distinguishes omitted radar_id vs explicit null, and surfaces 409 conflicts", async () => {
     const controller = new AbortController();
     const payload: SourceScheduleUpdateRequest = {
       schedule_enabled: true,
@@ -1714,10 +1714,19 @@ describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedul
       radar_id: "rad_01",
       next_run_at: "2026-12-10T10:00:00Z",
     });
+    const detachedExpected = makeSourceDetail({
+      schedule_enabled: true,
+      schedule_interval_s: 1800,
+      notify_on_gone: false,
+      radar_id: null,
+      next_run_at: "2026-12-10T10:00:00Z",
+    });
 
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(makeJsonResponse(expected, 200))
+      .mockResolvedValueOnce(makeJsonResponse(expected, 200))
+      .mockResolvedValueOnce(makeJsonResponse(detachedExpected, 200))
       .mockResolvedValueOnce(
         makeJsonResponse({ detail: "Radar batch running" }, 409, "Conflict"),
       );
@@ -1741,6 +1750,42 @@ describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedul
       },
     );
 
+    // Omitting radar_id must NOT serialize a radar_id key (keeps existing membership untouched)
+    await expect(
+      updateSourceSchedule("src_alpha", { schedule_enabled: true }),
+    ).resolves.toEqual(expected);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/sources/src_alpha/schedule",
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: '{"schedule_enabled":true}',
+        cache: "no-store",
+      },
+    );
+
+    // Explicit radar_id: null MUST serialize {"radar_id":null} to detach source from Radar
+    await expect(
+      updateSourceSchedule("src_alpha", { radar_id: null }),
+    ).resolves.toEqual(detachedExpected);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      "/api/sources/src_alpha/schedule",
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: '{"radar_id":null}',
+        cache: "no-store",
+      },
+    );
+
     await expect(
       updateSourceSchedule("src_alpha", { radar_id: null }),
     ).rejects.toMatchObject({
@@ -1751,7 +1796,7 @@ describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedul
     });
   });
 
-  it("fetchBriefs encodes query params, accepts pending empty headlines, and rejects unsafe item URLs", async () => {
+  it("fetchBriefs encodes query params, degrades unsafe item URLs to null instead of failing, and rejects non-string URLs", async () => {
     const controller = new AbortController();
     const expected: BriefsListResponse = {
       items: [
@@ -1770,14 +1815,29 @@ describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedul
       ],
       next_cursor: "cur_b2",
     };
+    const degradedBrief = makeBrief({
+      brief_id: "brf_unsafe_url",
+      items: [
+        makeBriefItem({ record_key: "ann-01", url: "javascript:alert(1)" }),
+        makeBriefItem({ record_key: "ann-02", url: "https://example.edu.tr/burs/ann-02" }),
+      ],
+    });
+    const radarWithUnsafeBriefUrl = makeRadarDetail({
+      recent_briefs: [degradedBrief],
+    });
+
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(makeJsonResponse(expected, 200))
       .mockResolvedValueOnce(
+        makeJsonResponse({ items: [degradedBrief], next_cursor: null }, 200),
+      )
+      .mockResolvedValueOnce(makeJsonResponse(radarWithUnsafeBriefUrl, 200))
+      .mockResolvedValueOnce(
         makeJsonResponse({
           items: [
             makeBrief({
-              items: [makeBriefItem({ url: "javascript:alert(1)" })],
+              items: [{ ...makeBriefItem(), url: 123 as unknown as string }],
             }),
           ],
           next_cursor: null,
@@ -1807,10 +1867,23 @@ describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedul
       },
     );
 
+    const parsedDegraded = await fetchBriefs();
+    expect(parsedDegraded.items).toHaveLength(1);
+    expect(parsedDegraded.items[0]?.items[0]?.url).toBeNull();
+    expect(parsedDegraded.items[0]?.items[1]?.url).toBe(
+      "https://example.edu.tr/burs/ann-02",
+    );
+
+    const parsedRadarDetail = await fetchRadarDetail("rad_01");
+    expect(parsedRadarDetail.recent_briefs[0]?.items[0]?.url).toBeNull();
+    expect(parsedRadarDetail.recent_briefs[0]?.items[1]?.url).toBe(
+      "https://example.edu.tr/burs/ann-02",
+    );
+
     await expect(fetchBriefs()).rejects.toThrow(ApiError);
   });
 
-  it("fetchAlerts, markAlertRead, and markAllAlertsRead handle cursor pagination, unread_only, bodyless POST '{}', and reject unsafe alert links", async () => {
+  it("fetchAlerts, markAlertRead, and markAllAlertsRead handle cursor pagination, unread_only, bodyless POST '{}', and drop unsafe alert links gracefully", async () => {
     const controller = new AbortController();
     const listResp: AlertsListResponse = {
       items: [makeAlert()],
@@ -1822,6 +1895,10 @@ describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedul
       updated_count: 3,
       unread_count: 0,
     };
+    const safeLink = makeAlertLink({
+      record_key: "ann-safe",
+      url: "https://example.edu.tr/burs/ann-safe",
+    });
 
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -1833,7 +1910,22 @@ describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedul
         makeJsonResponse({
           items: [
             makeAlert({
-              links: [makeAlertLink({ url: "data:text/html,<script>" })],
+              links: [
+                makeAlertLink({ url: "data:text/html,<script>" }),
+                safeLink,
+                makeAlertLink({ url: "http://bad host/with spaces" }),
+              ],
+            }),
+          ],
+          unread_count: 1,
+          next_cursor: null,
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          items: [
+            makeAlert({
+              links: [{ ...makeAlertLink(), url: 42 as unknown as string }],
             }),
           ],
           unread_count: 1,
@@ -1907,6 +1999,11 @@ describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedul
       cache: "no-store",
     });
 
+    const parsedDegradedAlerts = await fetchAlerts();
+    expect(parsedDegradedAlerts.items).toHaveLength(1);
+    expect(parsedDegradedAlerts.items[0]?.links).toEqual([safeLink]);
+
+    // Non-string malformed link url still fails validation
     await expect(fetchAlerts()).rejects.toThrow(ApiError);
     await expect(markAlertRead("  ")).rejects.toThrow(/alertId/i);
   });

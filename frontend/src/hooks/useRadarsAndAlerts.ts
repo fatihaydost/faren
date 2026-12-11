@@ -299,6 +299,16 @@ function setsEqual(
   return true;
 }
 
+function buildFeedbackMap(
+  items: readonly FeedbackDTO[],
+): Readonly<Record<string, FeedbackDTO>> {
+  const next: Record<string, FeedbackDTO> = {};
+  for (const item of items) {
+    next[makeFeedbackKey(item.source_id, item.record_key)] = item;
+  }
+  return next;
+}
+
 /**
  * Companion M3 hook (D6) managing multi-source Radars, Analyst Briefs,
  * cursor-paginated Web Alerts, per-record Feedback votes, schedule updates,
@@ -400,11 +410,20 @@ export function useRadarsAndAlerts(
   const activeSourceIdRef = useRef<string | null>(normalizedActiveSourceId);
   activeSourceIdRef.current = normalizedActiveSourceId;
   const selectedRadarIdRef = useRef<string | null>(initialSelectedRadarId);
+  const radarDetailRef = useRef<RadarDetailDTO | null>(null);
   const alertsRef = useRef<readonly AlertDTO[]>([]);
   const alertsNextCursorRef = useRef<string | null>(null);
+  const unreadAlertCountRef = useRef(0);
   const alertsUnreadOnlyRef = useRef(false);
   const alertsRadarFilterRef = useRef<string | null>(null);
   const isLoadingMoreAlertsRef = useRef(false);
+  const sourceFeedbackMapRef = useRef<Readonly<Record<string, FeedbackDTO>>>(
+    {},
+  );
+  const radarFeedbackMapRef = useRef<Readonly<Record<string, FeedbackDTO>>>({});
+  const inFlightAlertReadsRef = useRef<Map<string, Promise<AlertDTO | null>>>(
+    new Map(),
+  );
 
   // Monotonic sequence counters
   const radarsSeqRef = useRef(0);
@@ -443,35 +462,43 @@ export function useRadarsAndAlerts(
     [],
   );
 
-  const mergeFeedbackItems = useCallback(
-    (items: readonly FeedbackDTO[]): void => {
-      if (!mountedRef.current || items.length === 0) {
-        return;
-      }
-      setFeedbackByKey((prev) => {
-        const next: Record<string, FeedbackDTO> = { ...prev };
-        for (const item of items) {
-          next[makeFeedbackKey(item.source_id, item.record_key)] = item;
-        }
-        return next;
-      });
-    },
-    [],
-  );
+  const syncFeedbackByKey = useCallback((): void => {
+    if (!mountedRef.current) {
+      return;
+    }
+    setFeedbackByKey({
+      ...radarFeedbackMapRef.current,
+      ...sourceFeedbackMapRef.current,
+    });
+  }, []);
+
+  const clearSourceFeedbackScope = useCallback((): void => {
+    sourceFeedbackControllerRef.current?.abort();
+    sourceFeedbackControllerRef.current = null;
+    sourceFeedbackSeqRef.current += 1;
+    sourceFeedbackMapRef.current = {};
+    syncFeedbackByKey();
+  }, [syncFeedbackByKey]);
+
+  const clearRadarFeedbackScope = useCallback((): void => {
+    radarFeedbackControllerRef.current?.abort();
+    radarFeedbackControllerRef.current = null;
+    radarFeedbackSeqRef.current += 1;
+    radarFeedbackMapRef.current = {};
+    syncFeedbackByKey();
+  }, [syncFeedbackByKey]);
 
   const loadFeedbackScope = useCallback(
-    async (scope: {
-      readonly sourceId?: string | null;
-      readonly radarId?: string | null;
-    }): Promise<void> => {
+    async (
+      scope:
+        | { readonly kind: "source"; readonly sourceId: string }
+        | { readonly kind: "radar"; readonly radarId: string },
+    ): Promise<void> => {
       if (!mountedRef.current) {
         return;
       }
-      if (!scope.sourceId && !scope.radarId) {
-        return;
-      }
 
-      const isSourceScope = Boolean(scope.sourceId);
+      const isSourceScope = scope.kind === "source";
       const controllerRef = isSourceScope
         ? sourceFeedbackControllerRef
         : radarFeedbackControllerRef;
@@ -482,26 +509,38 @@ export function useRadarsAndAlerts(
       controllerRef.current = controller;
       const seq = ++seqRef.current;
 
+      const isCurrentScope = (): boolean =>
+        scope.kind === "source"
+          ? activeSourceIdRef.current === scope.sourceId
+          : selectedRadarIdRef.current === scope.radarId;
+
       try {
         const response = await clientRef.current.fetchFeedback(
-          {
-            ...(scope.sourceId ? { sourceId: scope.sourceId } : {}),
-            ...(scope.radarId ? { radarId: scope.radarId } : {}),
-          },
+          scope.kind === "source"
+            ? { sourceId: scope.sourceId }
+            : { radarId: scope.radarId },
           controller.signal,
         );
         if (
           !mountedRef.current ||
           controller.signal.aborted ||
-          seq !== seqRef.current
+          seq !== seqRef.current ||
+          !isCurrentScope()
         ) {
           return;
         }
-        mergeFeedbackItems(response.items);
+        const scopedMap = buildFeedbackMap(response.items);
+        if (scope.kind === "source") {
+          sourceFeedbackMapRef.current = scopedMap;
+        } else {
+          radarFeedbackMapRef.current = scopedMap;
+        }
+        syncFeedbackByKey();
       } catch (err: unknown) {
         if (
           !mountedRef.current ||
           seq !== seqRef.current ||
+          !isCurrentScope() ||
           isAbortError(err, controller.signal)
         ) {
           return;
@@ -513,7 +552,7 @@ export function useRadarsAndAlerts(
         }
       }
     },
-    [mergeFeedbackItems],
+    [syncFeedbackByKey],
   );
 
   const refreshRadars = useCallback(async (): Promise<void> => {
@@ -576,6 +615,7 @@ export function useRadarsAndAlerts(
       const seq = ++radarDetailSeqRef.current;
 
       if (radarId === null) {
+        radarDetailRef.current = null;
         setRadarDetail(null);
         setRadarDetailError(null);
         setRadarDetailLoading(false);
@@ -599,6 +639,7 @@ export function useRadarsAndAlerts(
         ) {
           return;
         }
+        radarDetailRef.current = detail;
         setRadarDetail(detail);
         setRadarDetailError(null);
       } catch (err: unknown) {
@@ -741,6 +782,7 @@ export function useRadarsAndAlerts(
         }
         alertsRef.current = response.items;
         alertsNextCursorRef.current = response.next_cursor ?? null;
+        unreadAlertCountRef.current = response.unread_count;
         setAlerts(response.items);
         setAlertsNextCursor(response.next_cursor ?? null);
         setUnreadAlertCount(response.unread_count);
@@ -779,13 +821,22 @@ export function useRadarsAndAlerts(
   }, [loadSourceBriefsForId]);
 
   const refreshAll = useCallback(async (): Promise<void> => {
+    const currentSourceId = activeSourceIdRef.current;
+    const currentRadarId = selectedRadarIdRef.current;
     await Promise.all([
       refreshRadars(),
       refreshAlerts(),
-      loadSourceBriefsForId(activeSourceIdRef.current),
-      loadRadarDetailForId(selectedRadarIdRef.current),
+      loadSourceBriefsForId(currentSourceId),
+      loadRadarDetailForId(currentRadarId),
+      currentSourceId !== null
+        ? loadFeedbackScope({ kind: "source", sourceId: currentSourceId })
+        : Promise.resolve(),
+      currentRadarId !== null
+        ? loadFeedbackScope({ kind: "radar", radarId: currentRadarId })
+        : Promise.resolve(),
     ]);
   }, [
+    loadFeedbackScope,
     loadRadarDetailForId,
     loadSourceBriefsForId,
     refreshAlerts,
@@ -799,7 +850,10 @@ export function useRadarsAndAlerts(
     void refreshAlertsInternal({ preserveWindow: false });
     if (selectedRadarIdRef.current !== null) {
       void loadRadarDetailForId(selectedRadarIdRef.current);
-      void loadFeedbackScope({ radarId: selectedRadarIdRef.current });
+      void loadFeedbackScope({
+        kind: "radar",
+        radarId: selectedRadarIdRef.current,
+      });
     }
 
     return () => {
@@ -822,6 +876,7 @@ export function useRadarsAndAlerts(
         controller.abort();
       }
       mutationControllersRef.current.clear();
+      inFlightAlertReadsRef.current.clear();
       isLoadingMoreAlertsRef.current = false;
     };
   }, [
@@ -831,16 +886,25 @@ export function useRadarsAndAlerts(
     refreshRadars,
   ]);
 
-  // React to activeSourceId changes: fetch latest source briefs + feedback votes
+  // React to activeSourceId changes: clear stale source feedback, then fetch briefs + feedback
   useEffect(() => {
     if (!mountedRef.current) {
       return;
     }
+    clearSourceFeedbackScope();
     void loadSourceBriefsForId(normalizedActiveSourceId);
     if (normalizedActiveSourceId !== null) {
-      void loadFeedbackScope({ sourceId: normalizedActiveSourceId });
+      void loadFeedbackScope({
+        kind: "source",
+        sourceId: normalizedActiveSourceId,
+      });
     }
-  }, [loadFeedbackScope, loadSourceBriefsForId, normalizedActiveSourceId]);
+  }, [
+    clearSourceFeedbackScope,
+    loadFeedbackScope,
+    loadSourceBriefsForId,
+    normalizedActiveSourceId,
+  ]);
 
   const selectRadar = useCallback(
     (id: string | null): void => {
@@ -855,16 +919,18 @@ export function useRadarsAndAlerts(
       setSelectedRadarId(nextId);
       setRadarActionError(null);
       setRadarActionNotice(null);
+      clearRadarFeedbackScope();
       if (nextId === null) {
         void loadRadarDetailForId(null);
         return;
       }
+      radarDetailRef.current = null;
       setRadarDetail(null);
       setRadarDetailError(null);
       void loadRadarDetailForId(nextId);
-      void loadFeedbackScope({ radarId: nextId });
+      void loadFeedbackScope({ kind: "radar", radarId: nextId });
     },
-    [loadFeedbackScope, loadRadarDetailForId],
+    [clearRadarFeedbackScope, loadFeedbackScope, loadRadarDetailForId],
   );
 
   const loadMoreAlerts = useCallback(async (): Promise<void> => {
@@ -908,6 +974,7 @@ export function useRadarsAndAlerts(
       const merged = appendUniqueAlerts(alertsRef.current, response.items);
       alertsRef.current = merged;
       alertsNextCursorRef.current = response.next_cursor ?? null;
+      unreadAlertCountRef.current = response.unread_count;
       setAlerts(merged);
       setAlertsNextCursor(response.next_cursor ?? null);
       setUnreadAlertCount(response.unread_count);
@@ -972,11 +1039,19 @@ export function useRadarsAndAlerts(
         if (!mountedRef.current || controller.signal.aborted) {
           return null;
         }
+        radarDetailControllerRef.current?.abort();
+        radarDetailControllerRef.current = null;
+        radarDetailSeqRef.current += 1;
         selectedRadarIdRef.current = created.radar_id;
+        radarDetailRef.current = created;
         setSelectedRadarId(created.radar_id);
         setRadarDetail(created);
         setRadarDetailError(null);
         setRadarDetailLoading(false);
+        clearRadarFeedbackScope();
+        if (created.sources.length > 0) {
+          void loadFeedbackScope({ kind: "radar", radarId: created.radar_id });
+        }
         await refreshRadars();
         if (body.source_ids && body.source_ids.length > 0) {
           onRadarMembershipChangedRef.current?.();
@@ -1005,7 +1080,13 @@ export function useRadarsAndAlerts(
         }
       }
     },
-    [refreshRadars, releaseMutationController, trackMutationController],
+    [
+      clearRadarFeedbackScope,
+      loadFeedbackScope,
+      refreshRadars,
+      releaseMutationController,
+      trackMutationController,
+    ],
   );
 
   const updateRadarAction = useCallback(
@@ -1032,8 +1113,16 @@ export function useRadarsAndAlerts(
           return null;
         }
         if (selectedRadarIdRef.current === radarId) {
+          radarDetailControllerRef.current?.abort();
+          radarDetailControllerRef.current = null;
+          radarDetailSeqRef.current += 1;
+          radarDetailRef.current = updated;
           setRadarDetail(updated);
           setRadarDetailError(null);
+          setRadarDetailLoading(false);
+          if (body.source_ids !== undefined) {
+            void loadFeedbackScope({ kind: "radar", radarId });
+          }
         }
         await refreshRadars();
         if (body.source_ids !== undefined) {
@@ -1047,6 +1136,9 @@ export function useRadarsAndAlerts(
         if (err instanceof ApiError && err.isConflict) {
           setRadarActionError(RADAR_EDIT_CONFLICT_TR);
           await refreshRadars();
+          if (selectedRadarIdRef.current === radarId) {
+            await loadRadarDetailForId(radarId);
+          }
         } else {
           setRadarActionError(
             formatErrorMessage(err, FALLBACK_RADAR_UPDATE_ERROR_TR),
@@ -1064,7 +1156,13 @@ export function useRadarsAndAlerts(
         }
       }
     },
-    [refreshRadars, releaseMutationController, trackMutationController],
+    [
+      loadFeedbackScope,
+      loadRadarDetailForId,
+      refreshRadars,
+      releaseMutationController,
+      trackMutationController,
+    ],
   );
 
   const deleteRadarAction = useCallback(
@@ -1086,12 +1184,15 @@ export function useRadarsAndAlerts(
         setRadars((prev) => prev.filter((item) => item.radar_id !== radarId));
         if (selectedRadarIdRef.current === radarId) {
           radarDetailControllerRef.current?.abort();
+          radarDetailControllerRef.current = null;
           radarDetailSeqRef.current += 1;
           selectedRadarIdRef.current = null;
+          radarDetailRef.current = null;
           setSelectedRadarId(null);
           setRadarDetail(null);
           setRadarDetailError(null);
           setRadarDetailLoading(false);
+          clearRadarFeedbackScope();
         }
         if (alertsRadarFilterRef.current === radarId) {
           alertsRadarFilterRef.current = null;
@@ -1112,6 +1213,10 @@ export function useRadarsAndAlerts(
         }
         if (err instanceof ApiError && err.isConflict) {
           setRadarActionError(RADAR_DELETE_CONFLICT_TR);
+          await refreshRadars();
+          if (selectedRadarIdRef.current === radarId) {
+            await loadRadarDetailForId(radarId);
+          }
         } else {
           setRadarActionError(
             formatErrorMessage(err, FALLBACK_RADAR_DELETE_ERROR_TR),
@@ -1130,6 +1235,8 @@ export function useRadarsAndAlerts(
       }
     },
     [
+      clearRadarFeedbackScope,
+      loadRadarDetailForId,
       loadSourceBriefsForId,
       refreshAlertsInternal,
       refreshRadars,
@@ -1174,14 +1281,19 @@ export function useRadarsAndAlerts(
             ),
           );
           if (selectedRadarIdRef.current === radarId) {
-            setRadarDetail((prev) =>
-              prev !== null && prev.radar_id === radarId
-                ? { ...prev, batch_running: true }
-                : prev,
-            );
+            setRadarDetail((prev) => {
+              const next =
+                prev !== null && prev.radar_id === radarId
+                  ? { ...prev, batch_running: true }
+                  : prev;
+              radarDetailRef.current = next;
+              return next;
+            });
           }
         } else if (result.skipped_source_ids.length > 0) {
           setRadarActionNotice("Kontrol edilebilecek uygun kaynak bulunamadı");
+        } else {
+          setRadarActionNotice("Bu radarda henüz bağlı kaynak yok");
         }
         await refreshRadars();
         if (selectedRadarIdRef.current === radarId) {
@@ -1246,7 +1358,7 @@ export function useRadarsAndAlerts(
           return null;
         }
         onSourceScheduleUpdatedRef.current?.(updated);
-        if ("radar_id" in body) {
+        if (body.radar_id !== undefined) {
           await refreshRadars();
           if (selectedRadarIdRef.current !== null) {
             await loadRadarDetailForId(selectedRadarIdRef.current);
@@ -1287,59 +1399,103 @@ export function useRadarsAndAlerts(
       if (!mountedRef.current) {
         return null;
       }
+      const existingInFlight = inFlightAlertReadsRef.current.get(alertId);
+      if (existingInFlight !== undefined) {
+        return existingInFlight;
+      }
+
       const controller = trackMutationController();
       activeAlertMutationsRef.current += 1;
       setIsMutatingAlert(true);
       setAlertsError(null);
 
-      try {
-        const previousAlert = alertsRef.current.find(
-          (item) => item.alert_id === alertId,
-        );
-        const wasUnread =
-          previousAlert === undefined || previousAlert.read_at === null;
+      let requestPromise: Promise<AlertDTO | null> | null = null;
+      const runRequest = async (): Promise<AlertDTO | null> => {
+        try {
+          const updated = await clientRef.current.markAlertRead(
+            alertId,
+            controller.signal,
+          );
+          if (!mountedRef.current || controller.signal.aborted) {
+            return null;
+          }
 
-        const updated = await clientRef.current.markAlertRead(
-          alertId,
-          controller.signal,
-        );
-        if (!mountedRef.current || controller.signal.aborted) {
+          const liveAlert = alertsRef.current.find(
+            (item) => item.alert_id === alertId,
+          );
+          const matchesFilter =
+            alertsRadarFilterRef.current === null ||
+            updated.radar_id === alertsRadarFilterRef.current;
+
+          if (liveAlert !== undefined) {
+            const nextAlerts = alertsUnreadOnlyRef.current
+              ? alertsRef.current.filter((item) => item.alert_id !== alertId)
+              : alertsRef.current.map((item) =>
+                  item.alert_id === alertId ? updated : item,
+                );
+            alertsRef.current = nextAlerts;
+            setAlerts(nextAlerts);
+
+            if (
+              liveAlert.read_at === null &&
+              updated.read_at !== null &&
+              matchesFilter
+            ) {
+              const nextUnread = Math.max(0, unreadAlertCountRef.current - 1);
+              unreadAlertCountRef.current = nextUnread;
+              setUnreadAlertCount(nextUnread);
+              if (alertsUnreadOnlyRef.current && nextUnread === 0) {
+                alertsNextCursorRef.current = null;
+                setAlertsNextCursor(null);
+              }
+            }
+          } else if (matchesFilter) {
+            void refreshAlertsInternal({ preserveWindow: true });
+          }
+
+          if (updated.radar_id !== null) {
+            void refreshRadars();
+            if (updated.radar_id === selectedRadarIdRef.current) {
+              void loadRadarDetailForId(updated.radar_id);
+            }
+          }
+          return updated;
+        } catch (err: unknown) {
+          if (!mountedRef.current || isAbortError(err, controller.signal)) {
+            return null;
+          }
+          setAlertsError(formatErrorMessage(err, FALLBACK_ALERT_READ_ERROR_TR));
           return null;
+        } finally {
+          if (
+            requestPromise !== null &&
+            inFlightAlertReadsRef.current.get(alertId) === requestPromise
+          ) {
+            inFlightAlertReadsRef.current.delete(alertId);
+          }
+          releaseMutationController(controller);
+          activeAlertMutationsRef.current = Math.max(
+            0,
+            activeAlertMutationsRef.current - 1,
+          );
+          if (mountedRef.current && activeAlertMutationsRef.current === 0) {
+            setIsMutatingAlert(false);
+          }
         }
+      };
 
-        const nextAlerts = alertsUnreadOnlyRef.current
-          ? alertsRef.current.filter((item) => item.alert_id !== alertId)
-          : alertsRef.current.map((item) =>
-              item.alert_id === alertId ? updated : item,
-            );
-        alertsRef.current = nextAlerts;
-        setAlerts(nextAlerts);
-
-        if (wasUnread && updated.read_at !== null) {
-          setUnreadAlertCount((prev) => Math.max(0, prev - 1));
-        }
-        if (updated.radar_id !== null) {
-          void refreshRadars();
-        }
-        return updated;
-      } catch (err: unknown) {
-        if (!mountedRef.current || isAbortError(err, controller.signal)) {
-          return null;
-        }
-        setAlertsError(formatErrorMessage(err, FALLBACK_ALERT_READ_ERROR_TR));
-        return null;
-      } finally {
-        releaseMutationController(controller);
-        activeAlertMutationsRef.current = Math.max(
-          0,
-          activeAlertMutationsRef.current - 1,
-        );
-        if (mountedRef.current && activeAlertMutationsRef.current === 0) {
-          setIsMutatingAlert(false);
-        }
-      }
+      requestPromise = runRequest();
+      inFlightAlertReadsRef.current.set(alertId, requestPromise);
+      return requestPromise;
     },
-    [refreshRadars, releaseMutationController, trackMutationController],
+    [
+      abortAlertsLoadMore,
+      loadRadarDetailForId,
+      refreshAlertsInternal,
+      refreshRadars,
+      releaseMutationController,
+      trackMutationController,
+    ],
   );
 
   const markAllAlertsReadAction = useCallback(
@@ -1377,15 +1533,29 @@ export function useRadarsAndAlerts(
         alertsRef.current = nextAlerts;
         setAlerts(nextAlerts);
 
-        if (
+        const scopeCoversActiveFilter =
           normalizedRadarId === null ||
-          normalizedRadarId === alertsRadarFilterRef.current
-        ) {
+          normalizedRadarId === alertsRadarFilterRef.current;
+
+        if (scopeCoversActiveFilter) {
+          unreadAlertCountRef.current = result.unread_count;
           setUnreadAlertCount(result.unread_count);
+          if (alertsUnreadOnlyRef.current) {
+            abortAlertsLoadMore();
+            alertsNextCursorRef.current = null;
+            setAlertsNextCursor(null);
+          }
         } else {
           void refreshAlertsInternal({ preserveWindow: true });
         }
         void refreshRadars();
+        if (
+          selectedRadarIdRef.current !== null &&
+          (normalizedRadarId === null ||
+            normalizedRadarId === selectedRadarIdRef.current)
+        ) {
+          void loadRadarDetailForId(selectedRadarIdRef.current);
+        }
         return result;
       } catch (err: unknown) {
         if (!mountedRef.current || isAbortError(err, controller.signal)) {
@@ -1407,6 +1577,8 @@ export function useRadarsAndAlerts(
       }
     },
     [
+      abortAlertsLoadMore,
+      loadRadarDetailForId,
       refreshAlertsInternal,
       refreshRadars,
       releaseMutationController,
@@ -1433,10 +1605,34 @@ export function useRadarsAndAlerts(
           return null;
         }
         const key = makeFeedbackKey(saved.source_id, saved.record_key);
-        setFeedbackByKey((prev) => ({
-          ...prev,
-          [key]: saved,
-        }));
+        const updateSourceScope =
+          activeSourceIdRef.current === saved.source_id ||
+          selectedRadarIdRef.current === null;
+        const updateRadarScope =
+          selectedRadarIdRef.current !== null &&
+          (Object.prototype.hasOwnProperty.call(
+            radarFeedbackMapRef.current,
+            key,
+          ) ||
+            activeSourceIdRef.current !== saved.source_id ||
+            (radarDetailRef.current !== null &&
+              radarDetailRef.current.sources.some(
+                (src) => src.source_id === saved.source_id,
+              )));
+
+        if (updateSourceScope) {
+          sourceFeedbackMapRef.current = {
+            ...sourceFeedbackMapRef.current,
+            [key]: saved,
+          };
+        }
+        if (updateRadarScope) {
+          radarFeedbackMapRef.current = {
+            ...radarFeedbackMapRef.current,
+            [key]: saved,
+          };
+        }
+        syncFeedbackByKey();
         return saved;
       } catch (err: unknown) {
         if (!mountedRef.current || isAbortError(err, controller.signal)) {
@@ -1457,7 +1653,7 @@ export function useRadarsAndAlerts(
         }
       }
     },
-    [releaseMutationController, trackMutationController],
+    [releaseMutationController, syncFeedbackByKey, trackMutationController],
   );
 
   const deleteFeedbackAction = useCallback(
@@ -1480,15 +1676,23 @@ export function useRadarsAndAlerts(
           return false;
         }
         const key = makeFeedbackKey(sourceId, recordKey);
-        setFeedbackByKey((prev) => {
-          const existing = prev[key];
-          if (existing === undefined || existing.feedback_id !== feedbackId) {
-            return prev;
-          }
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
+        let changed = false;
+
+        if (sourceFeedbackMapRef.current[key]?.feedback_id === feedbackId) {
+          const nextSource = { ...sourceFeedbackMapRef.current };
+          delete nextSource[key];
+          sourceFeedbackMapRef.current = nextSource;
+          changed = true;
+        }
+        if (radarFeedbackMapRef.current[key]?.feedback_id === feedbackId) {
+          const nextRadar = { ...radarFeedbackMapRef.current };
+          delete nextRadar[key];
+          radarFeedbackMapRef.current = nextRadar;
+          changed = true;
+        }
+        if (changed) {
+          syncFeedbackByKey();
+        }
         return true;
       } catch (err: unknown) {
         if (!mountedRef.current || isAbortError(err, controller.signal)) {
@@ -1509,7 +1713,7 @@ export function useRadarsAndAlerts(
         }
       }
     },
-    [releaseMutationController, trackMutationController],
+    [releaseMutationController, syncFeedbackByKey, trackMutationController],
   );
 
   const handleSseEvent = useCallback(

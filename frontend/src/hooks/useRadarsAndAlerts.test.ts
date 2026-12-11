@@ -21,6 +21,8 @@ import type { FarenSSEEvent } from "../api/sseClient";
 import {
   FEEDBACK_KEY_SEPARATOR,
   RADAR_BATCH_CONFLICT_TR,
+  RADAR_DELETE_CONFLICT_TR,
+  RADAR_EDIT_CONFLICT_TR,
   SCHEDULE_CONFLICT_TR,
   makeFeedbackKey,
   useRadarsAndAlerts,
@@ -774,5 +776,248 @@ describe("useRadarsAndAlerts", () => {
 
     expect(result.current.selectedRadarId).toBeNull();
     expect(result.current.radarDetail).toBeNull();
+    // Clearing radar selection also clears radar-scoped feedback while preserving active source feedback
+    expect(
+      result.current.feedbackByKey[makeFeedbackKey("src_alpha", "ann-01")]?.feedback_id,
+    ).toBe("fbk_src");
+    expect(
+      result.current.feedbackByKey[makeFeedbackKey("src_beta", "ann-02")],
+    ).toBeUndefined();
+  });
+
+  it("reconciles feedbackByKey authoritatively on empty [] responses, aborts stale scope loads on switch/delete, and reloads feedback on refreshAll", async () => {
+    const slowSourceAlphaFb = createDeferred<FeedbackListResponse>();
+    let alphaCalls = 0;
+
+    const fetchFeedback = vi.fn<RadarsAndAlertsClient["fetchFeedback"]>(
+      async (params) => {
+        if (params?.sourceId === "src_alpha") {
+          alphaCalls += 1;
+          if (alphaCalls === 1) {
+            return {
+              items: [makeFeedback({ feedback_id: "fbk_a1", source_id: "src_alpha", record_key: "ann-01" })],
+            };
+          }
+          if (alphaCalls === 2) {
+            // Simulates server reset (D5) wiping all feedback for src_alpha
+            return { items: [] };
+          }
+          return slowSourceAlphaFb.promise;
+        }
+        if (params?.sourceId === "src_beta") {
+          return {
+            items: [makeFeedback({ feedback_id: "fbk_b1", source_id: "src_beta", record_key: "ann-02" })],
+          };
+        }
+        return { items: [] };
+      },
+    );
+    const client = createMockClient({ fetchFeedback });
+
+    const { result, rerender } = renderHook(
+      ({ activeSourceId }: { activeSourceId: string | null }) =>
+        useRadarsAndAlerts({ activeSourceId, client }),
+      { initialProps: { activeSourceId: "src_alpha" as string | null } },
+    );
+
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(
+      result.current.feedbackByKey[makeFeedbackKey("src_alpha", "ann-01")]?.feedback_id,
+    ).toBe("fbk_a1");
+
+    // refreshAll() reloads active source feedback; empty [] response MUST clear stale entries
+    await act(async () => {
+      await result.current.refreshAll();
+      await flushMicrotasks();
+    });
+    expect(
+      result.current.feedbackByKey[makeFeedbackKey("src_alpha", "ann-01")],
+    ).toBeUndefined();
+    expect(result.current.feedbackByKey).toEqual({});
+
+    // Start slow refresh for src_alpha, then switch activeSourceId -> src_beta before it resolves
+    act(() => {
+      void result.current.refreshAll();
+    });
+    rerender({ activeSourceId: "src_beta" });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(
+      result.current.feedbackByKey[makeFeedbackKey("src_beta", "ann-02")]?.feedback_id,
+    ).toBe("fbk_b1");
+
+    // Late resolution from aborted src_alpha request MUST NOT leak into src_beta scope
+    await act(async () => {
+      slowSourceAlphaFb.resolve({
+        items: [makeFeedback({ feedback_id: "fbk_stale", source_id: "src_alpha", record_key: "ann-stale" })],
+      });
+      await flushMicrotasks();
+    });
+    expect(
+      result.current.feedbackByKey[makeFeedbackKey("src_alpha", "ann-stale")],
+    ).toBeUndefined();
+    expect(
+      result.current.feedbackByKey[makeFeedbackKey("src_beta", "ann-02")]?.feedback_id,
+    ).toBe("fbk_b1");
+
+    // Clearing activeSourceId clears source-scoped feedback immediately
+    rerender({ activeSourceId: null });
+    await act(async () => {
+      await flushMicrotasks();
+    });
+    expect(result.current.feedbackByKey).toEqual({});
+  });
+
+  it("clears alertsNextCursor on markAllAlertsReadAction in unreadOnly mode and keeps concurrent markAlertReadAction idempotent", async () => {
+    const readDeferred = createDeferred<AlertDTO>();
+    const markAlertRead = vi
+      .fn<RadarsAndAlertsClient["markAlertRead"]>()
+      .mockReturnValueOnce(readDeferred.promise);
+
+    const fetchAlerts = vi
+      .fn<RadarsAndAlertsClient["fetchAlerts"]>()
+      .mockResolvedValueOnce({
+        items: [
+          makeAlert({ alert_id: "alt_01", radar_id: "rad_01" }),
+          makeAlert({ alert_id: "alt_02", radar_id: "rad_01" }),
+        ],
+        unread_count: 2,
+        next_cursor: "cur_unread_2",
+      })
+      .mockResolvedValueOnce({
+        items: [
+          makeAlert({ alert_id: "alt_01", radar_id: "rad_01" }),
+          makeAlert({ alert_id: "alt_02", radar_id: "rad_01" }),
+        ],
+        unread_count: 2,
+        next_cursor: "cur_unread_2",
+      });
+
+    const client = createMockClient({ fetchAlerts, markAlertRead });
+
+    const { result } = renderHook(() =>
+      useRadarsAndAlerts({ initialRadarId: "rad_01", client }),
+    );
+
+    await act(async () => {
+      await flushMicrotasks();
+    });
+
+    // Enable unreadOnly filter so cursor pagination is active over unread alerts
+    await act(async () => {
+      result.current.setAlertsFilter({ unreadOnly: true });
+      await flushMicrotasks();
+    });
+    expect(result.current.alertsUnreadOnly).toBe(true);
+    expect(result.current.alertsNextCursor).toBe("cur_unread_2");
+    expect(result.current.unreadAlertCount).toBe(2);
+
+    // Fire two concurrent markAlertReadAction("alt_01") calls: must deduplicate & decrement ONCE
+    let p1!: Promise<AlertDTO | null>;
+    let p2!: Promise<AlertDTO | null>;
+    act(() => {
+      p1 = result.current.markAlertReadAction("alt_01");
+      p2 = result.current.markAlertReadAction("alt_01");
+    });
+
+    await act(async () => {
+      readDeferred.resolve(
+        makeAlert({
+          alert_id: "alt_01",
+          radar_id: "rad_01",
+          read_at: "2026-12-11T09:00:00Z",
+        }),
+      );
+      await Promise.all([p1, p2]);
+      await flushMicrotasks();
+    });
+
+    expect(markAlertRead).toHaveBeenCalledTimes(1);
+    expect(result.current.unreadAlertCount).toBe(1);
+    expect(result.current.alerts.map((a) => a.alert_id)).toEqual(["alt_02"]);
+    // Selected radarDetail also refreshed because updated.radar_id === selectedRadarId
+    expect(client.fetchRadarDetail).toHaveBeenCalledTimes(2);
+
+    // markAllAlertsReadAction in unreadOnly mode MUST clear stale alertsNextCursor and refresh radarDetail
+    await act(async () => {
+      await result.current.markAllAlertsReadAction();
+      await flushMicrotasks();
+    });
+
+    expect(result.current.unreadAlertCount).toBe(0);
+    expect(result.current.alerts).toEqual([]);
+    expect(result.current.alertsNextCursor).toBeNull();
+    expect(client.fetchRadarDetail).toHaveBeenCalledTimes(3);
+  });
+
+  it("handles updateRadarAction 409, deleteRadarAction 409 (with refreshRadars), and empty radar run notice", async () => {
+    const updateRadar = vi
+      .fn<RadarsAndAlertsClient["updateRadar"]>()
+      .mockRejectedValueOnce(new ApiError(409, "Batch in progress"));
+    const deleteRadar = vi
+      .fn<RadarsAndAlertsClient["deleteRadar"]>()
+      .mockRejectedValueOnce(new ApiError(409, "Batch in progress"));
+    const triggerRadarRun = vi
+      .fn<RadarsAndAlertsClient["triggerRadarRun"]>()
+      .mockResolvedValueOnce({
+        radar_id: "rad_01",
+        status: "accepted",
+        accepted_source_ids: [],
+        skipped_source_ids: [],
+        started_at: "2026-12-11T09:05:00Z",
+      });
+
+    const client = createMockClient({
+      updateRadar,
+      deleteRadar,
+      triggerRadarRun,
+    });
+
+    const { result } = renderHook(() =>
+      useRadarsAndAlerts({ initialRadarId: "rad_01", client }),
+    );
+
+    await act(async () => {
+      await flushMicrotasks();
+    });
+
+    const initialRadarsCalls = vi.mocked(client.fetchRadars).mock.calls.length;
+
+    await act(async () => {
+      const updated = await result.current.updateRadarAction("rad_01", {
+        name: "Çakışan Ad",
+      });
+      expect(updated).toBeNull();
+      await flushMicrotasks();
+    });
+    expect(result.current.radarActionError).toBe(RADAR_EDIT_CONFLICT_TR);
+    expect(vi.mocked(client.fetchRadars).mock.calls.length).toBeGreaterThan(
+      initialRadarsCalls,
+    );
+
+    const afterUpdateCalls = vi.mocked(client.fetchRadars).mock.calls.length;
+
+    await act(async () => {
+      const deleted = await result.current.deleteRadarAction("rad_01");
+      expect(deleted).toBe(false);
+      await flushMicrotasks();
+    });
+    expect(result.current.radarActionError).toBe(RADAR_DELETE_CONFLICT_TR);
+    expect(vi.mocked(client.fetchRadars).mock.calls.length).toBeGreaterThan(
+      afterUpdateCalls,
+    );
+
+    // Empty radar batch run sets calm Turkish notice
+    await act(async () => {
+      const res = await result.current.triggerRadarRunAction("rad_01");
+      expect(res?.accepted_source_ids).toEqual([]);
+      await flushMicrotasks();
+    });
+    expect(result.current.radarActionNotice).toBe(
+      "Bu radarda henüz bağlı kaynak yok",
+    );
   });
 });

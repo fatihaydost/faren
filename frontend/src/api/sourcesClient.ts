@@ -1318,7 +1318,12 @@ export function parseBriefItemScore(raw: unknown): BriefItemScoreDTO | null {
   const priority = raw["priority"];
   const score = raw["score"];
   const reason = raw["reason"];
-  const url = raw["url"] === undefined ? null : raw["url"];
+  const rawUrl = raw["url"];
+  if (rawUrl !== undefined && rawUrl !== null && typeof rawUrl !== "string") {
+    return null;
+  }
+  const url =
+    typeof rawUrl === "string" && isSafeHttpUrl(rawUrl) ? rawUrl : null;
 
   if (
     !isNonBlankString(sourceId) ||
@@ -1327,8 +1332,7 @@ export function parseBriefItemScore(raw: unknown): BriefItemScoreDTO | null {
     !isNonBlankString(title) ||
     !isAlertSeverity(priority) ||
     !isUnitIntervalNumber(score) ||
-    !isNonBlankString(reason) ||
-    (url !== null && !isSafeHttpUrl(url))
+    !isNonBlankString(reason)
   ) {
     return null;
   }
@@ -1633,6 +1637,19 @@ export function parseAlertLink(raw: unknown): AlertLinkDTO | null {
   };
 }
 
+function isAlertLinkWithUnsafeUrlString(raw: unknown): boolean {
+  if (!isPlainObject(raw)) {
+    return false;
+  }
+  return (
+    isNonBlankString(raw["label"]) &&
+    typeof raw["url"] === "string" &&
+    !isSafeHttpUrl(raw["url"]) &&
+    isNonBlankString(raw["source_id"]) &&
+    isNonBlankString(raw["record_key"])
+  );
+}
+
 export function parseAlert(raw: unknown): AlertDTO | null {
   if (!isPlainObject(raw)) {
     return null;
@@ -1671,6 +1688,9 @@ export function parseAlert(raw: unknown): AlertDTO | null {
 
   const links: AlertLinkDTO[] = [];
   for (const entry of rawLinks) {
+    if (isAlertLinkWithUnsafeUrlString(entry)) {
+      continue;
+    }
     const parsed = parseAlertLink(entry);
     if (parsed === null) {
       return null;
