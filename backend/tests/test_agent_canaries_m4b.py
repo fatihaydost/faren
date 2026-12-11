@@ -352,3 +352,98 @@ async def test_canaries_ground_records_extracted_from_browser_captured_xhr(
         assert "Maritime Fund Call" in llm_hc.calls[0][1]["content"]
     finally:
         await db.close()
+
+
+async def test_health_canary_requires_javascript_grounded_by_raw_script_tags(
+    tmp_path: Path,
+) -> None:
+    db = Database(tmp_path / "hc_spa_shell.db")
+    await db.initialize()
+    try:
+        # 1. Unrendered SPA shell WITH <script> -> requires_javascript=True -> confirmed_drift
+        spa_bytes = (
+            b"<html><body><main><div id='spa-root'><p>Loading scholarships...</p></div>"
+            b"<script>fetch('/api/spa-announcements')</script></main></body></html>"
+        )
+        spa_doc = SnapshotDoc(
+            url="https://spa.example.org/announcements",
+            content_type="text/html",
+            status_code=200,
+            sha256=hashlib.sha256(spa_bytes).hexdigest(),
+            raw_bytes_path="doc_000.bin",
+        )
+        spa_reader = SnapshotReader.from_mapping(
+            SnapshotBundle(
+                bundle_id="bnd_spa_shell",
+                source_id="src_spa_shell",
+                fetched_at=T0,
+                documents=[spa_doc],
+            ),
+            {"doc_000.bin": spa_bytes},
+        )
+        llm_spa = _SingleResponseLLM(
+            HealthCanaryVerdict(
+                items_present=False,
+                estimated_item_count=0,
+                sample_evidence=[],
+                reason="Page is a client-side loading shell requiring JavaScript",
+                requires_javascript=True,
+            )
+        )
+        hc_spa = HealthCanary(llm_spa, db, now=lambda: T0)
+        res_spa = await hc_spa.evaluate(
+            source_id="src_spa_shell",
+            spec_version=1,
+            reader=spa_reader,
+            schema=_SCHEMA,
+            expectations=Expectations(min_records=1),
+            extracted_count=0,
+        )
+        assert res_spa.outcome == "confirmed_drift"
+        assert "javascript" in res_spa.detail.lower()
+        assert "<script>" in llm_spa.calls[0][1]["content"]
+
+        # 2. Genuinely empty static page WITHOUT <script> tags -> even if LLM hallucinates
+        # requires_javascript=True, grounding rejects it and keeps empty_ok!
+        empty_bytes = (
+            b"<html><body><main><h1>Announcements</h1>"
+            b"<section id='list'></section></main></body></html>"
+        )
+        empty_doc = SnapshotDoc(
+            url="https://static.example.org/announcements",
+            content_type="text/html",
+            status_code=200,
+            sha256=hashlib.sha256(empty_bytes).hexdigest(),
+            raw_bytes_path="doc_000.bin",
+        )
+        empty_reader = SnapshotReader.from_mapping(
+            SnapshotBundle(
+                bundle_id="bnd_empty_static",
+                source_id="src_empty_static",
+                fetched_at=T0,
+                documents=[empty_doc],
+            ),
+            {"doc_000.bin": empty_bytes},
+        )
+        llm_halluc = _SingleResponseLLM(
+            HealthCanaryVerdict(
+                items_present=False,
+                estimated_item_count=0,
+                sample_evidence=[],
+                reason="No items shown",
+                requires_javascript=True,
+            )
+        )
+        hc_empty = HealthCanary(llm_halluc, db, now=lambda: T0)
+        res_empty = await hc_empty.evaluate(
+            source_id="src_empty_static",
+            spec_version=1,
+            reader=empty_reader,
+            schema=_SCHEMA,
+            expectations=Expectations(min_records=1),
+            extracted_count=0,
+        )
+        assert res_empty.outcome == "empty_ok"
+        assert "<script>" not in llm_halluc.calls[0][1]["content"]
+    finally:
+        await db.close()

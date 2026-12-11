@@ -363,6 +363,7 @@ def _build_repair_initial_user_prompt(
     prior_attempt_feedback: str | None,
     cleaned_dom: CleanedDomResult,
     xhr_summary: str | None = None,
+    has_script_tags: bool = False,
 ) -> str:
     if not isinstance(spec.extractor, ExtractorCode):
         raise RuntimeError(
@@ -422,6 +423,16 @@ def _build_repair_initial_user_prompt(
     )
     if xhr_summary is not None:
         parts.append(f"Captured XHR responses:\n{xhr_summary}")
+    if (
+        has_script_tags
+        and spec.fetch_plan.tier == "static_http"
+        and not spec.fetch_plan.secret_header_refs
+    ):
+        parts.append(
+            "Note: the raw static HTTP HTML contained <script> tags (stripped above). "
+            "If the page migrated to client-side JavaScript rendering, you may upgrade "
+            '`fetch_plan.tier` to `"browser"` using `update_fetch_plan`.'
+        )
     return "\n\n".join(parts)
 
 
@@ -726,7 +737,8 @@ class RepairerAgent:
         try:
             # D4 / C7: DOM cleaning off event loop, PDF preview strictly inside SandboxRunner.
             primary_doc = broken_bundle.documents[0]
-            if spec.fetch_plan.tier == "pdf" or is_pdf_document(primary_doc):
+            is_pdf_primary = spec.fetch_plan.tier == "pdf" or is_pdf_document(primary_doc)
+            if is_pdf_primary:
                 pdf_timeout = min(
                     DEFAULT_PDF_PREVIEW_TIMEOUT_S,
                     max(0.1, deadline - self._clock()),
@@ -764,6 +776,11 @@ class RepairerAgent:
                     max_chars=MAX_INITIAL_DOM_CHARS,
                 )
 
+            has_script_tags = (
+                not is_pdf_primary
+                and b"<script"
+                in (await asyncio.to_thread(broken_reader.read_bytes, primary_doc)).lower()
+            )
             xhr_summary = (
                 await asyncio.to_thread(format_captured_xhr_summary, broken_reader)
                 if primary_doc.captured_xhr
@@ -782,6 +799,7 @@ class RepairerAgent:
                         prior_attempt_feedback=prior_attempt_feedback,
                         cleaned_dom=cleaned_dom,
                         xhr_summary=xhr_summary,
+                        has_script_tags=has_script_tags,
                     ),
                 },
             ]

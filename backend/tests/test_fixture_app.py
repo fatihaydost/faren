@@ -701,6 +701,7 @@ def test_fixture_app_exports_and_import_isolation() -> None:
             "v3_redesign",
             "v3_empty",
             "v3_keydrift",
+            "v3_spa_migration",
             "bulk_rotation",
             "fetch_error_403",
             "fetch_error_429",
