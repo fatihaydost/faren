@@ -562,6 +562,9 @@ describe("Core workspace views in English (zero Turkish or jargon leaks)", () =>
         min_fill_rate: 0.8,
       },
       extractor_kind: "code",
+      fetch_tier: "static_http",
+      domain_changed: false,
+      candidate_seed_url: null,
       summary: "Extracts grant title, deadline, and stipend.",
     };
 

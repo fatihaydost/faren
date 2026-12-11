@@ -96,6 +96,9 @@ function makeCandidateSpec(
       min_fill_rate: 0.8,
     },
     extractor_kind: "code",
+    fetch_tier: "static_http",
+    domain_changed: false,
+    candidate_seed_url: null,
     summary: "Burs kartlarından kod, ad, tarih ve aylık destek alanlarını çıkarır.\nEk satır temizlenir.",
     ...overrides,
   };
@@ -171,9 +174,9 @@ function makeFailureVerification(
 }
 
 function assertAllFormControlsHaveExplicitLabelsAndNames(container: HTMLElement): void {
-  const controls = container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-    "input, textarea",
-  );
+  const controls = container.querySelectorAll<
+    HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+  >("input, textarea, select");
   for (const control of controls) {
     expect(control.id.trim().length, "control must have non-empty id").toBeGreaterThan(0);
     expect(control.name.trim().length, "control must have non-empty name").toBeGreaterThan(0);
@@ -344,6 +347,7 @@ describe("ExploreCreatePanel", () => {
       name: "Burs Duyuruları",
       seed_url: "https://ornek.edu.tr/@bolum/duyurular?q=a@b",
       goal: null,
+      fetch_tier: null,
     });
   });
 

@@ -34,6 +34,7 @@ import {
 } from "../api/sourcesClient";
 import {
   createSSEConnection,
+  type BrowserSandboxMode,
   type ConnectionStatus,
   type EventSourceFactory,
   type SSEConnectionOptions,
@@ -143,6 +144,8 @@ export interface UseSourceMonitorResult {
   readonly isStartingRepair: boolean;
   readonly isMutatingExplore: boolean;
   readonly llmConfigured: boolean;
+  readonly browserAvailable: boolean;
+  readonly browserSandboxMode: BrowserSandboxMode;
   readonly error: string | null;
   readonly runNotice: string | null;
   readonly rebaselineError: string | null;
@@ -522,6 +525,9 @@ export function useSourceMonitor(
     ReadonlySet<string>
   >(() => new Set());
   const [llmConfigured, setLlmConfigured] = useState(false);
+  const [browserAvailable, setBrowserAvailable] = useState(false);
+  const [browserSandboxMode, setBrowserSandboxMode] =
+    useState<BrowserSandboxMode>("unavailable");
   const [isMutatingExplore, setIsMutatingExplore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runNotice, setRunNotice] = useState<string | null>(null);
@@ -648,6 +654,8 @@ export function useSourceMonitor(
         return;
       }
       setLlmConfigured(health.llm_configured === true);
+      setBrowserAvailable(health.browser_available === true);
+      setBrowserSandboxMode(health.browser_sandbox_mode ?? "unavailable");
     } catch {
       // Non-fatal capability probe: keep current llmConfigured value (defaults to false).
     } finally {
@@ -2190,6 +2198,8 @@ export function useSourceMonitor(
     isStartingRepair,
     isMutatingExplore,
     llmConfigured,
+    browserAvailable,
+    browserSandboxMode,
     error,
     runNotice,
     rebaselineError,

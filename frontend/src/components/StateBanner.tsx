@@ -4,7 +4,10 @@ import { useLocale, type Locale } from "../i18n";
 import {
   canShowManualRepairButton,
   getHealthLabelTr,
+  getInvalidPdfContentTypeMessage,
   getRepairAttemptNumber,
+  isBrowserUnavailableMessage,
+  isInvalidPdfContentTypeMessage,
   isRepairExhausted,
   MAX_REPAIR_ATTEMPTS_PER_INCIDENT,
   type SourceDetailDTO,
@@ -840,11 +843,19 @@ export function StateBanner({
       operationalState.runFailure.errorMessage,
     );
     const failureStatus = operationalState.runFailure.status;
+    const isBrowserUnavailable =
+      failureStatus === "sandbox_unavailable" &&
+      isBrowserUnavailableMessage(failureDetail);
+    const isInvalidPdf =
+      failureStatus === "fetch_error" &&
+      isInvalidPdfContentTypeMessage(failureDetail);
     const bannerAttr =
       failureStatus === "fetch_error"
         ? "fetch-error"
         : failureStatus === "sandbox_unavailable"
-          ? "sandbox-unavailable"
+          ? isBrowserUnavailable
+            ? "browser-unavailable"
+            : "sandbox-unavailable"
           : "interrupted";
 
     banners.push(
@@ -857,31 +868,56 @@ export function StateBanner({
         <AlertTriangleIcon />
         <div className="state-banner-body">
           {failureStatus === "fetch_error" ? (
-            <p>
-              <strong>
+            isInvalidPdf ? (
+              <p>
+                <strong>{getInvalidPdfContentTypeMessage(locale)}</strong>{" "}
                 {tx(
-                  "Son kontrolde siteye ulaşılamadı.",
-                  "Could not reach the site on the latest check.",
+                  "Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz. Sonraki kontrolde yeniden denenir.",
+                  "Records were not modified and this is not treated as a site change. It will retry on the next check.",
                 )}
-              </strong>{" "}
-              {tx(
-                "Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz. Sonraki kontrolde yeniden denenir.",
-                "Records were not modified and this is not treated as a site change. It will retry on the next check.",
-              )}
-            </p>
+              </p>
+            ) : (
+              <p>
+                <strong>
+                  {tx(
+                    "Son kontrolde siteye ulaşılamadı.",
+                    "Could not reach the site on the latest check.",
+                  )}
+                </strong>{" "}
+                {tx(
+                  "Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz. Sonraki kontrolde yeniden denenir.",
+                  "Records were not modified and this is not treated as a site change. It will retry on the next check.",
+                )}
+              </p>
+            )
           ) : failureStatus === "sandbox_unavailable" ? (
-            <p>
-              <strong>
+            isBrowserUnavailable ? (
+              <p>
+                <strong>
+                  {tx(
+                    "Tarayıcı motoru şu anda kullanılamıyor.",
+                    "The browser engine is currently unavailable.",
+                  )}
+                </strong>{" "}
                 {tx(
-                  "Docker sandbox ortamına ulaşılamadı.",
-                  "Docker sandbox is currently unavailable.",
+                  "Docker çalışıyorsa tarayıcı görüntüsünü oluşturup yeniden deneyin. Kayıtlar değişmedi.",
+                  "Make sure Docker is running and the browser image is built, then try again. Existing records were kept.",
                 )}
-              </strong>{" "}
-              {tx(
-                "Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz. Docker çalışır duruma geldiğinde yeniden deneyebilirsiniz.",
-                "Records were not modified and this is not treated as a site change. Retry once Docker is running.",
-              )}
-            </p>
+              </p>
+            ) : (
+              <p>
+                <strong>
+                  {tx(
+                    "Docker sandbox ortamına ulaşılamadı.",
+                    "Docker sandbox is currently unavailable.",
+                  )}
+                </strong>{" "}
+                {tx(
+                  "Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz. Docker çalışır duruma geldiğinde yeniden deneyebilirsiniz.",
+                  "Records were not modified and this is not treated as a site change. Retry once Docker is running.",
+                )}
+              </p>
+            )
           ) : (
             <p>
               <strong>
@@ -896,7 +932,7 @@ export function StateBanner({
               )}
             </p>
           )}
-          {failureDetail !== null ? (
+          {failureDetail !== null && !isBrowserUnavailable && !isInvalidPdf ? (
             <code className="state-banner-detail">{failureDetail}</code>
           ) : null}
         </div>

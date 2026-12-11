@@ -7,8 +7,10 @@ import {
   isSafeHttpUrl,
 } from "../lib/format";
 import {
+  getAcquisitionModeLabel,
   getGraduationBadgeLabelTr,
   getHealthLabelTr,
+  isBrowserUnavailableMessage,
   type HealthState,
   type SourceDetailDTO,
   type SourceOperationalState,
@@ -179,9 +181,15 @@ export function SourceHeader({
     formatDisplayUrl(detail.seed_url) || detail.seed_url.trim();
 
   const graduationIndicator = renderGraduationIndicator(detail, locale);
+  const acquisitionLabel = getAcquisitionModeLabel(detail.fetch_tier, locale);
+  const isBrowserFailure =
+    operationalState.runFailure?.status === "sandbox_unavailable" &&
+    isBrowserUnavailableMessage(operationalState.runFailure.errorMessage);
   const runFailureLabel =
     operationalState.runFailure?.status === "sandbox_unavailable"
-      ? tx("Sandbox erişilemiyor", "Sandbox unavailable")
+      ? isBrowserFailure
+        ? tx("Tarayıcı erişilemiyor", "Browser unavailable")
+        : tx("Sandbox erişilemiyor", "Sandbox unavailable")
       : tx("Kontrol başarısız", "Check failed");
   const showRunButton = detail.graduation_state !== "exploring";
   const isRepairBlockingRun =
@@ -264,6 +272,17 @@ export function SourceHeader({
                 ·
               </span>
               {graduationIndicator}
+            </>
+          ) : null}
+
+          {acquisitionLabel !== null ? (
+            <>
+              <span className="sep" aria-hidden="true">
+                ·
+              </span>
+              <span className="st tier" data-fetch-tier={detail.fetch_tier}>
+                <span>{acquisitionLabel}</span>
+              </span>
             </>
           ) : null}
         </div>
