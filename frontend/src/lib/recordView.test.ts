@@ -1997,11 +1997,19 @@ describe("M4a Slice 2 self-healing states, repair eligibility, and scoped error 
     expect(
       getRepairAttemptNumber(
         makeSourceDetail({
-          repair_attempts_for_incident: 0,
+          repair_attempts_for_incident: 1,
           latest_repair_attempt: null,
         }),
       ),
     ).toBe(1);
+    expect(
+      getRepairAttemptNumber(
+        makeSourceDetail({
+          repair_attempts_for_incident: 2,
+          latest_repair_attempt: null,
+        }),
+      ),
+    ).toBe(2);
 
     expect(
       canShowManualRepairButton(

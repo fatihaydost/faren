@@ -904,6 +904,8 @@ export function isRepairExhausted(
 
 /**
  * Derives the active 1..2 repair attempt index shown in the repairing banner.
+ * RepairerService increments repair_attempts_for_incident atomically at claim time
+ * (1 during Attempt 1, 2 during Attempt 2), so fallback uses max(1, count) without +1.
  */
 export function getRepairAttemptNumber(
   detail: Pick<
@@ -920,7 +922,7 @@ export function getRepairAttemptNumber(
   ) {
     return latest.attempt_number;
   }
-  const derived = Math.max(1, detail.repair_attempts_for_incident + 1);
+  const derived = Math.max(1, detail.repair_attempts_for_incident);
   return Math.min(MAX_REPAIR_ATTEMPTS_PER_INCIDENT, derived);
 }
 

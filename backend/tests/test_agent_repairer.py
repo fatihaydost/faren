@@ -1161,3 +1161,128 @@ async def test_repairer_respects_daily_cap_and_sanitizes_secret_and_paths_in_det
         assert src_cap is not None and src_cap.health_state == "needs_attention"
     finally:
         await db.close()
+
+
+async def test_repair_prompt_flat_nested_envelope_pre_network_calls_and_crash_recovery(
+    tmp_path: Path,
+) -> None:
+    """Live eval regression: JSON prompt shapes, flat/nested envelope, 0-call skips, recovery."""
+    from pydantic import ValidationError
+
+    from faren.agent.repairer import _build_repair_system_prompt, _count_network_attempts
+
+    # 1. System prompt explicitly documents all JSON action shapes and sandbox API.
+    p1 = _build_repair_system_prompt(1)
+    p2 = _build_repair_system_prompt(2)
+    for prompt in (p1, p2):
+        assert '"action": "inspect"' in prompt
+        assert '"action": "propose_patch"' in prompt
+        assert '"op": "patch_extractor_blocks"' in prompt
+        assert '"op": "replace_extractor_code"' in prompt
+        assert '"action": "give_up"' in prompt
+        assert "reader.read_text(doc)" in prompt
+
+    # 2. RepairActionEnvelope accepts both flat and nested JSON while enforcing extra="forbid".
+    flat_patch = {
+        "action": "propose_patch",
+        "patch": {
+            "summary": "Fix table selectors",
+            "operations": [
+                {
+                    "op": "patch_extractor_blocks",
+                    "blocks": [{"search": "old", "replace": "new"}],
+                }
+            ],
+        },
+    }
+    parsed_flat = RepairActionEnvelope.model_validate(flat_patch)
+    assert isinstance(parsed_flat.action, RepairProposePatchAction)
+    parsed_nested = RepairActionEnvelope.model_validate({"action": flat_patch})
+    assert parsed_nested == parsed_flat
+
+    with pytest.raises(ValidationError):
+        RepairActionEnvelope.model_validate({"action": "give_up", "reason": "x", "extra_key": 1})
+    with pytest.raises(ValidationError):
+        RepairActionEnvelope.model_validate(
+            {"action": {"action": "give_up", "reason": "x"}, "extra_key": 1}
+        )
+
+    # 3. Pre-network circuit_open / rate_limited_local attempts do NOT count as llm_calls.
+    attempts = [
+        AttemptRecord(
+            role="repairer",
+            budget_key="source:s1",
+            target_name="t1",
+            provider="fake",
+            model="m1",
+            attempt_number=1,
+            status="circuit_open",
+            latency_ms=0.0,
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+        ),
+        AttemptRecord(
+            role="repairer",
+            budget_key="source:s1",
+            target_name="t2",
+            provider="fake",
+            model="m2",
+            attempt_number=2,
+            status="rate_limited_local",
+            latency_ms=0.0,
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+        ),
+        AttemptRecord(
+            role="repairer",
+            budget_key="source:s1",
+            target_name="t3",
+            provider="fake",
+            model="m3",
+            attempt_number=3,
+            status="ok",
+            latency_ms=10.0,
+            prompt_tokens=100,
+            completion_tokens=50,
+            total_tokens=150,
+        ),
+    ]
+    assert _count_network_attempts(attempts) == 1
+
+    # 4. Unexpected non-AssertionError exception inside LLM never leaves source wedged in repairing.
+    db = Database(tmp_path / "unexpected_err.db")
+    await db.initialize()
+    try:
+        store = SnapshotStore(tmp_path / "snap")
+        locks = SourceLockRegistry()
+        broken_id, healthy_id, _ = await _setup_source(db, store, source_id="src-crash")
+
+        class _CrashingLLM:
+            async def complete_structured(self, **_kwargs: Any) -> Any:
+                raise RuntimeError("unexpected non-router crash")
+
+        svc = RepairerService(
+            db=db,
+            snapshot_store=store,
+            sandbox_runner=_CodeExecSandboxRunner(store),
+            llm=_CrashingLLM(),
+            lock_registry=locks,
+            now_fn=lambda: _TS1,
+        )
+        svc.enqueue_repair(
+            source_id="src-crash",
+            from_spec_version=1,
+            broken_bundle_id=broken_id,
+            trigger_reason="extract_error",
+            last_healthy_bundle_id=healthy_id,
+        )
+        await svc.wait_idle()
+        src = await db.run(lambda c: SourceRepository.get(c, "src-crash"))
+        att = await db.run(lambda c: RepairAttemptRepository.latest_for_source(c, "src-crash"))
+        assert src is not None and src.health_state == "needs_attention"
+        assert att is not None and att.status == "failed"
+        assert att.detail is not None and "unexpected_repair_error" in att.detail
+    finally:
+        await db.close()
