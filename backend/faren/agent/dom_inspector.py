@@ -11,7 +11,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import (
     BeautifulSoup,
@@ -25,8 +25,10 @@ from bs4 import (
 from soupsieve import SelectorSyntaxError
 
 from faren.errors import ModelCorrectableError
+from faren.fetch.http_fetcher import is_pdf_magic
 from faren.records.models import is_valid_http_url
 from faren.sandbox.base import SnapshotReader
+from faren.sources.models import SnapshotDoc
 
 MAX_INITIAL_DOM_CHARS: int = 12_000
 MAX_INSPECT_SELECTOR_CHARS: int = 256
@@ -957,6 +959,171 @@ def load_and_clean_primary_document(
     )
 
 
+_PDF_MEDIA_TYPES: frozenset[str] = frozenset({"application/pdf", "application/x-pdf"})
+_URL_IN_TEXT_RE: re.Pattern[str] = re.compile(r"https?://[^\s'\"<>\\\]\)]+")
+
+
+def is_pdf_document(doc: SnapshotDoc, raw_bytes: bytes | None = None) -> bool:
+    """Return True when ``doc`` represents a PDF document (magic bytes authoritative if given)."""
+    if raw_bytes is not None:
+        return is_pdf_magic(raw_bytes)
+    media_type = doc.content_type.split(";", 1)[0].strip().lower()
+    if media_type in _PDF_MEDIA_TYPES:
+        return True
+    return urlsplit(doc.url).path.lower().endswith(".pdf")
+
+
+def format_captured_xhr_summary(
+    reader: SnapshotReader,
+    *,
+    doc_index: int = 0,
+    max_chars: int = 3_000,
+) -> str | None:
+    """Format a bounded, untrusted-delimited summary of ``captured_xhr`` on ``doc_index``."""
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError(f"max_chars must be an integer >= 1, got {max_chars!r}")
+    docs = reader.bundle.documents
+    if isinstance(doc_index, bool) or not isinstance(doc_index, int):
+        return None
+    if doc_index < 0 or doc_index >= len(docs):
+        return None
+    xhrs = docs[doc_index].captured_xhr
+    if not xhrs:
+        return None
+
+    lines: list[str] = [f"Captured XHR responses for doc[{doc_index}] ({len(xhrs)} total):"]
+    for idx, xhr in enumerate(xhrs):
+        try:
+            raw = reader.read_bytes(xhr)
+            decoded = decode_snapshot_bytes(raw, content_type=xhr.content_type)
+            byte_count = len(raw)
+        except OSError:
+            decoded = ""
+            byte_count = 0
+        compact_preview = " ".join(decoded[:240].split())
+        if len(decoded) > 240:
+            compact_preview = compact_preview[:237] + "..."
+        lines.append(
+            f"- xhr_index={idx} {xhr.method} {xhr.status_code} {xhr.url} "
+            f"({xhr.content_type}, {byte_count} bytes) preview: {compact_preview}"
+        )
+
+    combined = escape_untrusted_delimiters("\n".join(lines))
+    capped, _ = _truncate_with_marker(combined, max_chars)
+    return wrap_untrusted_snapshot(capped)
+
+
+def inspect_captured_xhr(
+    reader: SnapshotReader,
+    *,
+    doc_index: int = 0,
+    xhr_index: int = 0,
+    text_range: tuple[int, int] | None = None,
+    max_chars: int = MAX_INSPECT_OUTPUT_CHARS,
+) -> InspectResult:
+    """Inspect a captured XHR response body under strict bounds and untrusted framing."""
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError(f"max_chars must be an integer >= 1, got {max_chars!r}")
+    if isinstance(doc_index, bool) or not isinstance(doc_index, int):
+        raise ModelCorrectableError(f"doc_index must be an integer, got {doc_index!r}")
+    docs = reader.bundle.documents
+    if doc_index < 0 or doc_index >= len(docs):
+        raise ModelCorrectableError(
+            f"doc_index {doc_index} is out of range (bundle has {len(docs)} document(s))"
+        )
+    xhrs = docs[doc_index].captured_xhr
+    if isinstance(xhr_index, bool) or not isinstance(xhr_index, int):
+        raise ModelCorrectableError(f"xhr_index must be an integer, got {xhr_index!r}")
+    if xhr_index < 0 or xhr_index >= len(xhrs):
+        raise ModelCorrectableError(
+            f"xhr_index {xhr_index} is out of range (doc[{doc_index}] has {len(xhrs)} captured XHR)"
+        )
+
+    validated_range: tuple[int, int] | None = None
+    if text_range is not None:
+        if not isinstance(text_range, (tuple, list)) or len(text_range) != 2:
+            raise ModelCorrectableError("text_range must be a (start, end) pair of integers")
+        start, end = text_range
+        if (
+            isinstance(start, bool)
+            or isinstance(end, bool)
+            or not isinstance(start, int)
+            or not isinstance(end, int)
+        ):
+            raise ModelCorrectableError("text_range bounds must be integers (not booleans)")
+        if start < 0 or end < start:
+            raise ModelCorrectableError(
+                f"text_range must satisfy 0 <= start <= end, got ({start}, {end})"
+            )
+        if start > MAX_INSPECT_SERIALIZE_CHARS:
+            raise ModelCorrectableError(
+                f"text_range start {start} exceeds maximum inspectable offset of "
+                f"{MAX_INSPECT_SERIALIZE_CHARS}"
+            )
+        validated_range = (start, end)
+
+    xhr = xhrs[xhr_index]
+    raw = reader.read_bytes(xhr)
+    decoded = decode_snapshot_bytes(raw, content_type=xhr.content_type)
+    raw_snippet = (
+        decoded[validated_range[0] : validated_range[1]] if validated_range is not None else decoded
+    )
+    raw_chars = len(raw_snippet)
+    header = (
+        f"XHR[{xhr_index}] {xhr.method} {xhr.status_code} {xhr.url} "
+        f"({xhr.content_type}, {len(raw)} bytes)\n"
+    )
+    escaped_body = escape_untrusted_delimiters(raw_snippet)
+    capped_body, truncated = _truncate_with_marker(escaped_body, max_chars)
+    wrapped = wrap_untrusted_snapshot(escape_untrusted_delimiters(header) + capped_body)
+    return InspectResult(
+        content=wrapped,
+        raw_chars=raw_chars,
+        truncated=truncated,
+        match_count=None,
+    )
+
+
+def collect_captured_xhr_grounding_text(
+    reader: SnapshotReader,
+    *,
+    doc_index: int = 0,
+    max_chars: int = MAX_INITIAL_DOM_CHARS,
+) -> tuple[str, tuple[str, ...]]:
+    """Collect bounded plain text and valid HTTP URLs from ``captured_xhr`` for Canary grounding."""
+    docs = reader.bundle.documents
+    if doc_index < 0 or doc_index >= len(docs):
+        return "", ()
+    xhrs = docs[doc_index].captured_xhr
+    if not xhrs:
+        return "", ()
+
+    text_parts: list[str] = []
+    urls: list[str] = []
+    seen_urls: set[str] = set()
+    budget = max_chars
+    for xhr in xhrs:
+        if budget <= 0:
+            break
+        try:
+            raw = reader.read_bytes(xhr)
+            decoded = decode_snapshot_bytes(raw, content_type=xhr.content_type)
+        except OSError:
+            continue
+        snippet = decoded[:budget]
+        normalized = " ".join(snippet.split())
+        if normalized:
+            text_parts.append(normalized)
+            budget -= len(normalized) + 1
+        for match in _URL_IN_TEXT_RE.finditer(snippet):
+            candidate = match.group(0).rstrip(".,;:")
+            if candidate not in seen_urls and is_valid_http_url(candidate):
+                seen_urls.add(candidate)
+                urls.append(candidate)
+
+    return " ".join(text_parts)[:max_chars], tuple(urls)
+
+
 __all__ = [
     "DOM_PARSE_CACHE_MAX_ENTRIES",
     "INSPECT_TIMEOUT_S",
@@ -970,9 +1137,13 @@ __all__ = [
     "DomParseCache",
     "InspectResult",
     "clean_html_for_agent",
+    "collect_captured_xhr_grounding_text",
     "decode_snapshot_bytes",
     "escape_untrusted_delimiters",
+    "format_captured_xhr_summary",
+    "inspect_captured_xhr",
     "inspect_snapshot",
+    "is_pdf_document",
     "load_and_clean_primary_document",
     "select_primary_content_subtree",
     "wrap_untrusted_snapshot",
