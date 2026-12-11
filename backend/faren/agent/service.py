@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from faren.agent.expectations import build_clamped_fetch_plan
-from faren.agent.explorer import ExplorerAgent
+from faren.agent.explorer import ExplorerAgent, _EphemeralSnapshotStore
 from faren.agent.models import (
     DEFAULT_EXPLORER_TURN_DEADLINE_S,
     MAX_EXPLORER_DEADLINE_S,
@@ -39,7 +39,7 @@ from faren.events import (
     make_explore_updated_event,
     make_graduation_changed_event,
 )
-from faren.fetch.http_fetcher import FetchError
+from faren.fetch.http_fetcher import FetchError, is_pdf_magic
 from faren.fetch.snapshot_store import SAFE_SEGMENT_PATTERN
 from faren.fetch.ssrf import FetchPolicy, classify_ip_blocked
 from faren.ids import new_ulid
@@ -47,7 +47,7 @@ from faren.llm.router import LLMRouter
 from faren.radar.models import GraduationState
 from faren.records.models import RecordSchema, schemas_match_for_lock
 from faren.sandbox.base import SandboxRunner, SnapshotReader
-from faren.sources.models import SnapshotBundle, SourceSpec
+from faren.sources.models import FetchTier, SnapshotBundle, SourceSpec
 from faren.storage.db import Database
 from faren.storage.repositories import (
     ExploreSessionRepository,
@@ -161,6 +161,20 @@ def _validate_source_name(name: str) -> str:
             f"(got {len(cleaned)})"
         )
     return cleaned
+
+
+_ALLOWED_FETCH_TIERS: frozenset[str] = frozenset({"static_http", "feed", "pdf", "browser"})
+
+
+def _validate_fetch_tier(fetch_tier: FetchTier | None) -> FetchTier | None:
+    if fetch_tier is None:
+        return None
+    if not isinstance(fetch_tier, str) or fetch_tier not in _ALLOWED_FETCH_TIERS:
+        raise ExploreValidationError(
+            f"fetch_tier must be one of {sorted(_ALLOWED_FETCH_TIERS)!r} or None, "
+            f"got {fetch_tier!r}"
+        )
+    return fetch_tier
 
 
 def _validate_note(value: str | None, *, field_name: str) -> str | None:
@@ -464,6 +478,7 @@ class ExploreService:
         next_spec_version: int,
         locked_schema: RecordSchema | None,
         locked_record_key: list[str] | None,
+        requested_fetch_tier: FetchTier | None = None,
     ) -> asyncio.Task[None]:
         task = asyncio.create_task(
             self._run_explore_task(
@@ -476,6 +491,7 @@ class ExploreService:
                 locked_schema=locked_schema,
                 locked_record_key=locked_record_key,
                 owned_lock=owned_lock,
+                requested_fetch_tier=requested_fetch_tier,
             ),
             name=f"faren-explore-{session.session_id}",
         )
@@ -532,11 +548,13 @@ class ExploreService:
         name: str,
         seed_url: str,
         goal: str | None = None,
+        fetch_tier: FetchTier | None = None,
     ) -> tuple[SourceRow, ExploreSessionRow]:
         """Validate inputs synchronously (D3), persist exploring source/session, and start task."""
         clean_name = _validate_source_name(name)
         clean_goal = _validate_note(goal, field_name="goal")
         clean_url = _validate_seed_url_sync(seed_url, fetch_policy=self._fetch_policy)
+        clean_tier = _validate_fetch_tier(fetch_tier)
 
         if not _is_llm_configured(self._llm):
             raise LLMNotConfiguredError(
@@ -613,6 +631,7 @@ class ExploreService:
                 next_spec_version=1,
                 locked_schema=None,
                 locked_record_key=None,
+                requested_fetch_tier=clean_tier,
             )
             task_spawned = True
             return source_row, session_row
@@ -712,12 +731,16 @@ class ExploreService:
         locked_schema: RecordSchema | None,
         locked_record_key: list[str] | None,
         owned_lock: _OwnedLock,
+        requested_fetch_tier: FetchTier | None = None,
     ) -> None:
         started_mono = self._clock()
         bundle_id: str | None = None
         try:
-            # Step 1: Fetch single-page static_http seed URL under full SSRF policy.
-            fetch_plan = build_clamped_fetch_plan(seed_url)
+            # Step 1: Fetch single-page seed URL under full SSRF policy (auto-detecting PDF).
+            initial_tier: FetchTier = (
+                requested_fetch_tier if requested_fetch_tier is not None else "static_http"
+            )
+            fetch_plan = build_clamped_fetch_plan(seed_url, tier=initial_tier)
             try:
                 documents = await self._fetcher.fetch_plan(fetch_plan)
             except FetchError as fetch_exc:
@@ -737,6 +760,10 @@ class ExploreService:
                     duration_ms=duration_ms,
                 )
                 return
+
+            resolved_tier: FetchTier = initial_tier
+            if requested_fetch_tier is None and is_pdf_magic(documents[0].raw_bytes):
+                resolved_tier = "pdf"
 
             # Step 2: Persist snapshot bundle on disk & in SQLite, then open SnapshotReader.
             fetched_at = self._now()
@@ -792,9 +819,16 @@ class ExploreService:
                 if progressed is not None:
                     self._emit_explore_updated(progressed)
 
+            ephemeral_store: _EphemeralSnapshotStore | None = (
+                self._snapshot_store
+                if isinstance(self._snapshot_store, _EphemeralSnapshotStore)
+                else None
+            )
             agent = ExplorerAgent(
                 llm=self._llm,
                 sandbox_runner=self._sandbox_runner,
+                fetcher=self._fetcher,
+                snapshot_store=ephemeral_store,
                 clock=self._clock,
                 max_turns=self._max_turns,
                 max_total_tokens=self._max_total_tokens,
@@ -809,6 +843,7 @@ class ExploreService:
                 bundle=bundle,
                 reader=reader,
                 budget_key=f"source:{source_id}",
+                fetch_tier=resolved_tier,
                 goal=goal,
                 feedback_note=feedback_note,
                 locked_schema=locked_schema,
@@ -1141,6 +1176,7 @@ class ExploreService:
                 int,
                 RecordSchema | None,
                 list[str] | None,
+                FetchTier | None,
             ]:
                 if ExploreSessionRepository.has_any_running(conn):
                     raise ExploreConflictError("Another exploration session is already running")
@@ -1158,8 +1194,15 @@ class ExploreService:
 
                 locked_schema: RecordSchema | None = None
                 locked_key: list[str] | None = None
+                inherited_tier: FetchTier | None = (
+                    current.candidate_spec.fetch_plan.tier
+                    if current.candidate_spec is not None
+                    else None
+                )
+                active_spec = SourceSpecRepository.get_active(conn, source.source_id)
+                if inherited_tier is None and active_spec is not None:
+                    inherited_tier = active_spec.fetch_plan.tier
                 if source.schema_locked and not current.confirm_schema_reset:
-                    active_spec = SourceSpecRepository.get_active(conn, source.source_id)
                     if active_spec is None:
                         raise ExploreConflictError(
                             f"Cannot enforce Schema Lock for source {source.source_id!r}: "
@@ -1222,6 +1265,7 @@ class ExploreService:
                     next_ver,
                     locked_schema,
                     locked_key,
+                    inherited_tier,
                 )
 
             (
@@ -1232,6 +1276,7 @@ class ExploreService:
                 next_version,
                 locked_schema,
                 locked_key,
+                inherited_tier,
             ) = await self._db.run(_reject_and_retry_tx)
 
             self._emit_explore_updated(rejected_row)
@@ -1256,6 +1301,7 @@ class ExploreService:
                 next_spec_version=next_version,
                 locked_schema=locked_schema,
                 locked_record_key=locked_key,
+                requested_fetch_tier=inherited_tier,
             )
             task_spawned = True
             return rejected_row, new_session_row
@@ -1291,6 +1337,7 @@ class ExploreService:
         *,
         feedback_note: str | None = None,
         confirm_schema_reset: bool = False,
+        fetch_tier: FetchTier | None = None,
     ) -> ExploreSessionRow:
         """Start a new exploration session for an existing source (with or without schema reset)."""
         if not isinstance(confirm_schema_reset, bool):
@@ -1298,6 +1345,7 @@ class ExploreService:
                 f"confirm_schema_reset must be a bool, got {type(confirm_schema_reset).__name__}"
             )
         clean_feedback = _validate_note(feedback_note, field_name="feedback_note")
+        clean_tier = _validate_fetch_tier(fetch_tier)
 
         if not _is_llm_configured(self._llm):
             raise LLMNotConfiguredError(
@@ -1333,6 +1381,7 @@ class ExploreService:
                 int,
                 RecordSchema | None,
                 list[str] | None,
+                FetchTier | None,
             ]:
                 if ExploreSessionRepository.has_any_running(conn):
                     raise ExploreConflictError("Another exploration session is already running")
@@ -1365,8 +1414,11 @@ class ExploreService:
 
                 locked_schema: RecordSchema | None = None
                 locked_key: list[str] | None = None
+                inherited_tier: FetchTier | None = clean_tier
+                active_spec = SourceSpecRepository.get_active(conn, source.source_id)
+                if inherited_tier is None and active_spec is not None:
+                    inherited_tier = active_spec.fetch_plan.tier
                 if source.schema_locked and not confirm_schema_reset:
-                    active_spec = SourceSpecRepository.get_active(conn, source.source_id)
                     if active_spec is None:
                         raise ExploreConflictError(
                             f"Cannot enforce Schema Lock for source {source.source_id!r}: "
@@ -1441,6 +1493,7 @@ class ExploreService:
                     next_ver,
                     locked_schema,
                     locked_key,
+                    inherited_tier,
                 )
 
             (
@@ -1451,6 +1504,7 @@ class ExploreService:
                 next_version,
                 locked_schema,
                 locked_key,
+                inherited_tier,
             ) = await self._db.run(_reexplore_tx)
 
             for rejected_prior in rejected_priors:
@@ -1476,6 +1530,7 @@ class ExploreService:
                 next_spec_version=next_version,
                 locked_schema=locked_schema,
                 locked_record_key=locked_key,
+                requested_fetch_tier=inherited_tier,
             )
             task_spawned = True
             return session_row
