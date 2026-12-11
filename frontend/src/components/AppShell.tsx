@@ -29,6 +29,7 @@ import {
   PlusIcon,
   RadarIcon,
   ShieldCheckIcon,
+  SlidersIcon,
   WifiOffIcon,
 } from "./Icons";
 
@@ -40,7 +41,8 @@ export type AppShellView =
   | "create-source"
   | "radar"
   | "create-radar"
-  | "alerts";
+  | "alerts"
+  | "settings";
 
 export interface AppShellProps {
   readonly sources: readonly SourceSummaryDTO[];
@@ -56,6 +58,9 @@ export interface AppShellProps {
   readonly onOpenCreateRadar?: () => void;
   readonly unreadAlertCount?: number;
   readonly onOpenAlerts?: () => void;
+  readonly onOpenSettings?: () => void;
+  readonly onLocaleChange?: (next: Locale) => void;
+  readonly liveAnnouncement?: string | null;
   readonly children: ReactNode;
 }
 
@@ -201,8 +206,14 @@ function getSourceSidebarMeta(
   if (source.last_run_status === "sandbox_unavailable") {
     const hasKnownRecords =
       source.baseline_established || source.active_record_count > 0;
-    const sbLabel =
-      locale === "en" ? "Sandbox unavailable" : "Sandbox erişilemiyor";
+    const isBrowserTier = source.fetch_tier === "browser";
+    const sbLabel = isBrowserTier
+      ? locale === "en"
+        ? "Browser unavailable"
+        : "Tarayıcı erişilemiyor"
+      : locale === "en"
+        ? "Sandbox unavailable"
+        : "Sandbox erişilemiyor";
     return {
       tone: "warn",
       iconKind: "triangle",
@@ -335,9 +346,19 @@ export function AppShell({
   onOpenCreateRadar,
   unreadAlertCount = 0,
   onOpenAlerts,
+  onOpenSettings,
+  onLocaleChange,
+  liveAnnouncement = null,
   children,
 }: AppShellProps) {
   const { locale, setLocale, tx } = useLocale();
+  const handleSelectLocale = useCallback(
+    (next: Locale): void => {
+      setLocale(next);
+      onLocaleChange?.(next);
+    },
+    [setLocale, onLocaleChange],
+  );
   const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
   const listboxId = useId();
   const radarsListboxId = useId();
@@ -381,6 +402,8 @@ export function AppShell({
     switch (resolvedView) {
       case "alerts":
         return tx("Web Uyarıları", "Web Alerts");
+      case "settings":
+        return tx("Ayarlar", "Settings");
       case "create-radar":
         return tx("Yeni radar ekle", "Add new radar");
       case "create-source":
@@ -394,6 +417,19 @@ export function AppShell({
 
   const connectionLabel = getConnectionStatusLabelTr(sseStatus, locale);
   const connectionClassName = getConnectionClassName(sseStatus);
+  const prevSseStatusRef = useRef<ConnectionStatus>(sseStatus);
+  const [sseTransitionText, setSseTransitionText] = useState<string>("");
+
+  useEffect(() => {
+    if (prevSseStatusRef.current !== sseStatus) {
+      prevSseStatusRef.current = sseStatus;
+      setSseTransitionText(
+        locale === "en"
+          ? `Connection status: ${connectionLabel}`
+          : `Bağlantı durumu: ${connectionLabel}`,
+      );
+    }
+  }, [sseStatus, connectionLabel, locale]);
 
   const closeSwitcher = useCallback((restoreFocus: boolean): void => {
     pendingFocusTargetRef.current = null;
@@ -994,7 +1030,8 @@ export function AppShell({
                   )}
 
                   {onOpenCreateRadar !== undefined ||
-                  onStartCreate !== undefined ? (
+                  onStartCreate !== undefined ||
+                  onOpenSettings !== undefined ? (
                     <div className="mbar-add-wrap">
                       {onOpenCreateRadar !== undefined ? (
                         <button
@@ -1034,6 +1071,28 @@ export function AppShell({
                           <span>{tx("Kaynak ekle", "Add source")}</span>
                         </button>
                       ) : null}
+
+                      {onOpenSettings !== undefined ? (
+                        <button
+                          type="button"
+                          className={
+                            resolvedView === "settings"
+                              ? "mbar-add is-active"
+                              : "mbar-add"
+                          }
+                          aria-current={
+                            resolvedView === "settings" ? "page" : undefined
+                          }
+                          data-mobile-settings="true"
+                          onClick={() => {
+                            onOpenSettings();
+                            closeSwitcher(true);
+                          }}
+                        >
+                          <SlidersIcon />
+                          <span>{tx("Ayarlar", "Settings")}</span>
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -1048,7 +1107,7 @@ export function AppShell({
                 "Dili İngilizce yap",
                 "Switch language to Turkish",
               )}
-              onClick={() => setLocale(locale === "tr" ? "en" : "tr")}
+              onClick={() => handleSelectLocale(locale === "tr" ? "en" : "tr")}
             >
               {locale.toUpperCase()}
             </button>
@@ -1088,6 +1147,8 @@ export function AppShell({
             <div className="crumb">
               {resolvedView === "alerts" ? (
                 <b>{tx("Web Uyarıları", "Web Alerts")}</b>
+              ) : resolvedView === "settings" ? (
+                <b>{tx("Ayarlar", "Settings")}</b>
               ) : resolvedView === "create-radar" ? (
                 <>
                   <span>{tx("Radarlar", "Radars")}</span>
@@ -1138,7 +1199,7 @@ export function AppShell({
                 }
                 aria-pressed={locale === "tr"}
                 data-locale-btn="tr"
-                onClick={() => setLocale("tr")}
+                onClick={() => handleSelectLocale("tr")}
               >
                 TR
               </button>
@@ -1151,11 +1212,28 @@ export function AppShell({
                 }
                 aria-pressed={locale === "en"}
                 data-locale-btn="en"
-                onClick={() => setLocale("en")}
+                onClick={() => handleSelectLocale("en")}
               >
                 EN
               </button>
             </div>
+
+            {onOpenSettings !== undefined ? (
+              <button
+                type="button"
+                className={
+                  resolvedView === "settings"
+                    ? "topbar-alerts topbar-settings is-active"
+                    : "topbar-alerts topbar-settings"
+                }
+                aria-current={resolvedView === "settings" ? "page" : undefined}
+                data-action="open-settings"
+                onClick={onOpenSettings}
+              >
+                <SlidersIcon />
+                <span>{tx("Ayarlar", "Settings")}</span>
+              </button>
+            ) : null}
 
             {onOpenAlerts !== undefined ? (
               <button
@@ -1191,6 +1269,17 @@ export function AppShell({
           </header>
 
           <main id="main-content" className="content" tabIndex={-1}>
+            <div
+              className="sr-only"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              data-live-region="sse"
+            >
+              {liveAnnouncement && liveAnnouncement.trim().length > 0
+                ? liveAnnouncement
+                : sseTransitionText}
+            </div>
             {children}
           </main>
         </div>

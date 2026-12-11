@@ -136,7 +136,7 @@
   --hair: var(--bi-neutral-200);
   --text: var(--bi-text);
   --muted: var(--bi-text-muted);
-  --faint: var(--bi-neutral-500);
+  --faint: #596260; /* M5 WCAG AA >= 5.30:1 across #F4F6F5, #FFFFFF, #EAECEB */
   --primary: var(--bi-primary);
   --on-primary: var(--bi-on-primary);
   --accent: var(--bi-accent);
@@ -159,6 +159,8 @@
   --banner-danger-border: var(--bi-danger-200);
   --banner-info-bg: var(--bi-info-50);
   --banner-info-border: var(--bi-info-200);
+  --drawer-backdrop: color-mix(in srgb, var(--bi-neutral-950) 48%, transparent);
+  --drawer-shadow: -12px 0 32px color-mix(in srgb, var(--bi-neutral-950) 16%, transparent);
 
   /* Typography & Radii */
   --font-display: "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;

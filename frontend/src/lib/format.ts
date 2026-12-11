@@ -477,3 +477,61 @@ export function compareTimestampsDesc(a: string, b: string): number {
   }
   return b > a ? 1 : -1;
 }
+
+/**
+ * Collapses control characters, line breaks, and repeated whitespace into a bounded
+ * single-line string safe for UI banners, cards, and error callouts.
+ */
+export function sanitizeSingleLine(
+  value: unknown,
+  maxLength = 240,
+): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const normalized = value
+    .replace(/[\r\n\t\u000B\u000C\u0085\u2028\u2029]+/g, " ")
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (normalized.length === 0) {
+    return null;
+  }
+
+  const limit = Math.max(2, Math.trunc(maxLength));
+  const codePoints = Array.from(normalized);
+  if (codePoints.length <= limit) {
+    return normalized;
+  }
+
+  return `${codePoints.slice(0, limit - 1).join("")}…`;
+}
+
+/**
+ * Formats a byte size in a compact, locale-aware human string (B / KB / MB).
+ */
+export function formatBytes(
+  bytes: number,
+  locale: Locale = getActiveLocale(),
+): string {
+  const safe = Number.isFinite(bytes) && bytes >= 0 ? bytes : 0;
+  if (safe < 1024) {
+    return `${formatCount(Math.round(safe), locale)} B`;
+  }
+  const kb = safe / 1024;
+  if (kb < 1024) {
+    const formatted = new Intl.NumberFormat(
+      locale === "en" ? "en-US" : "tr-TR",
+      { maximumFractionDigits: 1 },
+    ).format(kb);
+    return `${formatted} KB`;
+  }
+  const mb = kb / 1024;
+  const formatted = new Intl.NumberFormat(
+    locale === "en" ? "en-US" : "tr-TR",
+    { maximumFractionDigits: 2 },
+  ).format(mb);
+  return `${formatted} MB`;
+}

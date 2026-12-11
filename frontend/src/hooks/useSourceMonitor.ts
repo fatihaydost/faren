@@ -1310,6 +1310,10 @@ export function useSourceMonitor(
           // Handled by companion hook useRadarsAndAlerts via onSseEvent
           return;
         }
+        case "spec.updated": {
+          scheduleInvalidation(resolveScope(event.source_id), true);
+          return;
+        }
         case "run.finished": {
           lastFinishedRunIdBySourceRef.current.set(
             event.source_id,

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 
 import { useLocale, type Locale } from "../i18n";
 import {
@@ -16,6 +16,7 @@ import {
   type SourceOperationalState,
 } from "../lib/recordView";
 import {
+  ActivityIcon,
   AlertOctagonIcon,
   AlertTriangleIcon,
   CheckCircleIcon,
@@ -30,6 +31,8 @@ export interface SourceHeaderProps {
   readonly operationalState: SourceOperationalState;
   readonly isRunning: boolean;
   readonly onTriggerRun: () => void;
+  readonly onOpenXRay?: () => void;
+  readonly xRayButtonRef?: RefObject<HTMLButtonElement | null>;
   readonly now?: Date;
 }
 
@@ -159,6 +162,8 @@ export function SourceHeader({
   operationalState,
   isRunning,
   onTriggerRun,
+  onOpenXRay,
+  xRayButtonRef,
   now,
 }: SourceHeaderProps) {
   const { locale, tx } = useLocale();
@@ -203,7 +208,7 @@ export function SourceHeader({
 
         <div className="meta">
           {displayUrl.length > 0 ? (
-            <>
+            <span className="meta-item">
               {isSafeHttpUrl(detail.seed_url) ? (
                 <a
                   href={detail.seed_url}
@@ -215,94 +220,95 @@ export function SourceHeader({
               ) : (
                 <span className="meta-url">{displayUrl}</span>
               )}
-
-              <span className="sep" aria-hidden="true">
-                ·
-              </span>
-            </>
+            </span>
           ) : null}
 
-          {lastRunAt !== null ? (
-            <span>
-              {tx("Son kontrol", "Last check")}{" "}
-              <time dateTime={lastRunAt}>
-                {formatTimestampTr(lastRunAt, now, locale)}
-              </time>
-            </span>
-          ) : (
-            <span>{tx("Henüz kontrol edilmedi", "Not checked yet")}</span>
-          )}
+          <span className="meta-item">
+            {lastRunAt !== null ? (
+              <span>
+                {tx("Son kontrol", "Last check")}{" "}
+                <time dateTime={lastRunAt}>
+                  {formatTimestampTr(lastRunAt, now, locale)}
+                </time>
+              </span>
+            ) : (
+              <span>{tx("Henüz kontrol edilmedi", "Not checked yet")}</span>
+            )}
+          </span>
 
           {hasRunOrBaseline ? (
             <>
               {operationalState.runFailure !== null ? (
-                <>
-                  <span className="sep" aria-hidden="true">
-                    ·
-                  </span>
+                <span className="meta-item">
                   <span className="st warn">
                     <AlertTriangleIcon />
                     <span>{runFailureLabel}</span>
                   </span>
-                </>
+                </span>
               ) : null}
 
-              <span className="sep" aria-hidden="true">
-                ·
+              <span className="meta-item">
+                {renderHealthIndicator(detail.health_state, locale)}
               </span>
-              {renderHealthIndicator(detail.health_state, locale)}
 
               {showStaleBadge ? (
-                <>
-                  <span className="sep" aria-hidden="true">
-                    ·
-                  </span>
+                <span className="meta-item">
                   <span className="st warn">
                     <ClockIcon />
                     <span>{tx("Bayat", "Stale")}</span>
                   </span>
-                </>
+                </span>
               ) : null}
             </>
           ) : null}
 
           {graduationIndicator !== null ? (
-            <>
-              <span className="sep" aria-hidden="true">
-                ·
-              </span>
-              {graduationIndicator}
-            </>
+            <span className="meta-item">{graduationIndicator}</span>
           ) : null}
 
           {acquisitionLabel !== null ? (
-            <>
-              <span className="sep" aria-hidden="true">
-                ·
-              </span>
+            <span className="meta-item">
               <span className="st tier" data-fetch-tier={detail.fetch_tier}>
                 <span>{acquisitionLabel}</span>
               </span>
-            </>
+            </span>
           ) : null}
         </div>
       </div>
 
-      {showRunButton ? (
-        <button
-          type="button"
-          className="btn primary"
-          onClick={onTriggerRun}
-          disabled={isRunning || isRepairBlockingRun}
-          aria-busy={isRunning}
-        >
-          <RefreshIcon className={isRunning ? "spin" : undefined} />
-          <span>
-            {isRunning
-              ? tx("Kontrol ediliyor…", "Checking…")
-              : tx("Şimdi kontrol et", "Check now")}
-          </span>
-        </button>
+      {onOpenXRay !== undefined || showRunButton ? (
+        <div className="page-head-actions">
+          {onOpenXRay !== undefined ? (
+            <button
+              ref={xRayButtonRef}
+              type="button"
+              className="btn quiet xray-trigger-btn"
+              onClick={onOpenXRay}
+              aria-haspopup="dialog"
+              data-action="open-xray"
+            >
+              <ActivityIcon />
+              <span>X-Ray</span>
+            </button>
+          ) : null}
+
+          {showRunButton ? (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={onTriggerRun}
+              disabled={isRunning || isRepairBlockingRun}
+              aria-busy={isRunning}
+            >
+              <RefreshIcon className={isRunning ? "spin" : undefined} />
+              <span>
+                {isRunning
+                  ? tx("Kontrol ediliyor…", "Checking…")
+                  : tx("Şimdi kontrol et", "Check now")}
+              </span>
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

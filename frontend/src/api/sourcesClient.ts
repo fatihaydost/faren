@@ -2307,9 +2307,9 @@ export async function fetchSourceChangeEvents(
   );
 }
 
-function buildJsonMutationInit(
-  method: "POST" | "PATCH" | "DELETE",
-  body: string,
+export function buildJsonMutationInit(
+  method: "POST" | "PATCH" | "PUT" | "DELETE",
+  body: string = "{}",
   signal?: AbortSignal,
 ): RequestInit {
   return signal === undefined
