@@ -183,42 +183,89 @@ class SourceSpecPatch(BaseModel):
         return self
 
 
-def _normalized_url_host_and_port(url: str) -> tuple[str, int | None]:
-    """Return ``(normalized_host, non_default_port_or_none)`` for domain/port comparison."""
+def _normalize_idna_host(raw_host: str) -> str:
+    """Normalize a hostname using IDNA ASCII folding, lowercasing, and trailing-dot stripping."""
+    stripped = raw_host.strip()
+    if not stripped:
+        return ""
+    # Preserve IPv6 literals without IDNA mangling.
+    if ":" in stripped:
+        return stripped.lower()
+    try:
+        return stripped.encode("idna").decode("ascii").rstrip(".").lower()
+    except UnicodeError:
+        return stripped.rstrip(".").lower()
+
+
+def _normalized_url_origin(url: str) -> tuple[str, str, int | None]:
+    """Return ``(scheme, normalized_host, non_default_port_or_none)`` with IDNA normalization."""
     parsed = urlsplit(url)
-    host = (parsed.hostname or "").rstrip(".").lower()
+    raw_host = (parsed.hostname or "").strip()
+    host = _normalize_idna_host(raw_host)
     scheme = (parsed.scheme or "").lower()
     port = parsed.port
     if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
-        return (host, None)
+        return (scheme, host, None)
+    return (scheme, host, port)
+
+
+def _normalized_url_host_and_port(url: str) -> tuple[str, int | None]:
+    """Return ``(normalized_host, non_default_port_or_none)`` for domain/port comparison."""
+    _scheme, host, port = _normalized_url_origin(url)
     return (host, port)
 
 
-def _extract_fetch_plan_host_ports(plan: FetchPlan) -> frozenset[tuple[str, int | None]]:
-    origins: set[tuple[str, int | None]] = {
-        _normalized_url_host_and_port(url) for url in plan.seed_urls
+def _extract_fetch_plan_origins(plan: FetchPlan) -> frozenset[tuple[str, str, int | None]]:
+    origins: set[tuple[str, str, int | None]] = {
+        _normalized_url_origin(url) for url in plan.seed_urls
     }
     if isinstance(plan.pagination, UrlTemplatePagination):
         sample_url = plan.pagination.template.replace("{page}", str(plan.pagination.start_page))
-        origins.add(_normalized_url_host_and_port(sample_url))
+        origins.add(_normalized_url_origin(sample_url))
     return frozenset(origins)
+
+
+def _origin_compatible(
+    base_origin: tuple[str, str, int | None],
+    candidate_origin: tuple[str, str, int | None],
+) -> bool:
+    """Return True iff candidate stays on the exact same host/port without https->http downgrade."""
+    base_scheme, base_host, base_port = base_origin
+    cand_scheme, cand_host, cand_port = candidate_origin
+    if base_host != cand_host or base_port != cand_port:
+        return False
+    # M5 m2 / I3: Reject https -> http downgrade on both default and explicit ports;
+    # allow http -> https upgrade ONLY when port is unchanged (e.g., default port 80->443).
+    if base_scheme == "https" and cand_scheme != "https":
+        return False
+    return True
+
+
+def _extract_fetch_plan_host_ports(plan: FetchPlan) -> frozenset[tuple[str, int | None]]:
+    return frozenset((host, port) for _, host, port in _extract_fetch_plan_origins(plan))
 
 
 def extract_fetch_plan_hosts(plan: FetchPlan) -> frozenset[str]:
     """Return all normalized hostnames referenced by ``plan.seed_urls`` and URL pagination."""
-    return frozenset(host for host, _ in _extract_fetch_plan_host_ports(plan))
+    return frozenset(host for _, host, _ in _extract_fetch_plan_origins(plan))
 
 
 def url_changes_domain(base_url: str, candidate_url: str) -> bool:
-    """Return True if ``candidate_url`` points to a different host or non-default port."""
-    return _normalized_url_host_and_port(base_url) != _normalized_url_host_and_port(candidate_url)
+    """Return True if ``candidate_url`` changes host/port or downgrades ``https`` to ``http``."""
+    return not _origin_compatible(
+        _normalized_url_origin(base_url),
+        _normalized_url_origin(candidate_url),
+    )
 
 
 def fetch_plan_changes_domain(old_plan: FetchPlan, new_plan: FetchPlan) -> bool:
-    """Return True if ``new_plan`` adds a host or non-default port absent from ``old_plan``."""
-    old_origins = _extract_fetch_plan_host_ports(old_plan)
-    new_origins = _extract_fetch_plan_host_ports(new_plan)
-    return not new_origins.issubset(old_origins)
+    """Return True if ``new_plan`` adds a host/port absent from ``old_plan`` or downgrades HTTPS."""
+    old_origins = _extract_fetch_plan_origins(old_plan)
+    new_origins = _extract_fetch_plan_origins(new_plan)
+    for new_origin in new_origins:
+        if not any(_origin_compatible(old_origin, new_origin) for old_origin in old_origins):
+            return True
+    return False
 
 
 def validate_extractor_ast(code: str) -> ast.Module:

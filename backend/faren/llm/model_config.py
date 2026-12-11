@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -24,6 +26,7 @@ from pydantic import (
     field_validator,
 )
 
+from faren.fetch.ssrf import classify_ip_blocked
 from faren.llm.models import (
     DEFAULT_MAX_TOKENS,
     DEFAULT_TIMEOUT_S,
@@ -35,7 +38,14 @@ from faren.llm.models import (
     RoleName,
     RouterConfig,
 )
-from faren.time import UtcDatetime, format_sqlite_utc, parse_sqlite_utc, validate_utc_datetime
+from faren.time import (
+    UtcDatetime,
+    format_sqlite_utc,
+    parse_sqlite_utc,
+    validate_utc_datetime,
+)
+
+logger = logging.getLogger(__name__)
 
 FAREN_ALLOW_PAID_MODELS_ENV: str = "FAREN_ALLOW_PAID_MODELS"
 OPENROUTER_API_KEY_ENV: str = "OPENROUTER_API_KEY"
@@ -113,6 +123,9 @@ def _parse_http_scheme_and_host(base_url: str | None) -> tuple[str, str] | None:
         _ = parsed.port
     except ValueError:
         return None
+    # M5 r3: Unconditionally reject URL userinfo (prevents host confusion & key exfiltration).
+    if parsed.username is not None or parsed.password is not None:
+        return None
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"} or not parsed.netloc:
         return None
@@ -138,34 +151,104 @@ def is_loopback_base_url(base_url: str | None) -> bool:
 
 
 def is_openrouter_host(base_url: str | None) -> bool:
-    """Return True iff ``base_url`` is ``None`` or ``https://openrouter.ai``."""
+    """Return True iff ``base_url`` is ``None`` or ``https://openrouter.ai`` (default port 443, no userinfo)."""  # noqa: E501
     if base_url is None:
         return True
-    parsed = _parse_http_scheme_and_host(base_url)
-    return parsed is not None and parsed[0] == "https" and parsed[1] == _OPENROUTER_HOST
+    parsed_sh = _parse_http_scheme_and_host(base_url)
+    if parsed_sh is None or parsed_sh[0] != "https" or parsed_sh[1] != _OPENROUTER_HOST:
+        return False
+    parsed = urlsplit(base_url)
+    return parsed.port in (None, 443)
+
+
+def validate_target_base_url_security(
+    target: ModelTarget,
+    *,
+    self_bind_port: int | None = None,
+) -> None:
+    """Enforce unconditional SSRF and API-key-exfiltration guards on ``target.base_url`` (M5 C1/r3).
+
+    Runs EVEN when ``FAREN_ALLOW_PAID_MODELS=1``:
+    - ``provider == "openrouter"`` MUST point only at ``None`` or ``https://openrouter.ai`` (443, no userinfo).
+    - ``provider == "openai_compat"`` MUST specify a valid HTTP(S) URL without userinfo/control chars;
+      loopback targets cannot target ``self_bind_port`` (self-SSRF), and non-loopback targets MUST use
+      ``https://`` and cannot target private/link-local/metadata IP literals.
+    """  # noqa: E501
+    if target.provider == "fake":
+        return
+
+    if target.provider == "openrouter":
+        if not is_openrouter_host(target.base_url):
+            raise PaidModelNotAllowedError(
+                f"OpenRouter target {target.name!r} has disallowed base_url {target.base_url!r}; "
+                f"only {DEFAULT_OPENROUTER_BASE_URL} (HTTPS port 443, no userinfo) is permitted",
+                target_name=target.name,
+                provider=target.provider,
+                model=target.model,
+            )
+        return
+
+    if target.provider == "openai_compat":
+        parsed_sh = _parse_http_scheme_and_host(target.base_url)
+        if parsed_sh is None or target.base_url is None:
+            raise PaidModelNotAllowedError(
+                f"openai_compat target {target.name!r} has invalid or unsafe base_url "
+                f"{target.base_url!r} (userinfo and control characters are forbidden)",
+                target_name=target.name,
+                provider=target.provider,
+                model=target.model,
+            )
+        scheme, hostname = parsed_sh
+        parsed = urlsplit(target.base_url)
+        effective_port = (
+            parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+        )
+        if hostname in _LOOPBACK_HOSTS:
+            if self_bind_port is not None and effective_port == self_bind_port:
+                raise PaidModelNotAllowedError(
+                    f"Loopback openai_compat target {target.name!r} cannot target Faren's own "
+                    f"API port ({self_bind_port})",
+                    target_name=target.name,
+                    provider=target.provider,
+                    model=target.model,
+                )
+            return
+
+        if scheme != "https":
+            raise PaidModelNotAllowedError(
+                f"Remote openai_compat target {target.name!r} must use https:// (got {scheme!r})",
+                target_name=target.name,
+                provider=target.provider,
+                model=target.model,
+            )
+        try:
+            ip_obj = ipaddress.ip_address(hostname)
+        except ValueError:
+            ip_obj = None
+        if ip_obj is not None:
+            blocked_reason = classify_ip_blocked(ip_obj)
+            if blocked_reason is not None:
+                raise PaidModelNotAllowedError(
+                    f"Remote openai_compat target {target.name!r} targets blocked IP "
+                    f"{hostname!r} ({blocked_reason})",
+                    target_name=target.name,
+                    provider=target.provider,
+                    model=target.model,
+                )
 
 
 def assert_target_billing_allowed(
     target: ModelTarget,
     *,
     env: Mapping[str, str] | None = None,
+    self_bind_port: int | None = None,
 ) -> None:
-    """Enforce Faren's default ``:free``-only paid-model billing guard (ADR-002 Amendment 1, B-R1).
-
-    Rules:
-    1. ``provider == "fake"`` is always allowed.
-    2. ``FAREN_ALLOW_PAID_MODELS == "1"`` in ``env`` (or ``os.environ``) allows any target.
-    3. ``provider == "openai_compat"`` is allowed ONLY when ``is_loopback_base_url`` is True;
-       remote ``openai_compat`` targets always require the env override (B-R1a).
-    4. ``provider == "openrouter"`` is allowed ONLY when ``is_openrouter_host(target.base_url)``
-       (``None`` or ``https://openrouter.ai``), ``target.model`` matches the strict single-colon
-       ``<vendor>/<model>:free`` regex, every ``extra_body`` key (stripped, lowercased) is in
-       ``{"reasoning", "include_reasoning", "usage", "provider", "models"}``, and any
-       ``extra_body["models"]`` is a non-empty ``list[str]`` where every entry matches the same
-       strict ``:free`` slug regex (B-R1b).
-    """
+    """Enforce Faren's base_url security guard (C1) and ``:free``-only billing guard (B-R1)."""
     if target.provider == "fake":
         return
+
+    # C1 / r3: Unconditional base_url security guard even when FAREN_ALLOW_PAID_MODELS=1.
+    validate_target_base_url_security(target, self_bind_port=self_bind_port)
 
     effective_env: Mapping[str, str] = os.environ if env is None else env
     if effective_env.get(FAREN_ALLOW_PAID_MODELS_ENV) == "1":
@@ -541,6 +624,33 @@ class ModelConfigRepository:
         return [ModelConfigRepository.upsert_row(conn, row) for row in rows_to_write]
 
     @staticmethod
+    def replace_role_targets(
+        conn: sqlite3.Connection,
+        role: RoleName,
+        rows: Sequence[ModelConfigRow],
+    ) -> list[ModelConfigRow]:
+        """Atomically replace all ``model_configs`` rows for ``role`` (caller owns transaction)."""
+        validated_role = _ROLE_ADAPTER.validate_python(role)
+        seen_names: set[str] = set()
+        validated_rows: list[ModelConfigRow] = []
+        for row in rows:
+            if not isinstance(row, ModelConfigRow):
+                raise TypeError(f"Expected ModelConfigRow, got {type(row).__name__}")
+            if row.role != validated_role:
+                raise ValueError(
+                    f"Row role {row.role!r} does not match target role {validated_role!r}"
+                )
+            if row.target_name in seen_names:
+                raise ValueError(
+                    f"Duplicate target_name {row.target_name!r} for role {validated_role!r}"
+                )
+            seen_names.add(row.target_name)
+            validated_rows.append(row)
+
+        conn.execute("DELETE FROM model_configs WHERE role = ?", (validated_role,))
+        return [ModelConfigRepository.upsert_row(conn, row) for row in validated_rows]
+
+    @staticmethod
     def upsert_router_config(
         conn: sqlite3.Connection,
         config: RouterConfig,
@@ -721,10 +831,21 @@ def load_openrouter_api_key(
     if isinstance(env_value, str) and env_value.strip():
         return env_value.strip()
 
+    explicit_override = (
+        secrets_path is None
+        and isinstance(effective_env.get(FAREN_SECRETS_PATH_ENV), str)
+        and bool(effective_env[FAREN_SECRETS_PATH_ENV].strip())
+    )
     if secrets_path is None:
         secrets_path = resolve_secrets_env_path(env=effective_env)
     resolved_path = Path(secrets_path).expanduser()
     if not resolved_path.is_file():
+        if explicit_override:
+            logger.warning(
+                "%s points to missing file: %s",
+                FAREN_SECRETS_PATH_ENV,
+                resolved_path,
+            )
         return None
 
     found_value: str | None = None
@@ -762,4 +883,5 @@ __all__ = [
     "is_openrouter_host",
     "load_openrouter_api_key",
     "resolve_secrets_env_path",
+    "validate_target_base_url_security",
 ]

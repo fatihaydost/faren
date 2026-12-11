@@ -2225,7 +2225,10 @@ class RepairerService:
                                             shadow_bundle.bundle_id,
                                             exc_info=True,
                                         )
-                        assert commit_res is not None
+                        if commit_res is None:
+                            raise RuntimeError(
+                                "Repair commit transaction returned None unexpectedly"
+                            )
                         if commit_res.final_attempt is not None:
                             radar_id = (
                                 commit_res.source_after.radar_id

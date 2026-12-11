@@ -514,9 +514,10 @@ def _assert_billing_allowed_redacted(
     *,
     env: Mapping[str, str] | None,
     secrets: Sequence[str],
+    self_bind_port: int | None = None,
 ) -> None:
     try:
-        assert_target_billing_allowed(target, env=env)
+        assert_target_billing_allowed(target, env=env, self_bind_port=self_bind_port)
     except PaidModelNotAllowedError as exc:
         redacted = _redact_router_error(exc, secrets)
         if redacted is not exc:
@@ -580,6 +581,24 @@ class LLMRouter:
     def config(self) -> RouterConfig:
         """Return router configuration."""
         return self._config
+
+    def update_config(
+        self,
+        new_config: RouterConfig,
+        *,
+        self_bind_port: int | None = None,
+    ) -> None:
+        """Validate ``new_config`` under B-R1/SSRF guards and swap router config atomically (C1)."""
+        next_secrets = _collect_targets_secrets(new_config.chains)
+        for chain in new_config.chains.values():
+            for target in chain:
+                _assert_billing_allowed_redacted(
+                    target,
+                    env=self._env,
+                    secrets=next_secrets,
+                    self_bind_port=self_bind_port,
+                )
+        self._config = new_config
 
     @property
     def budget_store(self) -> TokenBudgetStore:
@@ -665,13 +684,16 @@ class LLMRouter:
         if not all(isinstance(name, str) for name in excluded_names):
             raise TypeError("exclude_target_names entries must all be strings")
 
+        # C1: Capture one immutable RouterConfig snapshot at entry so live hot-reloads
+        # never tear an in-flight completion across passes.
+        cfg = self._config
         effective_deadline_s = (
             _require_positive_finite(call_deadline_s, "call_deadline_s")
             if call_deadline_s is not None
-            else self._config.call_deadline_s
+            else cfg.call_deadline_s
         )
 
-        raw_chain = self._config.chains.get(role, [])
+        raw_chain = cfg.chains.get(role, [])
         seen_secrets: set[str] = set(self._configured_secrets(raw_chain))
 
         def _active_secrets() -> tuple[str, ...]:
@@ -745,8 +767,8 @@ class LLMRouter:
                 if not any_eligible:
                     break
 
-                if self._config.pass_backoff_s > 0.0:
-                    await self._sleep(min(self._config.pass_backoff_s, remaining))
+                if cfg.pass_backoff_s > 0.0:
+                    await self._sleep(min(cfg.pass_backoff_s, remaining))
                     if deadline - self._clock() <= 0.0:
                         last_error = f"Call deadline of {effective_deadline_s:.3f}s exceeded"
                         deadline_exceeded = True
@@ -1017,7 +1039,8 @@ class LLMRouter:
                             )
                         break
 
-                    assert outcome is not None
+                    if outcome is None:
+                        raise RuntimeError("LLM transport returned neither outcome nor exception")
                     normalized_finish = normalize_finish_reason(outcome.finish_reason)
 
                     # ADR-002 R2: HTTP 200 provider_error payload / empty choices.

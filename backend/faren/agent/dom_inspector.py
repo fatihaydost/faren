@@ -457,7 +457,8 @@ def _render_tag_bounded(
         is_node, item = stack.pop()
 
         if not is_node:
-            assert isinstance(item, str)
+            if not isinstance(item, str):
+                raise RuntimeError(f"Expected closing tag name str, got {type(item).__name__}")
             if _append(f"</{item}>"):
                 return "".join(chunks), True
             continue

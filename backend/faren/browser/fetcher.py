@@ -586,7 +586,9 @@ class BrowserFetcher:
                 reader: asyncio.StreamReader,
                 writer: asyncio.StreamWriter,
             ) -> None:
-                assert boot is not None
+                if boot is None:
+                    writer.close()
+                    return
                 # n5: Accept at most ONE connection per container boot.
                 if boot.accepted_once:
                     writer.close()
@@ -750,7 +752,8 @@ class BrowserFetcher:
             boot = self._boot
             if boot is None or not self._boot_is_healthy(boot):
                 return None
-            assert boot.control_reader is not None and boot.control_writer is not None
+            if boot.control_reader is None or boot.control_writer is None:
+                raise RuntimeError("Browser daemon control stream is not connected")
             cmd = BrowserHealthCommand(id=f"hlth_{new_ulid()}", op="health")
             boot.control_writer.write((cmd.model_dump_json() + "\n").encode("ascii"))
             await asyncio.wait_for(boot.control_writer.drain(), timeout=5.0)
@@ -774,7 +777,8 @@ class BrowserFetcher:
         last_disconnect: Exception | None = None
         for attempt in range(2):
             boot = await self._ensure_boot(url)
-            assert boot.control_reader is not None and boot.control_writer is not None
+            if boot.control_reader is None or boot.control_writer is None:
+                raise RuntimeError("Browser daemon control stream is not connected")
 
             # C6: Mandatory fresh per-fetch proxy budget for every page fetch.
             boot.proxy.begin_fetch_budget(
@@ -1009,7 +1013,8 @@ class BrowserFetcher:
                     )
                 return documents
 
-            assert isinstance(pagination, NextLinkPagination)
+            if not isinstance(pagination, NextLinkPagination):
+                raise RuntimeError(f"Unsupported pagination rule: {type(pagination).__name__}")
             documents = []
             visited: set[str] = set()
             for seed_url in plan.seed_urls:

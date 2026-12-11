@@ -694,12 +694,24 @@ async def test_paid_model_guard_enforces_extra_body_allowlist_strict_slug_and_ht
             with pytest.raises(PaidModelNotAllowedError):
                 await db.run(lambda conn: ModelConfigRepository.list_chains(conn, env={}))
 
-            unlocked_cfg = await db.run(
-                lambda conn: ModelConfigRepository.list_chains(
-                    conn, env={FAREN_ALLOW_PAID_MODELS_ENV: "1"}
+            if label == "http-cleartext-openrouter-base-url":
+                # M5 C1: Cleartext http://openrouter.ai MUST remain blocked even when paid models
+                # are unlocked (prevents OPENROUTER_API_KEY cleartext exposure).
+                with pytest.raises(PaidModelNotAllowedError):
+                    await db.run(
+                        lambda conn: ModelConfigRepository.list_chains(
+                            conn, env={FAREN_ALLOW_PAID_MODELS_ENV: "1"}
+                        )
+                    )
+            else:
+                unlocked_cfg = await db.run(
+                    lambda conn: ModelConfigRepository.list_chains(
+                        conn, env={FAREN_ALLOW_PAID_MODELS_ENV: "1"}
+                    )
                 )
-            )
-            assert [t.name for t in unlocked_cfg.chains["explorer"]] == [probe_target.name], label
+                assert [t.name for t in unlocked_cfg.chains["explorer"]] == [probe_target.name], (
+                    label
+                )
     finally:
         await db.close()
 
@@ -759,8 +771,13 @@ async def test_paid_model_guard_enforces_extra_body_allowlist_strict_slug_and_ht
         assert router.telemetry == [], f"0 telemetry records expected for {label}"
         assert await router.budget_store.daily_total("source", "src_i1_invoke_guard") == 0
 
-    # 4. All 5 Fable probes are ALLOWED when FAREN_ALLOW_PAID_MODELS="1" (both direct & router).
+    # 4. Paid-model probes are ALLOWED when FAREN_ALLOW_PAID_MODELS="1", while cleartext
+    #    http://openrouter.ai MUST remain blocked unconditionally (M5 C1).
     for label, probe_target in fable_probes:
+        if label == "http-cleartext-openrouter-base-url":
+            with pytest.raises(PaidModelNotAllowedError):
+                assert_target_billing_allowed(probe_target, env={FAREN_ALLOW_PAID_MODELS_ENV: "1"})
+            continue
         assert_target_billing_allowed(probe_target, env={FAREN_ALLOW_PAID_MODELS_ENV: "1"})
         spy = FakeLLM(responses={probe_target.name: [_ok_outcome(f"ok-{label}")]})
         unlocked_router = LLMRouter(
