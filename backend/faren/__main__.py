@@ -276,6 +276,46 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Do not write the built Image ID to the data directory pin file.",
     )
+
+    browser_parser = subparsers.add_parser(
+        "browser",
+        help="Manage Faren's isolated faren-browser (Playwright/Chromium) image.",
+        description="Build and manage Faren's locked-inputs faren-browser Docker image.",
+    )
+    browser_subparsers = browser_parser.add_subparsers(
+        dest="browser_command",
+        required=True,
+    )
+    browser_build_parser = browser_subparsers.add_parser(
+        "build",
+        help="Build the locked-inputs faren-browser Docker image.",
+        description=(
+            "Build Faren's isolated Playwright/Chromium faren-browser image from pinned "
+            "inputs, run the build-time license allowlist audit, and print the built tag "
+            "and Image ID."
+        ),
+    )
+    browser_build_parser.add_argument(
+        "--tag",
+        type=str,
+        default=None,
+        help=(
+            "Docker image tag to build (defaults to faren-browser:<short-git-sha>, "
+            "or faren-browser:dev outside git)."
+        ),
+    )
+    browser_build_parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        default=False,
+        help="Disable Docker layer cache during image build.",
+    )
+    browser_build_parser.add_argument(
+        "--no-persist-id",
+        action="store_true",
+        default=False,
+        help="Do not write the built Image ID to the data directory pin file.",
+    )
     return parser
 
 
@@ -290,8 +330,34 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def _run_browser_build(args: argparse.Namespace) -> None:
+    """Handle ``faren browser build`` and persist the Image ID next to the database."""
+    from faren.browser.config import BROWSER_IMAGE_ID_FILENAME
+    from faren.browser.image_builder import BrowserImageBuildError, build_browser_image
+
+    persist_path: Path | None = None
+    if not args.no_persist_id:
+        target_db = args.db_path if args.db_path is not None else resolve_default_db_path()
+        if str(target_db) != ":memory:":
+            persist_path = target_db.expanduser().resolve().parent / BROWSER_IMAGE_ID_FILENAME
+
+    try:
+        built = build_browser_image(
+            tag=args.tag,
+            no_cache=args.no_cache,
+            persist_image_id_path=persist_path,
+        )
+    except BrowserImageBuildError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    print(f"Built browser image: {built.tag}")
+    print(f"Image ID: {built.image_id}")
+    if persist_path is not None:
+        print(f"Persisted Image ID: {persist_path}")
+
+
 def main(argv: Sequence[str] | None = None) -> None:
-    """Parse CLI arguments and launch the server, demo launcher, or sandbox CLI."""
+    """Parse CLI arguments and launch the server, demo launcher, sandbox or browser CLI."""
     args = parse_args(argv)
     if getattr(args, "command", None) == "demo":
         from faren.demo import run_demo
@@ -339,6 +405,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             print(f"Image ID: {built.image_id}")
             if persist_path is not None:
                 print(f"Persisted Image ID: {persist_path}")
+            return
+
+    if getattr(args, "command", None) == "browser":
+        if getattr(args, "browser_command", None) == "build":
+            _run_browser_build(args)
             return
 
     app = create_app(
