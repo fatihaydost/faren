@@ -172,6 +172,9 @@ export function SourceHeader({
       ? "Sandbox erişilemiyor"
       : "Kontrol başarısız";
   const showRunButton = detail.graduation_state !== "exploring";
+  const isRepairBlockingRun =
+    detail.health_state === "confirmed_drift" ||
+    detail.health_state === "repairing";
 
   return (
     <div className="page-head">
@@ -259,7 +262,7 @@ export function SourceHeader({
           type="button"
           className="btn primary"
           onClick={onTriggerRun}
-          disabled={isRunning}
+          disabled={isRunning || isRepairBlockingRun}
           aria-busy={isRunning}
         >
           <RefreshIcon className={isRunning ? "spin" : undefined} />

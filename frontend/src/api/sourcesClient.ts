@@ -1,5 +1,6 @@
 import { isSafeHttpUrl } from "../lib/format";
 import type { components } from "./generated";
+import { parseHealthResponse, type HealthResponse } from "./sseClient";
 
 export type SourceSummaryDTO = components["schemas"]["SourceSummaryDTO"];
 export type SourceDetailDTO = components["schemas"]["SourceDetailDTO"];
@@ -46,6 +47,7 @@ export type RepairTriggerReason = RepairAttemptSummaryDTO["trigger_reason"];
 export type RepairAttemptStatus = RepairAttemptSummaryDTO["status"];
 export type SourceRepairStartResponse =
   components["schemas"]["SourceRepairStartResponse"];
+export type { HealthResponse };
 export type BriefItemScoreDTO = components["schemas"]["BriefItemScoreDTO"];
 export type BriefDTO = components["schemas"]["BriefDTO"];
 export type BriefsListResponse = components["schemas"]["BriefsListResponse"];
@@ -2011,6 +2013,44 @@ export function parseSourceRebaselineResponse(
   };
 }
 
+export function parseSourceRepairStartResponse(
+  raw: unknown,
+): SourceRepairStartResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const sourceId = raw["source_id"];
+  const healthState = raw["health_state"];
+  const fromSpecVersion = raw["from_spec_version"];
+  const brokenBundleId = raw["broken_bundle_id"];
+  const repairAttemptsToday = raw["repair_attempts_today"];
+  const maxDailyRepairAttempts = raw["max_daily_repair_attempts"];
+  const queuedAt = raw["queued_at"];
+
+  if (
+    !isNonBlankString(sourceId) ||
+    !isHealthState(healthState) ||
+    !isPositiveSafeInt(fromSpecVersion) ||
+    !isNonBlankString(brokenBundleId) ||
+    !isNonNegativeSafeInt(repairAttemptsToday) ||
+    !isPositiveSafeInt(maxDailyRepairAttempts) ||
+    !isNonBlankString(queuedAt)
+  ) {
+    return null;
+  }
+
+  return {
+    source_id: sourceId,
+    health_state: healthState,
+    from_spec_version: fromSpecVersion,
+    broken_bundle_id: brokenBundleId,
+    repair_attempts_today: repairAttemptsToday,
+    max_daily_repair_attempts: maxDailyRepairAttempts,
+    queued_at: queuedAt,
+  };
+}
+
 function encodeSourceId(sourceId: string): string {
   if (!isNonBlankString(sourceId)) {
     throw new Error("sourceId must be a non-empty string");
@@ -2290,6 +2330,30 @@ export async function rebaselineSource(
     buildJsonMutationInit("POST", JSON.stringify(payload), signal),
     parseSourceRebaselineResponse,
     "POST /api/sources/{source_id}/rebaseline",
+  );
+}
+
+export async function triggerSourceRepair(
+  sourceId: string,
+  signal?: AbortSignal,
+): Promise<SourceRepairStartResponse> {
+  const encodedId = encodeSourceId(sourceId);
+  return requestJson(
+    `/api/sources/${encodedId}/repair`,
+    buildJsonMutationInit("POST", "{}", signal),
+    parseSourceRepairStartResponse,
+    "POST /api/sources/{source_id}/repair",
+  );
+}
+
+export async function fetchHealth(
+  signal?: AbortSignal,
+): Promise<HealthResponse> {
+  return requestJson(
+    "/api/health",
+    buildGetInit(signal),
+    parseHealthResponse,
+    "GET /api/health",
   );
 }
 

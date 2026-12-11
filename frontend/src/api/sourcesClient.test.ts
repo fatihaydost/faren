@@ -12,6 +12,7 @@ import {
   fetchAlerts,
   fetchBriefs,
   fetchFeedback,
+  fetchHealth,
   fetchRadarDetail,
   fetchRadars,
   fetchSourceChangeEvents,
@@ -28,6 +29,7 @@ import {
   startSourceExplore,
   submitFeedback,
   triggerRadarRun,
+  triggerSourceRepair,
   triggerSourceRun,
   updateRadar,
   updateSourceSchedule,
@@ -2195,5 +2197,124 @@ describe("rebaselineSource (M4a Slice 1)", () => {
     await expect(rebaselineSource("src_alpha")).rejects.toThrow(ApiError);
     await expect(rebaselineSource("src_alpha")).rejects.toThrow(ApiError);
     await expect(rebaselineSource("src_alpha")).rejects.toThrow(ApiError);
+  });
+
+  it("triggerSourceRepair posts {} to /api/sources/{id}/repair, parses 202 response, and surfaces 400/409/503 ApiError; fetchHealth reads llm_configured", async () => {
+    const startPayload = {
+      source_id: "src_code",
+      health_state: "confirmed_drift" as const,
+      from_spec_version: 1,
+      broken_bundle_id: "bnd_broken_1",
+      repair_attempts_today: 1,
+      max_daily_repair_attempts: 4,
+      queued_at: "2026-12-11T10:05:00Z",
+    };
+    const healthPayload = {
+      status: "ok" as const,
+      version: "0.1.0",
+      db_journal_mode: "wal",
+      schema_version: "0006_repair_attempts",
+      dev_loopback_allow: [],
+      sandbox_image_pin_source: "none" as const,
+      llm_configured: true,
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(startPayload, 202))
+      .mockResolvedValueOnce(
+        makeJsonResponse({ detail: "Builtin extractors cannot be automatically repaired" }, 400),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({ detail: "Daily repair limit reached" }, 409),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({ detail: "No LLM configured" }, 503),
+      )
+      .mockResolvedValueOnce(makeJsonResponse(healthPayload, 200));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const started = await triggerSourceRepair("src_code");
+    expect(started).toEqual(startPayload);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/sources/src_code/repair", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: "{}",
+      cache: "no-store",
+    });
+
+    await expect(triggerSourceRepair("src_builtin")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 400,
+    });
+    await expect(triggerSourceRepair("src_code")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+      isConflict: true,
+    });
+    await expect(triggerSourceRepair("src_code")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 503,
+    });
+
+    const health = await fetchHealth();
+    expect(health.llm_configured).toBe(true);
+    expect(health.schema_version).toBe("0006_repair_attempts");
+  });
+
+  it("parses repair_attempts_for_incident and latest_repair_attempt on SourceDetailDTO and rejects invalid values", async () => {
+    const validDetail = {
+      ...makeSourceDetail(),
+      repair_attempts_for_incident: 2,
+      latest_repair_attempt: {
+        attempt_id: "rpr_1",
+        from_spec_version: 1,
+        to_spec_version: 2,
+        trigger_reason: "manual",
+        attempt_number: 1,
+        status: "succeeded",
+        shadow_overlap_score: 1.0,
+        shadow_fill_rate: 0.95,
+        shadow_record_count: 6,
+        model: "test/repair:free",
+        detail: "ok",
+        llm_calls: 1,
+        total_tokens: 720,
+        duration_ms: 410,
+        started_at: "2026-12-11T10:00:00Z",
+        finished_at: "2026-12-11T10:00:01Z",
+      },
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(validDetail, 200))
+      .mockResolvedValueOnce(
+        makeJsonResponse({ ...validDetail, repair_attempts_for_incident: -1 }, 200),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse(
+          {
+            ...validDetail,
+            latest_repair_attempt: {
+              ...validDetail.latest_repair_attempt,
+              attempt_number: 9,
+            },
+          },
+          200,
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const parsed = await fetchSourceDetail("src_alpha");
+    expect(parsed.repair_attempts_for_incident).toBe(2);
+    expect(parsed.latest_repair_attempt?.attempt_id).toBe("rpr_1");
+    expect(parsed.latest_repair_attempt?.status).toBe("succeeded");
+
+    await expect(fetchSourceDetail("src_alpha")).rejects.toThrow(ApiError);
+    await expect(fetchSourceDetail("src_alpha")).rejects.toThrow(ApiError);
   });
 });

@@ -1471,4 +1471,53 @@ describe("RadarWorkspace", () => {
       screen.queryByRole("region", { name: "Radar silme onayı" }),
     ).not.toBeInTheDocument();
   });
+
+  it("renders M4a-2 member health labels consistently via recordView (confirmed_drift, repairing, probation) (p7)", () => {
+    const memberSources = [
+      makeSourceSummary({
+        source_id: "src_drift",
+        name: "Kayma Kaynağı",
+        health_state: "confirmed_drift",
+        is_stale: true,
+      }),
+      makeSourceSummary({
+        source_id: "src_rep",
+        name: "Onarılan Kaynak",
+        health_state: "repairing",
+        is_stale: true,
+      }),
+      makeSourceSummary({
+        source_id: "src_prob",
+        name: "İzlemedeki Kaynak",
+        health_state: "probation",
+        is_stale: true,
+      }),
+    ];
+    const radarDetail = makeRadarDetail({
+      radar_id: "rad_health",
+      name: "Sağlık Radarı",
+      sources: memberSources,
+    });
+
+    const { container } = render(
+      <RadarWorkspace
+        mode="detail"
+        radar={radarDetail}
+        allSources={memberSources}
+        onTriggerRun={vi.fn()}
+        onUpdate={vi.fn()}
+        onDelete={vi.fn()}
+        onSelectSource={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(screen.getByText("Kayma doğrulandı")).toBeInTheDocument();
+    expect(screen.getByText("Onarılıyor")).toBeInTheDocument();
+    expect(screen.getByText("İzlemede")).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(
+      /\b(confirmed_drift|repairing|probation)\b/i,
+    );
+    assertCleanUiHygiene(container);
+  });
 });

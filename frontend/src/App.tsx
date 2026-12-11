@@ -128,16 +128,22 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
     isLoadingMoreEvents,
     isRunning,
     isRebaselining,
+    isStartingRepair,
     isMutatingExplore,
+    llmConfigured,
     error,
     runNotice,
     rebaselineError,
     rebaselineNotice,
+    repairError,
+    repairNotice,
     selectSource,
     refresh,
     triggerRun,
     rebaselineSourceAction,
     clearRebaselineFeedback,
+    triggerRepairAction,
+    clearRepairFeedback,
     startExplore,
     approveSession,
     rejectSession,
@@ -257,11 +263,13 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       clearScheduleError();
       clearFeedbackError();
       clearRebaselineFeedback();
+      clearRepairFeedback();
     }
   }, [
     selectedSourceId,
     clearFeedbackError,
     clearRebaselineFeedback,
+    clearRepairFeedback,
     clearScheduleError,
   ]);
 
@@ -281,6 +289,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
         clearScheduleError();
         clearFeedbackError();
         clearRebaselineFeedback();
+        clearRepairFeedback();
       }
       selectSource(sourceId);
     },
@@ -290,6 +299,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       selectedSourceId,
       clearFeedbackError,
       clearRebaselineFeedback,
+      clearRepairFeedback,
       clearScheduleError,
     ],
   );
@@ -835,6 +845,12 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
             rebaselineError={rebaselineError}
             rebaselineNotice={rebaselineNotice}
             onDismissRebaselineFeedback={clearRebaselineFeedback}
+            llmConfigured={llmConfigured}
+            onTriggerRepair={triggerRepairAction}
+            isStartingRepair={isStartingRepair}
+            repairError={repairError}
+            repairNotice={repairNotice}
+            onDismissRepairFeedback={clearRepairFeedback}
           />
 
           {!isExploring ? (

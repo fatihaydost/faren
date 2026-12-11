@@ -965,34 +965,55 @@ describe("StateBanner", () => {
     expect(within(alert).queryByRole("button", { name: "Tekrar dene" })).toBeNull();
   });
 
-  it("renders future health transition states calmly and truncates/escapes overlong error messages safely", () => {
+  it("renders repairing banner calmly with attempt counter and truncates/escapes overlong suspect error messages safely", () => {
     const longUntrustedErr = `${"<img src=x onerror=alert(1)>"} ${"x".repeat(300)}`;
-    const detail = makeSourceDetail({
+    const repairingDetail = makeSourceDetail({
+      extractor_kind: "code",
       health_state: "repairing",
       is_stale: true,
+      repair_attempts_for_incident: 0,
       last_error_message: longUntrustedErr,
     });
 
-    const { container } = render(
+    const { container, rerender } = render(
       <StateBanner
-        detail={detail}
-        operationalState={deriveState(detail, [], "connected")}
+        detail={repairingDetail}
+        operationalState={deriveState(repairingDetail, [], "connected")}
         runNotice={"   "}
         apiError={"\t\n"}
       />,
     );
 
-    const statusNotice = screen.getByRole("status");
-    expect(statusNotice).toHaveClass("state-banner", "state-banner--warn");
-    expect(statusNotice).toHaveTextContent("Kaynak durumu: Onarılıyor.");
+    const repairingBanner = container.querySelector<HTMLElement>(
+      '[data-banner="repairing"]',
+    );
+    expect(repairingBanner).not.toBeNull();
+    expect(repairingBanner).toHaveClass("state-banner", "state-banner--warn");
+    expect(repairingBanner).toHaveTextContent("Çıkarıcı otomatik onarılıyor…");
+    expect(repairingBanner).toHaveTextContent("Deneme 1/2");
+    expect(repairingBanner).toHaveTextContent("Onarım sürüyor…");
     expect(container.querySelector("img")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
 
+    // Suspect banner still safely truncates and escapes overlong untrusted error text
+    const suspectDetail = makeSourceDetail({
+      health_state: "suspect",
+      is_stale: true,
+      consecutive_suspect_runs: 1,
+      last_error_message: longUntrustedErr,
+    });
+    rerender(
+      <StateBanner
+        detail={suspectDetail}
+        operationalState={deriveState(suspectDetail, [], "connected")}
+      />,
+    );
+    const statusNotice = screen.getByRole("status");
     const code = statusNotice.querySelector("code.state-banner-detail");
     expect(code).not.toBeNull();
     expect(code?.textContent?.length).toBeLessThanOrEqual(240);
     expect(code?.textContent?.endsWith("…")).toBe(true);
     expect(code?.textContent).toContain("<img src=x onerror=alert(1)>");
-    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("collapses vertical-tab/form-feed/NEL control separators cleanly without splitting surrogate pairs", () => {
@@ -1308,6 +1329,219 @@ describe("StateBanner", () => {
     );
     fireEvent.click(within(noticeBanner!).getByRole("button", { name: "Kapat" }));
     expect(onDismissRebaselineFeedback).toHaveBeenCalled();
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
+  });
+
+  it("renders confirmed_drift, repairing (Deneme 2/2), post-repair probation (no duplicate banner), and gates Otomatik onarımı dene strictly on code + llmConfigured (C7, C8, m8, p6)", () => {
+    const onTriggerRepair = vi.fn();
+    const onDismissRepairFeedback = vi.fn();
+
+    // 1. confirmed_drift
+    const driftDetail = makeSourceDetail({
+      extractor_kind: "code",
+      health_state: "confirmed_drift",
+      is_stale: true,
+    });
+    const { container, rerender } = render(
+      <StateBanner
+        detail={driftDetail}
+        operationalState={deriveState(driftDetail, [], "connected")}
+        llmConfigured={true}
+        onTriggerRepair={onTriggerRepair}
+      />,
+    );
+    const driftBanner = container.querySelector<HTMLElement>(
+      '[data-banner="confirmed-drift"]',
+    );
+    expect(driftBanner).not.toBeNull();
+    expect(driftBanner).toHaveTextContent("Sayfa düzeni değişti.");
+    expect(driftBanner).toHaveTextContent("Otomatik onarım sıraya alındı");
+    expect(
+      screen.queryByRole("button", { name: "Otomatik onarımı dene" }),
+    ).toBeNull();
+
+    // 2. repairing with running attempt 2/2 + disabled Onarım sürüyor… pill (no spinner)
+    const repairingDetail = makeSourceDetail({
+      extractor_kind: "code",
+      health_state: "repairing",
+      is_stale: true,
+      repair_attempts_for_incident: 1,
+      latest_repair_attempt: {
+        attempt_id: "rpr_2",
+        from_spec_version: 1,
+        to_spec_version: null,
+        trigger_reason: "extract_error",
+        attempt_number: 2,
+        status: "running",
+        shadow_overlap_score: null,
+        shadow_fill_rate: null,
+        shadow_record_count: null,
+        model: "test/repair:free",
+        detail: "internal_secret_debug_detail",
+        llm_calls: 1,
+        total_tokens: 900,
+        duration_ms: null,
+        started_at: "2026-12-11T10:00:00Z",
+        finished_at: null,
+      },
+    });
+    rerender(
+      <StateBanner
+        detail={repairingDetail}
+        operationalState={deriveState(repairingDetail, [], "connected")}
+        llmConfigured={true}
+        onTriggerRepair={onTriggerRepair}
+      />,
+    );
+    const repBanner = container.querySelector<HTMLElement>(
+      '[data-banner="repairing"]',
+    );
+    expect(repBanner).not.toBeNull();
+    expect(repBanner).toHaveTextContent("Çıkarıcı otomatik onarılıyor…");
+    expect(repBanner).toHaveTextContent("Deneme 2/2");
+    expect(
+      repBanner?.querySelector('[data-repair-pill="running"]'),
+    ).toHaveTextContent("Onarım sürüyor…");
+    expect(repBanner?.querySelector(".spin")).toBeNull();
+    expect(repBanner?.textContent).not.toContain("internal_secret_debug_detail");
+
+    // 3. Post-repair probation: shows single repair-probation banner (NO duplicate M2c probation banner)
+    const probationDetail = makeSourceDetail({
+      extractor_kind: "code",
+      active_spec_version: 2,
+      graduation_state: "probation",
+      health_state: "probation",
+      is_stale: true,
+      probation_verified_runs: 0,
+      probation_required_runs: 2,
+      repair_attempts_for_incident: 1,
+      latest_repair_attempt: {
+        attempt_id: "rpr_ok",
+        from_spec_version: 1,
+        to_spec_version: 2,
+        trigger_reason: "extract_error",
+        attempt_number: 1,
+        status: "succeeded",
+        shadow_overlap_score: 1.0,
+        shadow_fill_rate: 1.0,
+        shadow_record_count: 6,
+        model: "test/repair:free",
+        detail: "patch_succeeded_internal",
+        llm_calls: 1,
+        total_tokens: 800,
+        duration_ms: 420,
+        started_at: "2026-12-11T10:00:00Z",
+        finished_at: "2026-12-11T10:00:01Z",
+      },
+    });
+    rerender(
+      <StateBanner
+        detail={probationDetail}
+        operationalState={deriveState(probationDetail, [], "connected")}
+        llmConfigured={true}
+        onTriggerRepair={onTriggerRepair}
+      />,
+    );
+    const repairProbBanner = container.querySelector<HTMLElement>(
+      '[data-banner="repair-probation"]',
+    );
+    expect(repairProbBanner).not.toBeNull();
+    expect(repairProbBanner).toHaveTextContent(
+      "Çıkarıcı otomatik onarıldı (sürüm v2).",
+    );
+    expect(repairProbBanner).toHaveTextContent("Doğrulama 0/2");
+    expect(repairProbBanner).toHaveTextContent("Otomatik ($0)");
+    expect(container.querySelector('[data-banner="probation"]')).toBeNull();
+    expect(repairProbBanner?.textContent).not.toContain("patch_succeeded_internal");
+
+    // 4. Exhausted needs_attention: shows Turkish failure note, NEVER raw detail (p6),
+    //    shows "Otomatik onarımı dene" ONLY when code + llmConfigured=true
+    const exhaustedDetail = makeSourceDetail({
+      source_id: "src_exh",
+      extractor_kind: "code",
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 3,
+      repair_attempts_for_incident: 2,
+      last_error_message: "RAW_ENGLISH_STACK_TRACE",
+      latest_repair_attempt: {
+        attempt_id: "rpr_exh",
+        from_spec_version: 1,
+        to_spec_version: null,
+        trigger_reason: "extract_error",
+        attempt_number: 2,
+        status: "exhausted",
+        shadow_overlap_score: 0.0,
+        shadow_fill_rate: 0.0,
+        shadow_record_count: 0,
+        model: "test/repair:free",
+        detail: "RAW_REPAIR_DETAIL_FORBIDDEN",
+        llm_calls: 2,
+        total_tokens: 1800,
+        duration_ms: 1100,
+        started_at: "2026-12-11T10:00:00Z",
+        finished_at: "2026-12-11T10:00:02Z",
+      },
+    });
+    rerender(
+      <StateBanner
+        sourceId="src_exh"
+        detail={exhaustedDetail}
+        operationalState={deriveState(exhaustedDetail, [], "connected")}
+        llmConfigured={true}
+        onTriggerRepair={onTriggerRepair}
+        repairError="Bu kaynak için günlük otomatik onarım sınırına ulaşıldı; yarın tekrar deneyebilir veya kaynağı yeniden inceleyebilirsiniz."
+        repairNotice="Otomatik onarım sıraya alındı; sonuç canlı olarak güncellenecek."
+        onDismissRepairFeedback={onDismissRepairFeedback}
+      />,
+    );
+    expect(container.textContent).toContain(
+      "Otomatik onarım denemeleri başarısız oldu; yeniden deneyebilir veya kaynağı yeniden inceleyebilirsiniz.",
+    );
+    expect(container.textContent).not.toContain("RAW_REPAIR_DETAIL_FORBIDDEN");
+    expect(container.textContent).not.toContain("RAW_ENGLISH_STACK_TRACE");
+
+    const repairBtn = screen.getByRole("button", { name: "Otomatik onarımı dene" });
+    fireEvent.click(repairBtn);
+    expect(onTriggerRepair).toHaveBeenCalledWith("src_exh");
+    expect(container.querySelector('[data-banner="repair-error"]')).not.toBeNull();
+    expect(container.querySelector('[data-banner="repair-notice"]')).not.toBeNull();
+    fireEvent.click(
+      within(container.querySelector<HTMLElement>('[data-banner="repair-error"]')!).getByRole(
+        "button",
+        { name: "Kapat" },
+      ),
+    );
+    expect(onDismissRepairFeedback).toHaveBeenCalled();
+
+    // 5. Hidden when llmConfigured=false (C8, m8)
+    rerender(
+      <StateBanner
+        sourceId="src_exh"
+        detail={exhaustedDetail}
+        operationalState={deriveState(exhaustedDetail, [], "connected")}
+        llmConfigured={false}
+        onTriggerRepair={onTriggerRepair}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Otomatik onarımı dene" }),
+    ).toBeNull();
+
+    // 6. Hidden for builtin extractor even when llmConfigured=true (C8, m8)
+    const builtinExhausted = { ...exhaustedDetail, extractor_kind: "builtin" as const };
+    rerender(
+      <StateBanner
+        sourceId="src_exh"
+        detail={builtinExhausted}
+        operationalState={deriveState(builtinExhausted, [], "connected")}
+        llmConfigured={true}
+        onTriggerRepair={onTriggerRepair}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Otomatik onarımı dene" }),
+    ).toBeNull();
     expect(container.querySelectorAll("[style]")).toHaveLength(0);
   });
 });

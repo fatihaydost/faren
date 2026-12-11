@@ -10,6 +10,7 @@ import {
   isSafeHttpUrl,
 } from "./format";
 import {
+  canShowManualRepairButton,
   deriveLatestRunDiffs,
   deriveSourceOperationalState,
   deriveTableColumns,
@@ -17,7 +18,9 @@ import {
   formatAlertSeverity,
   formatBriefProvenance,
   formatLatestRunSummaryTr,
+  formatRebaselineErrorMessage,
   formatRelativeSchedule,
+  formatRepairErrorMessage,
   formatScheduleInterval,
   getConnectionStatusLabelTr,
   getFieldLabel,
@@ -27,7 +30,9 @@ import {
   getLatestActiveIncident,
   getRecordTitle,
   getRecordUrl,
+  getRepairAttemptNumber,
   groupEventsByRun,
+  isRepairExhausted,
   isSafeHttpUrl as isSafeHttpUrlFromRecordView,
   localizeApiErrorDetailTr,
   parseBulkSummaryCounts,
@@ -1916,7 +1921,7 @@ describe("M4a Slice 1 manual_rebaseline exclusion (C9) and Turkish error localiz
     ];
 
     for (const [status, detail, expected] of cases) {
-      const actual = localizeApiErrorDetailTr(
+      const actual = formatRebaselineErrorMessage(
         status,
         detail,
         "Başlangıç listesi yenilenemedi.",
@@ -1924,6 +1929,207 @@ describe("M4a Slice 1 manual_rebaseline exclusion (C9) and Turkish error localiz
       expect(actual).toBe(expected);
       expect(actual).not.toMatch(
         /\b(rebaseline|confirmed_drift|repairing|exploring|sandbox|fill_rate|min_records|src_|Validation|Extractor|ConnectTimeout)\b/i,
+      );
+    }
+  });
+});
+
+describe("M4a Slice 2 self-healing states, repair eligibility, and scoped error localization (m2/W3)", () => {
+  it("derives distinct confirmed_drift, repairing, and probation operational states", () => {
+    for (const state of ["confirmed_drift", "repairing", "probation"] as const) {
+      const detail = makeSourceDetail({
+        health_state: state,
+        is_stale: true,
+      });
+      const op = deriveSourceOperationalState(detail, [], "connected");
+      expect(op.sourceState).toBe(state);
+      expect(op.kind).toBe(state);
+    }
+  });
+
+  it("evaluates isRepairExhausted, getRepairAttemptNumber, and canShowManualRepairButton (C8, m8)", () => {
+    const failedAttempt = {
+      attempt_id: "rpr_1",
+      from_spec_version: 1,
+      to_spec_version: null,
+      trigger_reason: "extract_error" as const,
+      attempt_number: 2,
+      status: "exhausted" as const,
+      shadow_overlap_score: null,
+      shadow_fill_rate: 0.0,
+      shadow_record_count: 0,
+      model: "test/repair:free",
+      detail: "raw_internal_error_never_shown",
+      llm_calls: 2,
+      total_tokens: 1500,
+      duration_ms: 420,
+      started_at: "2026-12-11T10:00:00Z",
+      finished_at: "2026-12-11T10:00:01Z",
+    };
+
+    expect(
+      isRepairExhausted(
+        makeSourceDetail({
+          health_state: "needs_attention",
+          repair_attempts_for_incident: 2,
+          latest_repair_attempt: failedAttempt,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isRepairExhausted(
+        makeSourceDetail({
+          health_state: "healthy",
+          repair_attempts_for_incident: 0,
+          latest_repair_attempt: failedAttempt,
+        }),
+      ),
+    ).toBe(false);
+
+    expect(
+      getRepairAttemptNumber(
+        makeSourceDetail({
+          repair_attempts_for_incident: 0,
+          latest_repair_attempt: { ...failedAttempt, status: "running", attempt_number: 2 },
+        }),
+      ),
+    ).toBe(2);
+    expect(
+      getRepairAttemptNumber(
+        makeSourceDetail({
+          repair_attempts_for_incident: 0,
+          latest_repair_attempt: null,
+        }),
+      ),
+    ).toBe(1);
+
+    expect(
+      canShowManualRepairButton(
+        makeSourceDetail({ extractor_kind: "code", health_state: "needs_attention" }),
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      canShowManualRepairButton(
+        makeSourceDetail({ extractor_kind: "code", health_state: "suspect" }),
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      canShowManualRepairButton(
+        makeSourceDetail({ extractor_kind: "code", health_state: "needs_attention" }),
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      canShowManualRepairButton(
+        makeSourceDetail({ extractor_kind: "builtin", health_state: "needs_attention" }),
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      canShowManualRepairButton(
+        makeSourceDetail({ extractor_kind: "code", health_state: "repairing" }),
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      canShowManualRepairButton(
+        makeSourceDetail({ extractor_kind: "code", health_state: "healthy" }),
+        true,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps localizeApiErrorDetailTr free of rebaseline-specific leakage on non-rebaseline 502/409/422 errors (M4a-1 m2 / Opus W3)", () => {
+    const generic502 = localizeApiErrorDetailTr(
+      502,
+      "Upstream proxy bad gateway",
+      "İşlem tamamlanamadı.",
+    );
+    expect(generic502).toBe(
+      "Uzak sunucudan geçersiz yanıt alındı; biraz sonra yeniden deneyin.",
+    );
+    expect(generic502).not.toContain("mevcut kayıtlar korundu");
+    expect(generic502).not.toContain("başlangıç listesi");
+
+    const runRepairConflict = localizeApiErrorDetailTr(
+      409,
+      "Source 'src_1' is currently in 'repairing' state",
+      "Kontrol başlatılamadı.",
+    );
+    expect(runRepairConflict).toBe(
+      "Otomatik onarım sürerken bu işlem başlatılamaz; işlem tamamlanınca yeniden deneyin.",
+    );
+    expect(runRepairConflict).not.toContain("başlangıç listesi");
+
+    const runAlreadyShort = localizeApiErrorDetailTr(
+      409,
+      "Run already in progress for source 'src_1'",
+      "Kontrol başlatılamadı.",
+    );
+    expect(runAlreadyShort).toBe("Bu kaynak için kontrol zaten sürüyor.");
+
+    const generic422 = localizeApiErrorDetailTr(
+      422,
+      "min_records must be >= 1",
+      "Kayıt başarısız.",
+    );
+    expect(generic422).toBe(
+      "Girilen bilgiler geçersiz; alanları kontrol edip yeniden deneyin.",
+    );
+    expect(generic422).not.toContain("mevcut kayıtlar korundu");
+  });
+
+  it("formatRepairErrorMessage maps 400/409/503 /repair errors into calm Turkish without leaking English", () => {
+    const cases: Array<[number | null, string, string]> = [
+      [
+        400,
+        "Builtin extractors cannot be automatically repaired",
+        "Yerleşik çıkarıcılar için otomatik onarım kullanılamaz.",
+      ],
+      [
+        503,
+        "Automatic repair is unavailable because no LLM is configured",
+        "Dil modeli yapılandırılmadığı için otomatik onarım şu anda kullanılamıyor.",
+      ],
+      [
+        409,
+        "Daily repair limit reached for source 'src_1' (4/4 repair attempts today)",
+        "Bu kaynak için günlük otomatik onarım sınırına ulaşıldı; yarın tekrar deneyebilir veya kaynağı yeniden inceleyebilirsiniz.",
+      ],
+      [
+        409,
+        "Source 'src_1' is already in 'repairing' state",
+        "Bu kaynak için otomatik onarım zaten sürüyor.",
+      ],
+      [
+        409,
+        "Source 'src_1' is 'healthy' and does not need repair",
+        "Kaynak şu anda onarım gerektirmiyor.",
+      ],
+      [
+        409,
+        "Source 'src_1' is in 'exploring' state and cannot be repaired",
+        "Kaynak inceleme aşamasındayken otomatik onarım başlatılamaz.",
+      ],
+      [
+        409,
+        "No stored snapshot available for repair on source 'src_1'",
+        "Onarım için kayıtlı sayfa örneği bulunamadı; önce yeni bir kontrol çalıştırın.",
+      ],
+      [
+        409,
+        "Run already in progress for source 'src_1'",
+        "Bu kaynak için kontrol zaten sürüyor; bitince yeniden deneyin.",
+      ],
+    ];
+
+    for (const [status, detail, expected] of cases) {
+      const actual = formatRepairErrorMessage(status, detail);
+      expect(actual).toBe(expected);
+      expect(actual).not.toMatch(
+        /\b(Builtin|LLM|daily|repair|confirmed_drift|repairing|healthy|exploring|snapshot|src_)\b/i,
       );
     }
   });

@@ -4,6 +4,7 @@ import {
   ApiError,
   approveExploreSession,
   deleteUnapprovedSource,
+  fetchHealth,
   fetchSourceChangeEvents,
   fetchSourceDetail,
   fetchSourceExploreSession,
@@ -14,6 +15,7 @@ import {
   rebaselineSource,
   rejectExploreSession,
   startSourceExplore,
+  triggerSourceRepair,
   triggerSourceRun,
   type ChangeEventDTO,
   type ExploreApproveResponse,
@@ -27,6 +29,7 @@ import {
   type RecordDTO,
   type SourceDetailDTO,
   type SourceRebaselineResponse,
+  type SourceRepairStartResponse,
   type SourceSummaryDTO,
 } from "../api/sourcesClient";
 import {
@@ -36,7 +39,11 @@ import {
   type SSEConnectionOptions,
   type SSEEvent,
 } from "../api/sseClient";
-import { localizeApiErrorDetailTr } from "../lib/recordView";
+import {
+  formatRebaselineErrorMessage as formatScopedRebaselineError,
+  formatRepairErrorMessage as formatScopedRepairError,
+  localizeApiErrorDetailTr,
+} from "../lib/recordView";
 
 export const DEFAULT_EVENTS_URL = "/api/events";
 export const DEFAULT_INVALIDATION_DEBOUNCE_MS = 80;
@@ -50,8 +57,10 @@ const FALLBACK_RUN_ERROR_TR = "Kontrol başlatılamadı";
 const FALLBACK_EXPLORE_ACTION_ERROR_TR = "İnceleme işlemi tamamlanamadı";
 const FALLBACK_REBASELINE_ERROR_TR =
   "Başlangıç listesi yenilenemedi; mevcut kayıtlar korundu.";
-const REBASELINE_VALIDATION_ERROR_TR =
-  "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.";
+const FALLBACK_REPAIR_ERROR_TR =
+  "Otomatik onarım başlatılamadı; mevcut kayıtlar korundu.";
+const REPAIR_STARTED_NOTICE_TR =
+  "Otomatik onarım sıraya alındı; sonuç canlı olarak güncellenecek.";
 
 const TR_COUNT_FORMATTER = new Intl.NumberFormat("tr-TR", {
   maximumFractionDigits: 0,
@@ -64,6 +73,8 @@ export interface SourceMonitorClient {
   readonly fetchSourceChangeEvents: typeof fetchSourceChangeEvents;
   readonly triggerSourceRun: typeof triggerSourceRun;
   readonly rebaselineSource: typeof rebaselineSource;
+  readonly triggerSourceRepair: typeof triggerSourceRepair;
+  readonly fetchHealth: typeof fetchHealth;
   readonly startSourceExplore: typeof startSourceExplore;
   readonly fetchSourceExploreSession: typeof fetchSourceExploreSession;
   readonly approveExploreSession: typeof approveExploreSession;
@@ -108,11 +119,15 @@ export interface UseSourceMonitorResult {
   readonly isLoadingMoreEvents: boolean;
   readonly isRunning: boolean;
   readonly isRebaselining: boolean;
+  readonly isStartingRepair: boolean;
   readonly isMutatingExplore: boolean;
+  readonly llmConfigured: boolean;
   readonly error: string | null;
   readonly runNotice: string | null;
   readonly rebaselineError: string | null;
   readonly rebaselineNotice: string | null;
+  readonly repairError: string | null;
+  readonly repairNotice: string | null;
   readonly selectSource: (sourceId: string) => void;
   readonly refresh: () => Promise<void>;
   readonly triggerRun: () => Promise<void>;
@@ -120,6 +135,10 @@ export interface UseSourceMonitorResult {
     sourceId: string,
   ) => Promise<SourceRebaselineResponse | null>;
   readonly clearRebaselineFeedback: () => void;
+  readonly triggerRepairAction: (
+    sourceId: string,
+  ) => Promise<SourceRepairStartResponse | null>;
+  readonly clearRepairFeedback: () => void;
   readonly startExplore: (
     payload: ExploreStartRequest,
   ) => Promise<ExploreStartResponse>;
@@ -155,6 +174,8 @@ const DEFAULT_CLIENT: SourceMonitorClient = {
   fetchSourceChangeEvents,
   triggerSourceRun,
   rebaselineSource,
+  triggerSourceRepair,
+  fetchHealth,
   startSourceExplore,
   fetchSourceExploreSession,
   approveExploreSession,
@@ -186,23 +207,38 @@ function formatErrorMessage(error: unknown, fallback: string): string {
 
 function formatRebaselineErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 422) {
-      return REBASELINE_VALIDATION_ERROR_TR;
-    }
-    return localizeApiErrorDetailTr(
+    return formatScopedRebaselineError(
       error.status,
       error.detail,
       FALLBACK_REBASELINE_ERROR_TR,
     );
   }
   if (error instanceof Error) {
-    return localizeApiErrorDetailTr(
+    return formatScopedRebaselineError(
       null,
       error.message,
       FALLBACK_REBASELINE_ERROR_TR,
     );
   }
   return FALLBACK_REBASELINE_ERROR_TR;
+}
+
+function formatRepairErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    return formatScopedRepairError(
+      error.status,
+      error.detail,
+      FALLBACK_REPAIR_ERROR_TR,
+    );
+  }
+  if (error instanceof Error) {
+    return formatScopedRepairError(
+      null,
+      error.message,
+      FALLBACK_REPAIR_ERROR_TR,
+    );
+  }
+  return FALLBACK_REPAIR_ERROR_TR;
 }
 
 function normalizeDebounceMs(value: number | undefined): number {
@@ -390,6 +426,9 @@ function resolveClient(
       overrides.triggerSourceRun ?? DEFAULT_CLIENT.triggerSourceRun,
     rebaselineSource:
       overrides.rebaselineSource ?? DEFAULT_CLIENT.rebaselineSource,
+    triggerSourceRepair:
+      overrides.triggerSourceRepair ?? DEFAULT_CLIENT.triggerSourceRepair,
+    fetchHealth: overrides.fetchHealth ?? DEFAULT_CLIENT.fetchHealth,
     startSourceExplore:
       overrides.startSourceExplore ?? DEFAULT_CLIENT.startSourceExplore,
     fetchSourceExploreSession:
@@ -458,11 +497,23 @@ export function useSourceMonitor(
   const [rebaseliningSourceIds, setRebaseliningSourceIds] = useState<
     ReadonlySet<string>
   >(() => new Set());
+  const [repairStartingSourceIds, setRepairStartingSourceIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [llmConfigured, setLlmConfigured] = useState(false);
   const [isMutatingExplore, setIsMutatingExplore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runNotice, setRunNotice] = useState<string | null>(null);
   const [rebaselineError, setRebaselineError] = useState<string | null>(null);
   const [rebaselineNotice, setRebaselineNotice] = useState<string | null>(null);
+  const [repairError, setRepairError] = useState<string | null>(null);
+  const [repairNotice, setRepairNotice] = useState<string | null>(null);
+
+  const hasCustomClientWithoutFetchHealthRef = useRef(
+    options.client !== undefined && options.client.fetchHealth === undefined,
+  );
+  hasCustomClientWithoutFetchHealthRef.current =
+    options.client !== undefined && options.client.fetchHealth === undefined;
 
   // Latest option values kept in refs so callback & effect identities stay stable
   const clientRef = useRef<SourceMonitorClient>(resolveClient(options.client));
@@ -543,6 +594,8 @@ export function useSourceMonitor(
   const sseRunningIdsRef = useRef<Set<string>>(new Set());
   const serverRunningIdsRef = useRef<Set<string>>(new Set());
   const rebaselineInFlightIdsRef = useRef<Set<string>>(new Set());
+  const repairInFlightIdsRef = useRef<Set<string>>(new Set());
+  const healthControllerRef = useRef<AbortController | null>(null);
   const lastFinishedRunIdBySourceRef = useRef<Map<string, string>>(new Map());
 
   const syncRebaseliningState = useCallback((): void => {
@@ -551,6 +604,36 @@ export function useSourceMonitor(
     }
     const next = new Set<string>(rebaselineInFlightIdsRef.current);
     setRebaseliningSourceIds((prev) => (setsEqual(prev, next) ? prev : next));
+  }, []);
+
+  const syncRepairStartingState = useCallback((): void => {
+    if (!mountedRef.current) {
+      return;
+    }
+    const next = new Set<string>(repairInFlightIdsRef.current);
+    setRepairStartingSourceIds((prev) => (setsEqual(prev, next) ? prev : next));
+  }, []);
+
+  const refreshHealthCapabilities = useCallback(async (): Promise<void> => {
+    if (!mountedRef.current || hasCustomClientWithoutFetchHealthRef.current) {
+      return;
+    }
+    healthControllerRef.current?.abort();
+    const controller = new AbortController();
+    healthControllerRef.current = controller;
+    try {
+      const health = await clientRef.current.fetchHealth(controller.signal);
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
+      setLlmConfigured(health.llm_configured === true);
+    } catch {
+      // Non-fatal capability probe: keep current llmConfigured value (defaults to false).
+    } finally {
+      if (healthControllerRef.current === controller) {
+        healthControllerRef.current = null;
+      }
+    }
   }, []);
 
   const syncRunningState = useCallback((): void => {
@@ -949,6 +1032,8 @@ export function useSourceMonitor(
         setRunNotice(null);
         setRebaselineError(null);
         setRebaselineNotice(null);
+        setRepairError(null);
+        setRepairNotice(null);
         clearSelectedSourceData();
 
         if (fallbackId === null) {
@@ -1181,6 +1266,17 @@ export function useSourceMonitor(
           scheduleInvalidation(resolveScope(event.source_id), true);
           return;
         }
+        case "repair.started": {
+          scheduleInvalidation(resolveScope(event.source_id), true);
+          return;
+        }
+        case "repair.completed": {
+          if (event.source_id === selectedSourceIdRef.current) {
+            setRepairNotice(null);
+          }
+          scheduleInvalidation(resolveScope(event.source_id), true);
+          return;
+        }
         case "analyst.completed": {
           // Handled by companion hook useRadarsAndAlerts via onSseEvent
           return;
@@ -1210,10 +1306,13 @@ export function useSourceMonitor(
   useEffect(() => {
     mountedRef.current = true;
     void refreshAll({ isInitial: true });
+    void refreshHealthCapabilities();
 
     return () => {
       mountedRef.current = false;
       clearDebounceTimer();
+      healthControllerRef.current?.abort();
+      healthControllerRef.current = null;
       sourcesControllerRef.current?.abort();
       sourcesControllerRef.current = null;
       sourceDataControllerRef.current?.abort();
@@ -1232,11 +1331,12 @@ export function useSourceMonitor(
       mutationControllersRef.current.clear();
       activeExploreMutationsRef.current = 0;
       rebaselineInFlightIdsRef.current.clear();
+      repairInFlightIdsRef.current.clear();
       isLoadingMoreRecordsRef.current = false;
       isLoadingMoreEventsRef.current = false;
       activeManualRunBySourceRef.current.clear();
     };
-  }, [clearDebounceTimer, refreshAll]);
+  }, [clearDebounceTimer, refreshAll, refreshHealthCapabilities]);
 
   // SSE subscription & disconnected -> connected full reconnect hydration
   useEffect(() => {
@@ -1276,6 +1376,7 @@ export function useSourceMonitor(
           } else if (nextStatus === "connected" && wasDisconnected) {
             wasDisconnected = false;
             void refreshAll({ reconcileRunningFromServer: true });
+            void refreshHealthCapabilities();
             onSseReconnectRef.current?.();
           }
         },
@@ -1303,6 +1404,7 @@ export function useSourceMonitor(
     heartbeatTimeoutMs,
     reconnectDelayMs,
     refreshAll,
+    refreshHealthCapabilities,
   ]);
 
   const selectSource = useCallback(
@@ -1326,6 +1428,8 @@ export function useSourceMonitor(
       setRunNotice(null);
       setRebaselineError(null);
       setRebaselineNotice(null);
+      setRepairError(null);
+      setRepairNotice(null);
       setError(null);
       clearSelectedSourceData();
       void loadSelectedSourceBundle(trimmed);
@@ -1356,6 +1460,8 @@ export function useSourceMonitor(
     setRunNotice(null);
     setRebaselineError(null);
     setRebaselineNotice(null);
+    setRepairError(null);
+    setRepairNotice(null);
     setError(null);
 
     const releaseManualRunIfCurrent = (): void => {
@@ -1398,7 +1504,17 @@ export function useSourceMonitor(
 
       if (err instanceof ApiError && err.isConflict) {
         if (selectedSourceIdRef.current === targetSourceId) {
-          setRunNotice(RUN_CONFLICT_NOTICE_TR);
+          const notice =
+            /\b(?:confirmed_drift|repairing)\b|repair is (?:already )?(?:active|in progress)/i.test(
+              err.detail,
+            )
+              ? localizeApiErrorDetailTr(
+                  err.status,
+                  err.detail,
+                  RUN_CONFLICT_NOTICE_TR,
+                )
+              : RUN_CONFLICT_NOTICE_TR;
+          setRunNotice(notice);
           setError(null);
           await refreshAll();
         } else {
@@ -1840,6 +1956,8 @@ export function useSourceMonitor(
           setSelectedSourceId(null);
           setRebaselineError(null);
           setRebaselineNotice(null);
+          setRepairError(null);
+          setRepairNotice(null);
           clearSelectedSourceData();
           await refreshAll();
         } else {
@@ -1941,6 +2059,74 @@ export function useSourceMonitor(
     setRebaselineNotice(null);
   }, []);
 
+  const triggerRepairAction = useCallback(
+    async (sourceId: string): Promise<SourceRepairStartResponse | null> => {
+      const trimmedId = sourceId.trim();
+      if (
+        !mountedRef.current ||
+        trimmedId.length === 0 ||
+        repairInFlightIdsRef.current.has(trimmedId)
+      ) {
+        return null;
+      }
+
+      const controller = new AbortController();
+      mutationControllersRef.current.add(controller);
+      repairInFlightIdsRef.current.add(trimmedId);
+      syncRepairStartingState();
+
+      if (selectedSourceIdRef.current === trimmedId) {
+        setRepairError(null);
+        setRepairNotice(null);
+        setError(null);
+      }
+
+      try {
+        const result = await clientRef.current.triggerSourceRepair(
+          trimmedId,
+          controller.signal,
+        );
+        if (!mountedRef.current || controller.signal.aborted) {
+          return null;
+        }
+
+        if (selectedSourceIdRef.current === trimmedId) {
+          setRepairError(null);
+          setRepairNotice(REPAIR_STARTED_NOTICE_TR);
+          await refreshAll();
+        } else {
+          await refreshSourcesOnly();
+        }
+        return result;
+      } catch (err: unknown) {
+        if (!mountedRef.current || isAbortError(err, controller.signal)) {
+          return null;
+        }
+        const localized = formatRepairErrorMessage(err);
+        if (selectedSourceIdRef.current === trimmedId) {
+          setRepairNotice(null);
+          setRepairError(localized);
+          if (err instanceof ApiError && err.isConflict) {
+            await refreshAll({ preserveError: true });
+          }
+        } else if (err instanceof ApiError && err.isConflict) {
+          await refreshSourcesOnly();
+        }
+        return null;
+      } finally {
+        mutationControllersRef.current.delete(controller);
+        repairInFlightIdsRef.current.delete(trimmedId);
+        syncRepairStartingState();
+      }
+    },
+    [refreshAll, refreshSourcesOnly, syncRepairStartingState],
+  );
+
+  const clearRepairFeedback = useCallback((): void => {
+    setRepairError(null);
+    setRepairNotice(null);
+  }, []);
+
   const clearRunNotice = useCallback((): void => {
     setRunNotice(null);
   }, []);
@@ -1949,6 +2135,8 @@ export function useSourceMonitor(
     selectedSourceId !== null && runningSourceIds.has(selectedSourceId);
   const isRebaselining =
     selectedSourceId !== null && rebaseliningSourceIds.has(selectedSourceId);
+  const isStartingRepair =
+    selectedSourceId !== null && repairStartingSourceIds.has(selectedSourceId);
 
   return {
     sources,
@@ -1971,16 +2159,22 @@ export function useSourceMonitor(
     isLoadingMoreEvents,
     isRunning,
     isRebaselining,
+    isStartingRepair,
     isMutatingExplore,
+    llmConfigured,
     error,
     runNotice,
     rebaselineError,
     rebaselineNotice,
+    repairError,
+    repairNotice,
     selectSource,
     refresh,
     triggerRun,
     rebaselineSourceAction,
     clearRebaselineFeedback,
+    triggerRepairAction,
+    clearRepairFeedback,
     startExplore,
     approveSession,
     rejectSession,
