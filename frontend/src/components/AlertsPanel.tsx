@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import type {
   AlertDTO,
@@ -111,6 +111,21 @@ export function AlertsPanel({
   const headingId = useId();
   const radarSelectId = useId();
 
+  const mountedRef = useRef(true);
+  const inFlightAlertIdsRef = useRef<Set<string>>(new Set());
+  const markingAllRef = useRef(false);
+  const [pendingAlertIds, setPendingAlertIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [isMarkingAll, setIsMarkingAll] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const radarNameById = new Map<string, string>();
   for (const radar of radars) {
     radarNameById.set(radar.radar_id, radar.name);
@@ -123,6 +138,78 @@ export function AlertsPanel({
     nextCursor !== undefined &&
     nextCursor.trim().length > 0 &&
     onLoadMore !== undefined;
+
+  const handleMarkRead = (alertId: string): void => {
+    if (
+      inFlightAlertIdsRef.current.has(alertId) ||
+      markingAllRef.current ||
+      (isMutating && inFlightAlertIdsRef.current.size === 0)
+    ) {
+      return;
+    }
+
+    inFlightAlertIdsRef.current.add(alertId);
+    let result: void | Promise<unknown>;
+    try {
+      result = onMarkRead(alertId);
+    } catch {
+      inFlightAlertIdsRef.current.delete(alertId);
+      return;
+    }
+
+    if (result === undefined || typeof result.then !== "function") {
+      inFlightAlertIdsRef.current.delete(alertId);
+      return;
+    }
+
+    setPendingAlertIds(new Set(inFlightAlertIdsRef.current));
+
+    void Promise.resolve(result)
+      .catch(() => undefined)
+      .finally(() => {
+        inFlightAlertIdsRef.current.delete(alertId);
+        if (mountedRef.current) {
+          setPendingAlertIds(new Set(inFlightAlertIdsRef.current));
+        }
+      });
+  };
+
+  const handleMarkAllRead = (): void => {
+    if (
+      safeUnreadCount === 0 ||
+      isLoading ||
+      isMutating ||
+      markingAllRef.current ||
+      inFlightAlertIdsRef.current.size > 0
+    ) {
+      return;
+    }
+
+    markingAllRef.current = true;
+    let result: void | Promise<unknown>;
+    try {
+      result = onMarkAllRead(radarFilter);
+    } catch {
+      markingAllRef.current = false;
+      return;
+    }
+
+    if (result === undefined || typeof result.then !== "function") {
+      markingAllRef.current = false;
+      return;
+    }
+
+    setIsMarkingAll(true);
+
+    void Promise.resolve(result)
+      .catch(() => undefined)
+      .finally(() => {
+        markingAllRef.current = false;
+        if (mountedRef.current) {
+          setIsMarkingAll(false);
+        }
+      });
+  };
 
   return (
     <section className="alerts-panel" aria-labelledby={headingId}>
@@ -147,8 +234,15 @@ export function AlertsPanel({
           <button
             type="button"
             className="btn quiet"
-            disabled={safeUnreadCount === 0 || isMutating || isLoading}
-            onClick={() => invokeCallbackSafely(onMarkAllRead(radarFilter))}
+            disabled={
+              safeUnreadCount === 0 ||
+              isMutating ||
+              isMarkingAll ||
+              pendingAlertIds.size > 0 ||
+              isLoading
+            }
+            aria-busy={isMarkingAll}
+            onClick={handleMarkAllRead}
           >
             Tümünü okundu yap
           </button>
@@ -234,10 +328,17 @@ export function AlertsPanel({
           </span>
           <p className="empty-state-body">
             {unreadOnly ? (
-              <>
-                <strong>Okunmamış uyarı kalmadı.</strong> Tüm güncel değişiklik
-                uyarılarını incelediniz.
-              </>
+              hasMore ? (
+                <>
+                  <strong>Bu sayfada okunmamış uyarı kalmadı;</strong> daha
+                  fazla yükleyebilirsiniz.
+                </>
+              ) : (
+                <>
+                  <strong>Okunmamış uyarı kalmadı.</strong> Tüm güncel
+                  değişiklik uyarılarını incelediniz.
+                </>
+              )
             ) : (
               <>
                 <strong>Henüz uyarı yok.</strong> İzlenen kaynaklarda
@@ -369,16 +470,24 @@ export function AlertsPanel({
                   ) : null}
 
                   {isUnread ? (
-                    <button
-                      type="button"
-                      className="btn quiet alert-read-btn"
-                      disabled={isMutating}
-                      onClick={() =>
-                        invokeCallbackSafely(onMarkRead(alert.alert_id))
-                      }
-                    >
-                      Okundu
-                    </button>
+                    (() => {
+                      const isAlertBusy = pendingAlertIds.has(alert.alert_id);
+                      return (
+                        <button
+                          type="button"
+                          className="btn quiet alert-read-btn"
+                          disabled={
+                            isAlertBusy ||
+                            isMarkingAll ||
+                            (isMutating && pendingAlertIds.size === 0)
+                          }
+                          aria-busy={isAlertBusy}
+                          onClick={() => handleMarkRead(alert.alert_id)}
+                        >
+                          Okundu
+                        </button>
+                      );
+                    })()
                   ) : (
                     <span className="alert-read-state">
                       <CheckCircleIcon />

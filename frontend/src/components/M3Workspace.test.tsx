@@ -445,6 +445,84 @@ describe("FeedbackControls", () => {
     ).toBeDisabled();
     expect(screen.getByRole("button", { name: "Kaydet" })).toBeDisabled();
   });
+
+  it("syncs noteDraft across recordKey switches and external feedback.note updates, and rejects notes over 280 chars", () => {
+    const onSubmit = vi.fn();
+    const onDelete = vi.fn();
+
+    const { rerender } = render(
+      <FeedbackControls
+        sourceId="src_burs"
+        recordKey="BURS-1"
+        feedback={makeFeedback({
+          feedback_id: "fb_1",
+          record_key: "BURS-1",
+          note: "Birinci kayıt notu",
+        })}
+        onSubmit={onSubmit}
+        onDelete={onDelete}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText("Kısa not (isteğe bağlı)…");
+    expect(input).toHaveValue("Birinci kayıt notu");
+
+    // External feedback.note update syncs input
+    rerender(
+      <FeedbackControls
+        sourceId="src_burs"
+        recordKey="BURS-1"
+        feedback={makeFeedback({
+          feedback_id: "fb_1",
+          record_key: "BURS-1",
+          note: "Sunucudan güncellenen not",
+        })}
+        onSubmit={onSubmit}
+        onDelete={onDelete}
+      />,
+    );
+    expect(input).toHaveValue("Sunucudan güncellenen not");
+
+    // External feedback.note clear to null syncs input to empty
+    rerender(
+      <FeedbackControls
+        sourceId="src_burs"
+        recordKey="BURS-1"
+        feedback={makeFeedback({
+          feedback_id: "fb_1",
+          record_key: "BURS-1",
+          note: null,
+        })}
+        onSubmit={onSubmit}
+        onDelete={onDelete}
+      />,
+    );
+    expect(input).toHaveValue("");
+
+    // Switching recordKey syncs noteDraft to new record's feedback note
+    rerender(
+      <FeedbackControls
+        sourceId="src_burs"
+        recordKey="BURS-2"
+        feedback={makeFeedback({
+          feedback_id: "fb_2",
+          record_key: "BURS-2",
+          note: "İkinci kayıt notu",
+        })}
+        onSubmit={onSubmit}
+        onDelete={onDelete}
+      />,
+    );
+    expect(input).toHaveValue("İkinci kayıt notu");
+
+    // Submitting >280 chars displays Turkish validation error without calling onSubmit
+    fireEvent.change(input, { target: { value: "a".repeat(281) } });
+    fireEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Not en fazla 280 karakter olabilir.",
+    );
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
 });
 
 describe("BriefCard", () => {
@@ -573,6 +651,28 @@ describe("BriefCard", () => {
 
     expect(container.querySelectorAll(".brief-item")).toHaveLength(15);
     expect(screen.getByText("+3 değişiklik daha")).toBeInTheDocument();
+    assertCleanUiHygiene(container);
+  });
+
+  it("treats undefined source_id on radar briefs identically to null for heading and source chips", () => {
+    const radarBrief = makeBrief({
+      radar_id: "rad_burs",
+      source_ids: ["src_burs", "src_burs"],
+    });
+    delete radarBrief.source_id;
+
+    const { container } = render(
+      <BriefCard
+        brief={radarBrief}
+        sourceNamesById={{ src_burs: "Üniversite Burs Duyuruları" }}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(screen.getByText("Radar Özeti")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("Üniversite Burs Duyuruları").length,
+    ).toBeGreaterThanOrEqual(1);
     assertCleanUiHygiene(container);
   });
 });
@@ -709,8 +809,35 @@ describe("AlertsPanel", () => {
     expect(
       screen.getByRole("button", { name: "Tümünü okundu yap" }),
     ).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Daha fazla yükle" }),
+    ).not.toBeInTheDocument();
     assertCleanUiHygiene(container);
 
+    // Unread-only with no more pages -> calm final empty message, no load-more button
+    rerender(
+      <AlertsPanel
+        alerts={[]}
+        unreadCount={0}
+        radars={[]}
+        unreadOnly={true}
+        radarFilter={null}
+        nextCursor={null}
+        onFilterChange={vi.fn()}
+        onMarkRead={vi.fn()}
+        onMarkAllRead={vi.fn()}
+        onLoadMore={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(screen.getByText(/Okunmamış uyarı kalmadı/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Daha fazla yükle" }),
+    ).not.toBeInTheDocument();
+    assertCleanUiHygiene(container);
+
+    // Unread-only with nextCursor present -> non-contradictory copy + disabled loading button
     rerender(
       <AlertsPanel
         alerts={[]}
@@ -728,10 +855,99 @@ describe("AlertsPanel", () => {
       />,
     );
 
-    expect(screen.getByText(/Okunmamış uyarı kalmadı/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Bu sayfada okunmamış uyarı kalmadı/),
+    ).toBeInTheDocument();
     const loadingBtn = screen.getByRole("button", { name: "Yükleniyor…" });
     expect(loadingBtn).toBeDisabled();
     assertCleanUiHygiene(container);
+  });
+
+  it("isolates per-alert busy state without disabling sibling unread alerts and ignores double-clicks", async () => {
+    let resolveFirst!: () => void;
+    const onMarkRead = vi.fn(
+      (alertId: string) =>
+        new Promise<void>((resolve) => {
+          if (alertId === "alt_1") {
+            resolveFirst = resolve;
+          } else {
+            resolve();
+          }
+        }),
+    );
+
+    const alert1 = makeAlert({
+      alert_id: "alt_1",
+      title: "Birinci uyarı",
+      read_at: null,
+    });
+    const alert2 = makeAlert({
+      alert_id: "alt_2",
+      title: "İkinci uyarı",
+      read_at: null,
+    });
+
+    const { rerender } = render(
+      <AlertsPanel
+        alerts={[alert1, alert2]}
+        unreadCount={2}
+        radars={[]}
+        unreadOnly={false}
+        radarFilter={null}
+        nextCursor={null}
+        isMutating={false}
+        onFilterChange={vi.fn()}
+        onMarkRead={onMarkRead}
+        onMarkAllRead={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const cards = screen.getAllByRole("listitem");
+    const firstBtn = within(cards[0] as HTMLElement).getByRole("button", {
+      name: "Okundu",
+    });
+    const secondBtn = within(cards[1] as HTMLElement).getByRole("button", {
+      name: "Okundu",
+    });
+
+    // Click alert 1 -> disabled + aria-busy="true", even when parent flips global isMutating=true
+    fireEvent.click(firstBtn);
+    rerender(
+      <AlertsPanel
+        alerts={[alert1, alert2]}
+        unreadCount={2}
+        radars={[]}
+        unreadOnly={false}
+        radarFilter={null}
+        nextCursor={null}
+        isMutating={true}
+        onFilterChange={vi.fn()}
+        onMarkRead={onMarkRead}
+        onMarkAllRead={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(firstBtn).toBeDisabled();
+    expect(firstBtn).toHaveAttribute("aria-busy", "true");
+    expect(secondBtn).toBeEnabled();
+    expect(secondBtn).toHaveAttribute("aria-busy", "false");
+    expect(
+      screen.getByRole("button", { name: "Tümünü okundu yap" }),
+    ).toBeDisabled();
+
+    // Double-click on alert 1 is ignored; clicking alert 2 works independently
+    fireEvent.click(firstBtn);
+    fireEvent.click(secondBtn);
+    expect(onMarkRead).toHaveBeenCalledTimes(2);
+    expect(onMarkRead).toHaveBeenNthCalledWith(1, "alt_1");
+    expect(onMarkRead).toHaveBeenNthCalledWith(2, "alt_2");
+
+    resolveFirst();
+    await waitFor(() => {
+      expect(firstBtn).toHaveAttribute("aria-busy", "false");
+    });
   });
 });
 
@@ -851,6 +1067,63 @@ describe("ScheduleBar", () => {
     );
 
     expect(screen.getByText("Dikkat gerekiyor")).toBeInTheDocument();
+    assertCleanUiHygiene(container);
+  });
+
+  it("starts default presets at 300s, preserves custom 60s interval, handles exploring state and enabled=false parent radar", () => {
+    const disabledRadar = makeRadarSummary({
+      radar_id: "rad_disabled",
+      name: "Devre Dışı Radar",
+      status: "active",
+      enabled: false,
+    });
+
+    const { container, rerender } = render(
+      <ScheduleBar
+        source={makeSourceDetail({
+          schedule_enabled: true,
+          schedule_interval_s: 1800,
+          radar_id: "rad_disabled",
+        })}
+        radars={[disabledRadar]}
+        onUpdateSchedule={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const intervalSelect = screen.getByLabelText("Kontrol aralığı");
+    // Default presets start at 300s (Her 5 dakika), no default 60s option
+    expect(
+      within(intervalSelect).queryByRole("option", { name: "Her 1 dakika" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(intervalSelect).getByRole("option", { name: "Her 5 dakika" }),
+    ).toBeInTheDocument();
+    // Parent radar with enabled=false is treated as paused
+    expect(screen.getByText("Duraklatıldı")).toBeInTheDocument();
+    assertCleanUiHygiene(container);
+
+    // Custom 60s interval on an existing source is dynamically preserved, and exploring state shows İnceleme bekleniyor
+    rerender(
+      <ScheduleBar
+        source={makeSourceDetail({
+          schedule_enabled: true,
+          schedule_interval_s: 60,
+          graduation_state: "exploring",
+          radar_id: null,
+        })}
+        radars={[disabledRadar]}
+        onUpdateSchedule={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(
+      within(screen.getByLabelText("Kontrol aralığı")).getByRole("option", {
+        name: "Her 1 dakika",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("İnceleme bekleniyor")).toBeInTheDocument();
     assertCleanUiHygiene(container);
   });
 });
@@ -1056,7 +1329,7 @@ describe("RadarWorkspace", () => {
     ).toBeDisabled();
     expect(screen.getByRole("button", { name: "Devam et" })).toBeDisabled();
     expect(
-      screen.getByText("Bu radar için henüz değişiklik özeti yok."),
+      screen.getByText(/Bu radar için henüz değişiklik özeti yok.*\$0/),
     ).toBeInTheDocument();
 
     // Opening inline edit while batch_running disables Kaydet with calm notice
@@ -1091,5 +1364,109 @@ describe("RadarWorkspace", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Devam et" }));
     expect(onUpdate).toHaveBeenCalledWith("rad_burs", { status: "active" });
+  });
+
+  it("remounts cleanly on Radar switch (zero flash/cross-radar async race) and treats enabled=false as Duraklatıldı", async () => {
+    let resolveRadarAUpdate!: (value: RadarDetailDTO) => void;
+    const onUpdate = vi.fn(
+      (radarId: string) =>
+        new Promise<RadarDetailDTO>((resolve) => {
+          if (radarId === "rad_a") {
+            resolveRadarAUpdate = resolve;
+          } else {
+            resolve(radarB);
+          }
+        }),
+    );
+
+    const radarA = makeRadarDetail({
+      radar_id: "rad_a",
+      name: "Radar A",
+      status: "active",
+      enabled: true,
+    });
+    const radarB = makeRadarDetail({
+      radar_id: "rad_b",
+      name: "Radar B",
+      status: "active",
+      enabled: false,
+      sources: [],
+      recent_briefs: [],
+    });
+
+    const { rerender } = render(
+      <RadarWorkspace
+        mode="detail"
+        radar={radarA}
+        allSources={radarA.sources}
+        onTriggerRun={vi.fn()}
+        onUpdate={onUpdate}
+        onDelete={vi.fn()}
+        onSelectSource={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    // Open edit mode on Radar A and start an in-flight update (also tests double-submit guard)
+    fireEvent.click(screen.getByRole("button", { name: "Düzenle" }));
+    fireEvent.change(screen.getByLabelText("Radar adı"), {
+      target: { value: "Radar A Yeni" },
+    });
+    const saveBtnA = screen.getByRole("button", { name: "Kaydet" });
+    fireEvent.click(saveBtnA);
+    expect(saveBtnA).toBeDisabled();
+    fireEvent.click(saveBtnA);
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+
+    // Switch to Radar B while Radar A's edit is still in flight
+    rerender(
+      <RadarWorkspace
+        mode="detail"
+        radar={radarB}
+        allSources={radarA.sources}
+        onTriggerRun={vi.fn()}
+        onUpdate={onUpdate}
+        onDelete={vi.fn()}
+        onSelectSource={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    // Edit form is immediately closed on Radar B, and enabled=false shows Duraklatıldı + Devam et
+    expect(screen.queryByLabelText("Radar adı")).not.toBeInTheDocument();
+    expect(screen.getByText("Duraklatıldı")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Devam et" })).toBeEnabled();
+
+    // Open edit mode on Radar B, then resolve Radar A's stale in-flight update
+    fireEvent.click(screen.getByRole("button", { name: "Düzenle" }));
+    expect(screen.getByLabelText("Radar adı")).toHaveValue("Radar B");
+
+    resolveRadarAUpdate(radarA);
+    await Promise.resolve();
+
+    // Radar B's edit form MUST remain open and unaffected by Radar A's late settlement
+    expect(screen.getByLabelText("Radar adı")).toHaveValue("Radar B");
+
+    // Open delete confirm on Radar B and switch back to Radar A -> delete confirm resets synchronously
+    fireEvent.click(screen.getByRole("button", { name: "Sil" }));
+    expect(
+      screen.getByRole("region", { name: "Radar silme onayı" }),
+    ).toBeInTheDocument();
+
+    rerender(
+      <RadarWorkspace
+        mode="detail"
+        radar={radarA}
+        allSources={radarA.sources}
+        onTriggerRun={vi.fn()}
+        onUpdate={onUpdate}
+        onDelete={vi.fn()}
+        onSelectSource={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+    expect(
+      screen.queryByRole("region", { name: "Radar silme onayı" }),
+    ).not.toBeInTheDocument();
   });
 });

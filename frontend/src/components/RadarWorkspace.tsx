@@ -226,6 +226,7 @@ function RadarCreateView({
   const [localSubmitting, setLocalSubmitting] = useState(false);
 
   const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -252,7 +253,7 @@ function RadarCreateView({
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> => {
     event.preventDefault();
-    if (busy) {
+    if (busy || submittingRef.current) {
       return;
     }
 
@@ -265,6 +266,7 @@ function RadarCreateView({
 
     setInvalidField(null);
     setLocalError(null);
+    submittingRef.current = true;
     setLocalSubmitting(true);
 
     const orderedIds = sources
@@ -282,6 +284,7 @@ function RadarCreateView({
         setLocalError(extractErrorMessage(err, "Radar oluşturulamadı."));
       }
     } finally {
+      submittingRef.current = false;
       if (mountedRef.current) {
         setLocalSubmitting(false);
       }
@@ -485,8 +488,10 @@ function RadarDetailView({
   const [editInvalidField, setEditInvalidField] = useState<
     "name" | "description" | null
   >(null);
+  const [localSubmitting, setLocalSubmitting] = useState(false);
 
   const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -494,14 +499,9 @@ function RadarDetailView({
     };
   }, []);
 
-  useEffect(() => {
-    setIsEditing(false);
-    setConfirmDelete(false);
-    setEditError(null);
-    setEditInvalidField(null);
-  }, [radar.radar_id]);
-
+  const busy = isMutating || localSubmitting;
   const batchRunning = isBatchRunning || radar.batch_running;
+  const isActive = radar.status === "active" && radar.enabled;
   const memberOptions = mergeMemberOptions(allSources, radar.sources);
 
   const sourceNamesById: Record<string, string> = {};
@@ -545,7 +545,7 @@ function RadarDetailView({
     event: FormEvent<HTMLFormElement>,
   ): Promise<void> => {
     event.preventDefault();
-    if (isMutating || batchRunning) {
+    if (busy || submittingRef.current || batchRunning) {
       return;
     }
 
@@ -558,6 +558,8 @@ function RadarDetailView({
 
     setEditInvalidField(null);
     setEditError(null);
+    submittingRef.current = true;
+    setLocalSubmitting(true);
 
     const orderedIds = memberOptions
       .filter((item) => editSourceIds.has(item.source_id))
@@ -576,21 +578,28 @@ function RadarDetailView({
       if (mountedRef.current) {
         setEditError(extractErrorMessage(err, "Radar güncellenemedi."));
       }
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setLocalSubmitting(false);
+      }
     }
   };
 
   const handleTogglePause = (): void => {
-    if (isMutating || batchRunning) {
+    if (busy || submittingRef.current || batchRunning) {
       return;
     }
-    const nextStatus = radar.status === "active" ? "paused" : "active";
+    const nextStatus = isActive ? "paused" : "active";
     invokeCallbackSafely(onUpdate(radar.radar_id, { status: nextStatus }));
   };
 
   const handleConfirmDelete = async (): Promise<void> => {
-    if (isMutating || batchRunning) {
+    if (busy || submittingRef.current || batchRunning) {
       return;
     }
+    submittingRef.current = true;
+    setLocalSubmitting(true);
     try {
       const result = await onDelete(radar.radar_id);
       if (mountedRef.current && result !== false) {
@@ -598,6 +607,11 @@ function RadarDetailView({
       }
     } catch {
       // Errors are surfaced by parent state via `error` prop.
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setLocalSubmitting(false);
+      }
     }
   };
 
@@ -606,7 +620,7 @@ function RadarDetailView({
       className="radar-workspace"
       data-radar-mode="detail"
       data-radar-id={radar.radar_id}
-      data-radar-status={radar.status}
+      data-radar-status={isActive ? "active" : "paused"}
     >
       <header className="page-head radar-head">
         <div className="grow">
@@ -614,13 +628,13 @@ function RadarDetailView({
             <h1>{radar.name}</h1>
             <span
               className={
-                radar.status === "active"
+                isActive
                   ? "radar-status radar-status--active"
                   : "radar-status radar-status--paused"
               }
             >
-              {radar.status === "active" ? <PlayIcon /> : <PauseIcon />}
-              <span>{radar.status === "active" ? "Aktif" : "Duraklatıldı"}</span>
+              {isActive ? <PlayIcon /> : <PauseIcon />}
+              <span>{isActive ? "Aktif" : "Duraklatıldı"}</span>
             </span>
           </div>
 
@@ -650,7 +664,7 @@ function RadarDetailView({
           <button
             type="button"
             className="btn primary"
-            disabled={batchRunning || isMutating}
+            disabled={batchRunning || busy}
             aria-busy={batchRunning}
             onClick={() => invokeCallbackSafely(onTriggerRun(radar.radar_id))}
           >
@@ -661,18 +675,18 @@ function RadarDetailView({
           <button
             type="button"
             className="btn quiet"
-            disabled={batchRunning || isMutating}
+            disabled={batchRunning || busy}
             onClick={handleTogglePause}
           >
-            {radar.status === "active" ? <PauseIcon /> : <PlayIcon />}
-            <span>{radar.status === "active" ? "Duraklat" : "Devam et"}</span>
+            {isActive ? <PauseIcon /> : <PlayIcon />}
+            <span>{isActive ? "Duraklat" : "Devam et"}</span>
           </button>
 
           <button
             type="button"
             className="btn quiet"
             aria-expanded={isEditing}
-            disabled={isMutating}
+            disabled={busy}
             onClick={openEditMode}
           >
             Düzenle
@@ -682,7 +696,7 @@ function RadarDetailView({
             type="button"
             className="btn quiet radar-btn-danger"
             aria-expanded={confirmDelete}
-            disabled={batchRunning || isMutating}
+            disabled={batchRunning || busy}
             onClick={() => {
               setIsEditing(false);
               setConfirmDelete((prev) => !prev);
@@ -761,7 +775,8 @@ function RadarDetailView({
             <button
               type="button"
               className="btn quiet radar-btn-danger"
-              disabled={isMutating || batchRunning}
+              disabled={busy || batchRunning}
+              aria-busy={localSubmitting}
               onClick={() => {
                 void handleConfirmDelete();
               }}
@@ -771,7 +786,7 @@ function RadarDetailView({
             <button
               type="button"
               className="btn quiet"
-              disabled={isMutating}
+              disabled={busy}
               onClick={() => setConfirmDelete(false)}
             >
               Vazgeç
@@ -832,7 +847,7 @@ function RadarDetailView({
                     setEditError(null);
                   }
                 }}
-                disabled={isMutating || batchRunning}
+                disabled={busy || batchRunning}
                 autoComplete="off"
                 aria-invalid={editInvalidField === "name" ? true : undefined}
                 aria-describedby={
@@ -861,7 +876,7 @@ function RadarDetailView({
                     setEditError(null);
                   }
                 }}
-                disabled={isMutating || batchRunning}
+                disabled={busy || batchRunning}
                 aria-invalid={
                   editInvalidField === "description" ? true : undefined
                 }
@@ -901,7 +916,7 @@ function RadarDetailView({
                             type="checkbox"
                             value={source.source_id}
                             checked={editSourceIds.has(source.source_id)}
-                            disabled={isMutating || batchRunning}
+                            disabled={busy || batchRunning}
                             onChange={() => toggleEditSource(source.source_id)}
                           />
                           <span>{source.name}</span>
@@ -922,14 +937,15 @@ function RadarDetailView({
               <button
                 type="submit"
                 className="btn primary"
-                disabled={isMutating || batchRunning}
+                disabled={busy || batchRunning}
+                aria-busy={localSubmitting}
               >
                 Kaydet
               </button>
               <button
                 type="button"
                 className="btn quiet"
-                disabled={isMutating}
+                disabled={busy}
                 onClick={() => {
                   setIsEditing(false);
                   setEditError(null);
@@ -1013,7 +1029,8 @@ function RadarDetailView({
 
         {radar.recent_briefs.length === 0 ? (
           <p className="radar-empty-note" data-empty="radar-briefs">
-            Bu radar için henüz değişiklik özeti yok.
+            Bu radar için henüz değişiklik özeti yok. Bağlı kaynaklarda
+            değişiklik olmadıkça dil modeli çağrılmaz ($0).
           </p>
         ) : (
           <div className="radar-briefs-list">
@@ -1042,5 +1059,5 @@ export function RadarWorkspace(props: RadarWorkspaceProps) {
   if (props.mode === "create") {
     return <RadarCreateView {...props} />;
   }
-  return <RadarDetailView {...props} />;
+  return <RadarDetailView key={props.radar.radar_id} {...props} />;
 }

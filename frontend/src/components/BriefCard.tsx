@@ -116,14 +116,16 @@ export function BriefCard({
   const provenance = formatBriefProvenance(brief);
   const probationBadge = sanitizeBadgeText(brief.probation_badge);
   const uniqueSourceIds = Array.from(new Set(brief.source_ids));
+  const isMissingSourceId =
+    brief.source_id === null || brief.source_id === undefined;
   const isCrossSource =
     uniqueSourceIds.length > 1 ||
-    (brief.source_id === null && uniqueSourceIds.length > 0);
+    (isMissingSourceId && uniqueSourceIds.length > 0);
   const cardHeading =
     heading ??
     (brief.radar_id !== null &&
     brief.radar_id !== undefined &&
-    brief.source_id === null
+    isMissingSourceId
       ? "Radar Özeti"
       : "Değişiklik Özeti");
 

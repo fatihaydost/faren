@@ -42,7 +42,7 @@ export interface ScheduleBarProps {
 }
 
 const SCHEDULE_INTERVAL_PRESETS: readonly number[] = [
-  60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400,
+  300, 900, 1800, 3600, 10800, 21600, 43200, 86400,
 ];
 
 const TR_INT_FORMATTER = new Intl.NumberFormat("tr-TR", {
@@ -143,7 +143,9 @@ export function ScheduleBar({
     source.radar_id !== null &&
     source.radar_id !== undefined &&
     parentRadar === null;
-  const isParentRadarPaused = parentRadar?.status === "paused";
+  const isParentRadarPaused =
+    parentRadar !== null &&
+    (parentRadar.status === "paused" || !parentRadar.enabled);
   const trimmedError =
     typeof error === "string" && error.trim().length > 0 ? error.trim() : null;
 
