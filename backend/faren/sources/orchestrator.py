@@ -589,6 +589,19 @@ def _format_sandbox_unavailable_error(
     return _truncate_error_summary(redact_secrets(f"sandbox_unavailable: {detail}", secrets))
 
 
+def _format_browser_unavailable_error(
+    raw_detail: str,
+    *,
+    secrets: Sequence[str] = (),
+) -> str:
+    """Format a bounded single-line ``browser_unavailable: <detail>`` error message (C7/n2)."""
+    fallback = "Isolated browser tier is unavailable"
+    detail = _extract_safe_stderr_summary(raw_detail, fallback=fallback)
+    if detail.lower().startswith("browser_unavailable:"):
+        detail = detail[len("browser_unavailable:") :].strip() or fallback
+    return _truncate_error_summary(redact_secrets(f"browser_unavailable: {detail}", secrets))
+
+
 def _format_exception_message(
     exc: BaseException,
     *,
@@ -1577,7 +1590,11 @@ class SourceRunOrchestrator:
         verifier: CanaryVerifierProtocol = (
             self._canary_verifier
             if self._canary_verifier is not None
-            else CanaryVerifier(llm=self._llm, secrets=self._secrets)
+            else CanaryVerifier(
+                llm=self._llm,
+                sandbox_runner=self._sandbox_runner,
+                secrets=self._secrets,
+            )
         )
         try:
             canary = await verifier.verify(
@@ -2157,7 +2174,11 @@ class SourceRunOrchestrator:
         verifier: CanaryVerifierProtocol = (
             self._canary_verifier
             if self._canary_verifier is not None
-            else CanaryVerifier(llm=self._llm, secrets=self._secrets)
+            else CanaryVerifier(
+                llm=self._llm,
+                sandbox_runner=self._sandbox_runner,
+                secrets=self._secrets,
+            )
         )
         try:
             canary = await verifier.verify(
@@ -2242,6 +2263,22 @@ class SourceRunOrchestrator:
                 documents = await self._fetcher.fetch_plan(spec.fetch_plan)
             except FetchError as fetch_err:
                 raw_fetch_err = str(fetch_err).strip() or fetch_err.code
+                if fetch_err.code == "browser_unavailable":
+                    # C7/n2: Treat browser_unavailable like sandbox_unavailable (no fetch backoff,
+                    # full schedule interval preserved, zero health drift, zero DB migration).
+                    _, final_run, _ = await self._commit_no_drift_failure(
+                        source_id=source.source_id,
+                        run_id=run_id,
+                        spec_version=spec.version,
+                        started_at=started_at,
+                        status="sandbox_unavailable",
+                        error_message=_format_browser_unavailable_error(
+                            fetch_err.message or raw_fetch_err, secrets=self._secrets
+                        ),
+                        fetch_error_code="browser_unavailable",
+                    )
+                    run_finalized = True
+                    return final_run.to_run_result(), None
                 _, final_run, _ = await self._commit_no_drift_failure(
                     source_id=source.source_id,
                     run_id=run_id,
