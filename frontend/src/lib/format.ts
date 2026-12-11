@@ -160,7 +160,8 @@ function parseTimestampDate(value: string): Date | null {
 }
 
 /**
- * Strictly validates that a value is an absolute http:// or https:// URL safe for href rendering.
+ * Strictly validates that a value is an absolute http or https URL without userinfo,
+ * matching backend is_safe_clickable_http_url (n4).
  */
 export function isSafeHttpUrl(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0) {
@@ -173,11 +174,27 @@ export function isSafeHttpUrl(value: unknown): value is string {
     return false;
   }
 
+  // Reject userinfo (including empty "@" authority) before path, query, or fragment.
+  const schemeSep = "://";
+  const schemeEnd = value.indexOf(schemeSep);
+  if (schemeEnd === -1) {
+    return false;
+  }
+  const afterScheme = value.slice(schemeEnd + schemeSep.length);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const authority =
+    authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  if (authority.includes("@")) {
+    return false;
+  }
+
   try {
     const parsed = new URL(value);
     return (
       (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      parsed.hostname.length > 0
+      parsed.hostname.length > 0 &&
+      parsed.username.length === 0 &&
+      parsed.password.length === 0
     );
   } catch {
     return false;

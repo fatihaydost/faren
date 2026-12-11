@@ -661,7 +661,7 @@ describe("StateBanner", () => {
     expect(container.querySelectorAll("[style]")).toHaveLength(0);
   });
 
-  it("2. renders M1 key_drift alert with explicit recovery & M4 rebaseline copy", () => {
+  it("2. renders key_drift alert with calm recovery guidance when onRebaseline is omitted", () => {
     const kdTs = "2026-12-10T10:15:00Z";
     const detail = makeSourceDetail({
       health_state: "needs_attention",
@@ -688,8 +688,14 @@ describe("StateBanner", () => {
     expect(alert).toHaveClass("state-banner", "state-banner--danger");
     expect(alert.querySelector("svg.i polygon")).not.toBeNull();
     expect(alert).toHaveTextContent(
-      "Sitedeki tüm kayıt kimlikleri birden değişti. İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık; değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar gösteriliyor. Bu sürümde Faren kendiliğinden onaramaz: site eski kimliklere döndüğünde bir sonraki kontrol kaynağı yeniden sağlıklı yapar (elle yeniden temel alma M4'te eklenir).",
+      "Sitedeki tüm kayıt kimlikleri birden değişti. İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık; değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar gösteriliyor.",
     );
+    expect(alert.textContent).not.toContain("M4'te eklenir");
+    expect(
+      screen.queryByRole("button", {
+        name: "Güncel listeyi yeni başlangıç noktası yap",
+      }),
+    ).toBeNull();
   });
 
   it("3a. renders suspect/stale notice with consecutive N/3 count and optional sanitized detail", () => {
@@ -1103,5 +1109,203 @@ describe("StateBanner", () => {
 
     // Probation info banner still stacks calmly below
     expect(container.querySelector('[data-banner="probation"]')).not.toBeNull();
+  });
+
+  it("renders two-step manual rebaseline confirmation on key_drift, supports Cancel, busy guard, synchronous source-switch reset, and localized error/notice banners (m8)", () => {
+    const kdTs = "2026-12-10T10:15:00Z";
+    const sourceA = makeSourceDetail({
+      source_id: "src_a",
+      name: "Kaynak A",
+      health_state: "needs_attention",
+      is_stale: true,
+      last_run_at: kdTs,
+      last_run_status: "needs_attention",
+      last_error_message: "key_drift: churn_ratio=1.000",
+    });
+    const sourceB = makeSourceDetail({
+      source_id: "src_b",
+      name: "Kaynak B",
+      health_state: "needs_attention",
+      is_stale: true,
+      last_run_at: kdTs,
+      last_run_status: "needs_attention",
+      last_error_message: "key_drift: churn_ratio=1.000",
+    });
+    const kdEventA = makeChangeEvent({
+      source_id: "src_a",
+      kind: "incident",
+      after: { reason: "key_drift" },
+      created_at: kdTs,
+    });
+    const kdEventB = makeChangeEvent({
+      source_id: "src_b",
+      kind: "incident",
+      after: { reason: "key_drift" },
+      created_at: kdTs,
+    });
+
+    const onRebaseline = vi.fn();
+    const onDismissRebaselineFeedback = vi.fn();
+
+    const { container, rerender } = render(
+      <StateBanner
+        sourceId={sourceA.source_id}
+        detail={sourceA}
+        operationalState={deriveState(sourceA, [kdEventA], "connected")}
+        onRebaseline={onRebaseline}
+        isRebaselining={false}
+        rebaselineError={null}
+        rebaselineNotice={null}
+        onDismissRebaselineFeedback={onDismissRebaselineFeedback}
+      />,
+    );
+
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
+
+    // Step 1 button visible, Step 2 confirmation closed initially
+    const step1Btn = screen.getByRole("button", {
+      name: "Güncel listeyi yeni başlangıç noktası yap",
+    });
+    expect(step1Btn).toHaveClass("btn", "quiet");
+    expect(container.querySelector('[data-rebaseline-confirm="true"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Onayla" })).toBeNull();
+
+    // Clicking Step 1 opens inline confirmation with exact Turkish explanation
+    fireEvent.click(step1Btn);
+    const confirmRegion = container.querySelector<HTMLElement>(
+      '[data-rebaseline-confirm="true"]',
+    );
+    expect(confirmRegion).not.toBeNull();
+    expect(confirmRegion).toHaveTextContent(
+      "Eski kayıtlar arşivlenir ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez.",
+    );
+
+    // Cancel closes confirmation panel without invoking onRebaseline
+    fireEvent.click(screen.getByRole("button", { name: "Vazgeç" }));
+    expect(container.querySelector('[data-rebaseline-confirm="true"]')).toBeNull();
+    expect(onRebaseline).not.toHaveBeenCalled();
+
+    // Open Step 2 again and click Onayla -> invokes onRebaseline with source_id
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Güncel listeyi yeni başlangıç noktası yap",
+      }),
+    );
+    const confirmBtn = screen.getByRole("button", { name: "Onayla" });
+    expect(confirmBtn).toHaveAttribute("aria-busy", "false");
+    expect(confirmBtn).not.toBeDisabled();
+    fireEvent.click(confirmBtn);
+    expect(onRebaseline).toHaveBeenCalledTimes(1);
+    expect(onRebaseline).toHaveBeenCalledWith("src_a");
+
+    // Busy state disables Onayla & Vazgeç and guards against duplicate clicks
+    rerender(
+      <StateBanner
+        sourceId={sourceA.source_id}
+        detail={sourceA}
+        operationalState={deriveState(sourceA, [kdEventA], "connected")}
+        onRebaseline={onRebaseline}
+        isRebaselining={true}
+        rebaselineError={null}
+        rebaselineNotice={null}
+        onDismissRebaselineFeedback={onDismissRebaselineFeedback}
+      />,
+    );
+    const busyConfirmBtn = screen.getByRole("button", { name: "Onayla" });
+    expect(busyConfirmBtn).toBeDisabled();
+    expect(busyConfirmBtn).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Vazgeç" })).toBeDisabled();
+    fireEvent.click(busyConfirmBtn);
+    expect(onRebaseline).toHaveBeenCalledTimes(1);
+
+    // Localized 502 error displays calmly in role="alert"
+    rerender(
+      <StateBanner
+        sourceId={sourceA.source_id}
+        detail={sourceA}
+        operationalState={deriveState(sourceA, [kdEventA], "connected")}
+        onRebaseline={onRebaseline}
+        isRebaselining={false}
+        rebaselineError="Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu."
+        rebaselineNotice={null}
+        onDismissRebaselineFeedback={onDismissRebaselineFeedback}
+      />,
+    );
+    const errBanner = container.querySelector<HTMLElement>(
+      '[data-banner="rebaseline-error"]',
+    );
+    expect(errBanner).not.toBeNull();
+    expect(errBanner).toHaveAttribute("role", "alert");
+    expect(errBanner).toHaveTextContent(
+      "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.",
+    );
+
+    // Switching sources synchronously resets confirmation panel so Source B starts closed
+    rerender(
+      <StateBanner
+        sourceId={sourceB.source_id}
+        detail={sourceB}
+        operationalState={deriveState(sourceB, [kdEventB], "connected")}
+        onRebaseline={onRebaseline}
+        isRebaselining={false}
+        rebaselineError={null}
+        rebaselineNotice={null}
+        onDismissRebaselineFeedback={onDismissRebaselineFeedback}
+      />,
+    );
+    expect(container.querySelector('[data-rebaseline-confirm="true"]')).toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: "Güncel listeyi yeni başlangıç noktası yap",
+      }),
+    ).toBeInTheDocument();
+
+    // Switching back to Source A keeps confirmation closed (no stale leak)
+    rerender(
+      <StateBanner
+        sourceId={sourceA.source_id}
+        detail={sourceA}
+        operationalState={deriveState(sourceA, [kdEventA], "connected")}
+        onRebaseline={onRebaseline}
+        isRebaselining={false}
+        rebaselineError={null}
+        rebaselineNotice={null}
+        onDismissRebaselineFeedback={onDismissRebaselineFeedback}
+      />,
+    );
+    expect(container.querySelector('[data-rebaseline-confirm="true"]')).toBeNull();
+
+    // After recovery to healthy, calm rebaselineNotice displays with dismiss action
+    const recoveredA = makeSourceDetail({
+      source_id: "src_a",
+      name: "Kaynak A",
+      health_state: "healthy",
+      is_stale: false,
+      last_run_status: "ok",
+    });
+    rerender(
+      <StateBanner
+        sourceId={recoveredA.source_id}
+        detail={recoveredA}
+        operationalState={deriveState(recoveredA, [], "connected")}
+        onRebaseline={onRebaseline}
+        isRebaselining={false}
+        rebaselineError={null}
+        rebaselineNotice="Güncel liste yeni başlangıç noktası olarak kaydedildi (8 kayıt)"
+        onDismissRebaselineFeedback={onDismissRebaselineFeedback}
+      />,
+    );
+    expect(container.querySelector('[data-banner="key-drift"]')).toBeNull();
+    const noticeBanner = container.querySelector<HTMLElement>(
+      '[data-banner="rebaseline-notice"]',
+    );
+    expect(noticeBanner).not.toBeNull();
+    expect(noticeBanner).toHaveAttribute("role", "status");
+    expect(noticeBanner).toHaveTextContent(
+      "Güncel liste yeni başlangıç noktası olarak kaydedildi (8 kayıt)",
+    );
+    fireEvent.click(within(noticeBanner!).getByRole("button", { name: "Kapat" }));
+    expect(onDismissRebaselineFeedback).toHaveBeenCalled();
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
   });
 });

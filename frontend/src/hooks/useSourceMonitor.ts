@@ -11,6 +11,7 @@ import {
   fetchSourceRecords,
   fetchSources,
   reExploreSource,
+  rebaselineSource,
   rejectExploreSession,
   startSourceExplore,
   triggerSourceRun,
@@ -25,6 +26,7 @@ import {
   type ReExploreRequest,
   type RecordDTO,
   type SourceDetailDTO,
+  type SourceRebaselineResponse,
   type SourceSummaryDTO,
 } from "../api/sourcesClient";
 import {
@@ -34,6 +36,7 @@ import {
   type SSEConnectionOptions,
   type SSEEvent,
 } from "../api/sseClient";
+import { localizeApiErrorDetailTr } from "../lib/recordView";
 
 export const DEFAULT_EVENTS_URL = "/api/events";
 export const DEFAULT_INVALIDATION_DEBOUNCE_MS = 80;
@@ -45,6 +48,14 @@ export const RUN_CONFLICT_NOTICE_TR = "Kontrol zaten sürüyor";
 const FALLBACK_LOAD_ERROR_TR = "Veriler yüklenirken bir hata oluştu";
 const FALLBACK_RUN_ERROR_TR = "Kontrol başlatılamadı";
 const FALLBACK_EXPLORE_ACTION_ERROR_TR = "İnceleme işlemi tamamlanamadı";
+const FALLBACK_REBASELINE_ERROR_TR =
+  "Başlangıç listesi yenilenemedi; mevcut kayıtlar korundu.";
+const REBASELINE_VALIDATION_ERROR_TR =
+  "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.";
+
+const TR_COUNT_FORMATTER = new Intl.NumberFormat("tr-TR", {
+  maximumFractionDigits: 0,
+});
 
 export interface SourceMonitorClient {
   readonly fetchSources: typeof fetchSources;
@@ -52,6 +63,7 @@ export interface SourceMonitorClient {
   readonly fetchSourceRecords: typeof fetchSourceRecords;
   readonly fetchSourceChangeEvents: typeof fetchSourceChangeEvents;
   readonly triggerSourceRun: typeof triggerSourceRun;
+  readonly rebaselineSource: typeof rebaselineSource;
   readonly startSourceExplore: typeof startSourceExplore;
   readonly fetchSourceExploreSession: typeof fetchSourceExploreSession;
   readonly approveExploreSession: typeof approveExploreSession;
@@ -95,12 +107,19 @@ export interface UseSourceMonitorResult {
   readonly isLoadingMoreRecords: boolean;
   readonly isLoadingMoreEvents: boolean;
   readonly isRunning: boolean;
+  readonly isRebaselining: boolean;
   readonly isMutatingExplore: boolean;
   readonly error: string | null;
   readonly runNotice: string | null;
+  readonly rebaselineError: string | null;
+  readonly rebaselineNotice: string | null;
   readonly selectSource: (sourceId: string) => void;
   readonly refresh: () => Promise<void>;
   readonly triggerRun: () => Promise<void>;
+  readonly rebaselineSourceAction: (
+    sourceId: string,
+  ) => Promise<SourceRebaselineResponse | null>;
+  readonly clearRebaselineFeedback: () => void;
   readonly startExplore: (
     payload: ExploreStartRequest,
   ) => Promise<ExploreStartResponse>;
@@ -135,6 +154,7 @@ const DEFAULT_CLIENT: SourceMonitorClient = {
   fetchSourceRecords,
   fetchSourceChangeEvents,
   triggerSourceRun,
+  rebaselineSource,
   startSourceExplore,
   fetchSourceExploreSession,
   approveExploreSession,
@@ -162,6 +182,27 @@ function formatErrorMessage(error: unknown, fallback: string): string {
     return error.message.trim();
   }
   return fallback;
+}
+
+function formatRebaselineErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 422) {
+      return REBASELINE_VALIDATION_ERROR_TR;
+    }
+    return localizeApiErrorDetailTr(
+      error.status,
+      error.detail,
+      FALLBACK_REBASELINE_ERROR_TR,
+    );
+  }
+  if (error instanceof Error) {
+    return localizeApiErrorDetailTr(
+      null,
+      error.message,
+      FALLBACK_REBASELINE_ERROR_TR,
+    );
+  }
+  return FALLBACK_REBASELINE_ERROR_TR;
 }
 
 function normalizeDebounceMs(value: number | undefined): number {
@@ -347,6 +388,8 @@ function resolveClient(
       DEFAULT_CLIENT.fetchSourceChangeEvents,
     triggerSourceRun:
       overrides.triggerSourceRun ?? DEFAULT_CLIENT.triggerSourceRun,
+    rebaselineSource:
+      overrides.rebaselineSource ?? DEFAULT_CLIENT.rebaselineSource,
     startSourceExplore:
       overrides.startSourceExplore ?? DEFAULT_CLIENT.startSourceExplore,
     fetchSourceExploreSession:
@@ -412,9 +455,14 @@ export function useSourceMonitor(
   const [runningSourceIds, setRunningSourceIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [rebaseliningSourceIds, setRebaseliningSourceIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
   const [isMutatingExplore, setIsMutatingExplore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runNotice, setRunNotice] = useState<string | null>(null);
+  const [rebaselineError, setRebaselineError] = useState<string | null>(null);
+  const [rebaselineNotice, setRebaselineNotice] = useState<string | null>(null);
 
   // Latest option values kept in refs so callback & effect identities stay stable
   const clientRef = useRef<SourceMonitorClient>(resolveClient(options.client));
@@ -494,7 +542,16 @@ export function useSourceMonitor(
   );
   const sseRunningIdsRef = useRef<Set<string>>(new Set());
   const serverRunningIdsRef = useRef<Set<string>>(new Set());
+  const rebaselineInFlightIdsRef = useRef<Set<string>>(new Set());
   const lastFinishedRunIdBySourceRef = useRef<Map<string, string>>(new Map());
+
+  const syncRebaseliningState = useCallback((): void => {
+    if (!mountedRef.current) {
+      return;
+    }
+    const next = new Set<string>(rebaselineInFlightIdsRef.current);
+    setRebaseliningSourceIds((prev) => (setsEqual(prev, next) ? prev : next));
+  }, []);
 
   const syncRunningState = useCallback((): void => {
     if (!mountedRef.current) {
@@ -890,6 +947,8 @@ export function useSourceMonitor(
         selectedSourceIdRef.current = fallbackId;
         setSelectedSourceId(fallbackId);
         setRunNotice(null);
+        setRebaselineError(null);
+        setRebaselineNotice(null);
         clearSelectedSourceData();
 
         if (fallbackId === null) {
@@ -1172,6 +1231,7 @@ export function useSourceMonitor(
       }
       mutationControllersRef.current.clear();
       activeExploreMutationsRef.current = 0;
+      rebaselineInFlightIdsRef.current.clear();
       isLoadingMoreRecordsRef.current = false;
       isLoadingMoreEventsRef.current = false;
       activeManualRunBySourceRef.current.clear();
@@ -1264,6 +1324,8 @@ export function useSourceMonitor(
       selectedSourceIdRef.current = trimmed;
       setSelectedSourceId(trimmed);
       setRunNotice(null);
+      setRebaselineError(null);
+      setRebaselineNotice(null);
       setError(null);
       clearSelectedSourceData();
       void loadSelectedSourceBundle(trimmed);
@@ -1292,6 +1354,8 @@ export function useSourceMonitor(
     manualRunningIdsRef.current.add(targetSourceId);
     syncRunningState();
     setRunNotice(null);
+    setRebaselineError(null);
+    setRebaselineNotice(null);
     setError(null);
 
     const releaseManualRunIfCurrent = (): void => {
@@ -1582,6 +1646,8 @@ export function useSourceMonitor(
         setExploreSession(res.session);
         setProbation(null);
         setRunNotice(null);
+        setRebaselineError(null);
+        setRebaselineNotice(null);
         setError(null);
 
         await refreshAll();
@@ -1772,6 +1838,8 @@ export function useSourceMonitor(
         if (selectedSourceIdRef.current === sourceId) {
           selectedSourceIdRef.current = null;
           setSelectedSourceId(null);
+          setRebaselineError(null);
+          setRebaselineNotice(null);
           clearSelectedSourceData();
           await refreshAll();
         } else {
@@ -1799,12 +1867,88 @@ export function useSourceMonitor(
     ],
   );
 
+  const rebaselineSourceAction = useCallback(
+    async (sourceId: string): Promise<SourceRebaselineResponse | null> => {
+      const trimmedId = sourceId.trim();
+      if (
+        !mountedRef.current ||
+        trimmedId.length === 0 ||
+        rebaselineInFlightIdsRef.current.has(trimmedId)
+      ) {
+        return null;
+      }
+
+      const controller = new AbortController();
+      mutationControllersRef.current.add(controller);
+      rebaselineInFlightIdsRef.current.add(trimmedId);
+      syncRebaseliningState();
+
+      if (selectedSourceIdRef.current === trimmedId) {
+        setRebaselineError(null);
+        setRebaselineNotice(null);
+        setError(null);
+      }
+
+      try {
+        const result = await clientRef.current.rebaselineSource(
+          trimmedId,
+          controller.signal,
+        );
+        if (!mountedRef.current || controller.signal.aborted) {
+          return null;
+        }
+
+        const formattedCount = TR_COUNT_FORMATTER.format(
+          result.new_baseline_count,
+        );
+        const successNotice = `Güncel liste yeni başlangıç noktası olarak kaydedildi (${formattedCount} kayıt)`;
+
+        if (selectedSourceIdRef.current === trimmedId) {
+          setDetail(result.source);
+          setRebaselineError(null);
+          setRebaselineNotice(successNotice);
+          await refreshAll();
+        } else {
+          await refreshSourcesOnly();
+        }
+        return result;
+      } catch (err: unknown) {
+        if (!mountedRef.current || isAbortError(err, controller.signal)) {
+          return null;
+        }
+        const localized = formatRebaselineErrorMessage(err);
+        if (selectedSourceIdRef.current === trimmedId) {
+          setRebaselineNotice(null);
+          setRebaselineError(localized);
+          if (err instanceof ApiError && err.isConflict) {
+            await refreshAll({ preserveError: true });
+          }
+        } else if (err instanceof ApiError && err.isConflict) {
+          await refreshSourcesOnly();
+        }
+        return null;
+      } finally {
+        mutationControllersRef.current.delete(controller);
+        rebaselineInFlightIdsRef.current.delete(trimmedId);
+        syncRebaseliningState();
+      }
+    },
+    [refreshAll, refreshSourcesOnly, syncRebaseliningState],
+  );
+
+  const clearRebaselineFeedback = useCallback((): void => {
+    setRebaselineError(null);
+    setRebaselineNotice(null);
+  }, []);
+
   const clearRunNotice = useCallback((): void => {
     setRunNotice(null);
   }, []);
 
   const isRunning =
     selectedSourceId !== null && runningSourceIds.has(selectedSourceId);
+  const isRebaselining =
+    selectedSourceId !== null && rebaseliningSourceIds.has(selectedSourceId);
 
   return {
     sources,
@@ -1826,12 +1970,17 @@ export function useSourceMonitor(
     isLoadingMoreRecords,
     isLoadingMoreEvents,
     isRunning,
+    isRebaselining,
     isMutatingExplore,
     error,
     runNotice,
+    rebaselineError,
+    rebaselineNotice,
     selectSource,
     refresh,
     triggerRun,
+    rebaselineSourceAction,
+    clearRebaselineFeedback,
     startExplore,
     approveSession,
     rejectSession,

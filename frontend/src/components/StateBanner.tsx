@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import {
   getHealthLabelTr,
@@ -8,6 +8,7 @@ import {
 import {
   AlertOctagonIcon,
   AlertTriangleIcon,
+  CheckCircleIcon,
   ClockIcon,
   RefreshIcon,
   ShieldCheckIcon,
@@ -15,12 +16,26 @@ import {
 } from "./Icons";
 
 export interface StateBannerProps {
+  readonly sourceId?: string;
   readonly detail: SourceDetailDTO;
   readonly operationalState: SourceOperationalState;
   readonly runNotice?: string | null;
   readonly apiError?: string | null;
   readonly onRetry?: () => void;
   readonly onDismissNotice?: () => void;
+  readonly onRebaseline?: (sourceId: string) => void | Promise<unknown>;
+  readonly isRebaselining?: boolean;
+  readonly rebaselineError?: string | null;
+  readonly rebaselineNotice?: string | null;
+  readonly onDismissRebaselineFeedback?: () => void;
+}
+
+interface RebaselineBannerControls {
+  readonly isConfirming: boolean;
+  readonly isRebaselining: boolean;
+  readonly onOpenConfirm: () => void;
+  readonly onCancelConfirm: () => void;
+  readonly onConfirm: () => void;
 }
 
 const MAX_ERROR_DETAIL_LENGTH = 240;
@@ -53,6 +68,7 @@ function sanitizeSingleLineMessage(
 function renderOperationalHealthBanner(
   detail: SourceDetailDTO,
   operationalState: SourceOperationalState,
+  rebaselineControls: RebaselineBannerControls | null,
 ): ReactNode | null {
   const healthErrorDetail =
     operationalState.runFailure === null
@@ -74,10 +90,57 @@ function renderOperationalHealthBanner(
               <strong>Sitedeki tüm kayıt kimlikleri birden değişti.</strong>{" "}
               İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık;
               değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar
-              gösteriliyor. Bu sürümde Faren kendiliğinden onaramaz: site eski
-              kimliklere döndüğünde bir sonraki kontrol kaynağı yeniden sağlıklı
-              yapar (elle yeniden temel alma M4&apos;te eklenir).
+              gösteriliyor. Kimlikler kalıcı olarak değiştiyse güncel listeyi
+              yeni başlangıç noktası olarak kaydedebilir ya da site eski
+              kimliklere döndüğünde sonraki kontrolle kaynağın yeniden sağlıklı
+              olmasını bekleyebilirsiniz.
             </p>
+            {rebaselineControls !== null ? (
+              rebaselineControls.isConfirming ? (
+                <div
+                  className="state-banner-confirm"
+                  role="region"
+                  aria-label="Başlangıç listesini yenileme onayı"
+                  data-rebaseline-confirm="true"
+                >
+                  <p className="state-banner-confirm-copy">
+                    Eski kayıtlar arşivlenir ve sitenin güncel kayıtları yeni
+                    başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri
+                    bildirimler temizlenir; bu işlem bildirim veya dil modeli
+                    çağrısı üretmez.
+                  </p>
+                  <div className="state-banner-confirm-actions">
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={rebaselineControls.isRebaselining}
+                      aria-busy={rebaselineControls.isRebaselining}
+                      onClick={rebaselineControls.onConfirm}
+                    >
+                      Onayla
+                    </button>
+                    <button
+                      type="button"
+                      className="btn quiet"
+                      disabled={rebaselineControls.isRebaselining}
+                      onClick={rebaselineControls.onCancelConfirm}
+                    >
+                      Vazgeç
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="state-banner-inline-actions">
+                  <button
+                    type="button"
+                    className="btn quiet"
+                    onClick={rebaselineControls.onOpenConfirm}
+                  >
+                    Güncel listeyi yeni başlangıç noktası yap
+                  </button>
+                </div>
+              )
+            ) : null}
           </div>
         </div>
       );
@@ -210,13 +273,59 @@ function renderOperationalHealthBanner(
 }
 
 export function StateBanner({
+  sourceId,
   detail,
   operationalState,
   runNotice = null,
   apiError = null,
   onRetry,
   onDismissNotice,
+  onRebaseline,
+  isRebaselining = false,
+  rebaselineError = null,
+  rebaselineNotice = null,
+  onDismissRebaselineFeedback,
 }: StateBannerProps) {
+  const effectiveSourceId = sourceId ?? detail.source_id;
+  const [confirmingSourceId, setConfirmingSourceId] = useState<string | null>(
+    null,
+  );
+
+  // Synchronously reset confirmation panel on source switch or leaving key_drift.
+  if (
+    confirmingSourceId !== null &&
+    (confirmingSourceId !== effectiveSourceId ||
+      operationalState.sourceState !== "key_drift")
+  ) {
+    setConfirmingSourceId(null);
+  }
+
+  const isConfirmingRebaseline =
+    confirmingSourceId === effectiveSourceId &&
+    operationalState.sourceState === "key_drift";
+
+  const rebaselineControls: RebaselineBannerControls | null =
+    onRebaseline !== undefined
+      ? {
+          isConfirming: isConfirmingRebaseline,
+          isRebaselining,
+          onOpenConfirm: () => {
+            onDismissRebaselineFeedback?.();
+            setConfirmingSourceId(effectiveSourceId);
+          },
+          onCancelConfirm: () => {
+            if (!isRebaselining) {
+              setConfirmingSourceId(null);
+            }
+          },
+          onConfirm: () => {
+            if (!isRebaselining) {
+              void onRebaseline(effectiveSourceId);
+            }
+          },
+        }
+      : null;
+
   const banners: ReactNode[] = [];
 
   if (operationalState.isSseDisconnected) {
@@ -240,9 +349,70 @@ export function StateBanner({
     );
   }
 
-  const healthBanner = renderOperationalHealthBanner(detail, operationalState);
+  const healthBanner = renderOperationalHealthBanner(
+    detail,
+    operationalState,
+    rebaselineControls,
+  );
   if (healthBanner !== null) {
     banners.push(healthBanner);
+  }
+
+  const normalizedRebaselineError = sanitizeSingleLineMessage(rebaselineError);
+  if (normalizedRebaselineError !== null) {
+    banners.push(
+      <div
+        key="rebaseline-error"
+        className="state-banner state-banner--danger"
+        role="alert"
+        data-banner="rebaseline-error"
+      >
+        <AlertOctagonIcon />
+        <div className="state-banner-body">
+          <p>{normalizedRebaselineError}</p>
+        </div>
+        {onDismissRebaselineFeedback !== undefined ? (
+          <div className="state-banner-actions">
+            <button
+              type="button"
+              className="btn quiet"
+              onClick={onDismissRebaselineFeedback}
+            >
+              Kapat
+            </button>
+          </div>
+        ) : null}
+      </div>,
+    );
+  }
+
+  const normalizedRebaselineNotice = sanitizeSingleLineMessage(rebaselineNotice);
+  if (normalizedRebaselineNotice !== null) {
+    banners.push(
+      <div
+        key="rebaseline-notice"
+        className="state-banner state-banner--info"
+        role="status"
+        aria-live="polite"
+        data-banner="rebaseline-notice"
+      >
+        <CheckCircleIcon />
+        <div className="state-banner-body">
+          <p>{normalizedRebaselineNotice}</p>
+        </div>
+        {onDismissRebaselineFeedback !== undefined ? (
+          <div className="state-banner-actions">
+            <button
+              type="button"
+              className="btn quiet"
+              onClick={onDismissRebaselineFeedback}
+            >
+              Kapat
+            </button>
+          </div>
+        ) : null}
+      </div>,
+    );
   }
 
   if (operationalState.runFailure !== null) {

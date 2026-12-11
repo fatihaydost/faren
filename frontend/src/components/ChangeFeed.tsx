@@ -14,6 +14,7 @@ import {
   getRecordTitle,
   groupEventsByRun,
   parseBulkSummaryCounts,
+  parseManualRebaselineCounts,
   type ChangeEventDTO,
   type DerivedTableColumns,
   type FieldDef,
@@ -182,7 +183,9 @@ function getGroupMetaLabel(group: RunEventGroup): string {
       return "Toplu yenileme";
     }
     if (onlyEvent?.kind === "incident") {
-      return "Olay";
+      return getIncidentReason(onlyEvent) === "manual_rebaseline"
+        ? "Başlangıç yenileme"
+        : "Olay";
     }
   }
   return `${formatCountTr(group.events.length)} değişiklik`;
@@ -505,11 +508,49 @@ function renderBulkSummaryEvent(
   );
 }
 
+function renderManualRebaselineEvent(
+  event: ChangeEventDTO,
+  now?: Date,
+): ReactNode {
+  const { archivedCount, newBaselineCount } =
+    parseManualRebaselineCounts(event);
+  const summaryLine = `${formatCountTr(archivedCount)} eski kayıt arşivlendi, ${formatCountTr(newBaselineCount)} kayıt yeni başlangıç noktası olarak kaydedildi.`;
+
+  return (
+    <li
+      key={event.event_id}
+      className="feed-item feed-item--rebaseline"
+      data-event-id={event.event_id}
+      data-event-kind="manual-rebaseline"
+    >
+      <div className="feed-row feed-rebaseline-row">
+        <span className="feed-kind feed-kind--info">
+          <FlagIcon />
+          <span>Bilgi</span>
+        </span>
+
+        <div className="feed-body">
+          <strong className="feed-title">Başlangıç listesi yenilendi</strong>
+          <p className="feed-detail num">{summaryLine}</p>
+        </div>
+
+        <time className="feed-time num" dateTime={event.created_at}>
+          {formatTimestampTr(event.created_at, now)}
+        </time>
+      </div>
+    </li>
+  );
+}
+
 function renderIncidentEvent(
   event: ChangeEventDTO,
   now?: Date,
 ): ReactNode {
   const reason = getIncidentReason(event);
+  if (reason === "manual_rebaseline") {
+    return renderManualRebaselineEvent(event, now);
+  }
+
   const detailText = sanitizeSingleLineDetail(event.after?.["detail"]);
 
   let heading: string;
@@ -519,7 +560,7 @@ function renderIncidentEvent(
     case "key_drift":
       heading = "Sitedeki tüm kayıt kimlikleri birden değişti.";
       description =
-        "İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık; değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar korunuyor. Bu sürümde Faren kendiliğinden onaramaz: site eski kimliklere döndüğünde bir sonraki kontrol kaynağı yeniden sağlıklı yapar (elle yeniden temel alma M4'te eklenir).";
+        "İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık; değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar korunuyor. Site eski kimliklere döndüğünde bir sonraki kontrol kaynağı yeniden sağlıklı yapar; kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilirsiniz.";
       break;
     case "consecutive_suspect_escalation": {
       const escalationCount =

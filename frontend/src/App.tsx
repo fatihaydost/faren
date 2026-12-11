@@ -127,12 +127,17 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
     isLoadingMoreRecords,
     isLoadingMoreEvents,
     isRunning,
+    isRebaselining,
     isMutatingExplore,
     error,
     runNotice,
+    rebaselineError,
+    rebaselineNotice,
     selectSource,
     refresh,
     triggerRun,
+    rebaselineSourceAction,
+    clearRebaselineFeedback,
     startExplore,
     approveSession,
     rejectSession,
@@ -251,8 +256,14 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       setShowBriefHistory(false);
       clearScheduleError();
       clearFeedbackError();
+      clearRebaselineFeedback();
     }
-  }, [selectedSourceId, clearFeedbackError, clearScheduleError]);
+  }, [
+    selectedSourceId,
+    clearFeedbackError,
+    clearRebaselineFeedback,
+    clearScheduleError,
+  ]);
 
   const handleSelectSource = useCallback(
     (sourceId: string): void => {
@@ -269,6 +280,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
         setShowBriefHistory(false);
         clearScheduleError();
         clearFeedbackError();
+        clearRebaselineFeedback();
       }
       selectSource(sourceId);
     },
@@ -277,6 +289,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       selectSource,
       selectedSourceId,
       clearFeedbackError,
+      clearRebaselineFeedback,
       clearScheduleError,
     ],
   );
@@ -428,6 +441,17 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   const handleTriggerRun = useCallback((): void => {
     void triggerRun();
   }, [triggerRun]);
+
+  const handleRebaselineSource = useCallback(
+    async (sourceId: string) => {
+      const result = await rebaselineSourceAction(sourceId);
+      if (result !== null) {
+        void refreshAllRadarsAndAlerts();
+      }
+      return result;
+    },
+    [rebaselineSourceAction, refreshAllRadarsAndAlerts],
+  );
 
   const handleRefresh = useCallback((): void => {
     void refresh();
@@ -799,12 +823,18 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
           />
 
           <StateBanner
+            sourceId={detail.source_id}
             detail={detail}
             operationalState={operationalState}
             runNotice={runNotice}
             apiError={error}
             onRetry={handleRefresh}
             onDismissNotice={clearRunNotice}
+            onRebaseline={handleRebaselineSource}
+            isRebaselining={isRebaselining}
+            rebaselineError={rebaselineError}
+            rebaselineNotice={rebaselineNotice}
+            onDismissRebaselineFeedback={clearRebaselineFeedback}
           />
 
           {!isExploring ? (
