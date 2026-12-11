@@ -447,3 +447,211 @@ async def test_health_canary_requires_javascript_grounded_by_raw_script_tags(
         assert "<script>" not in llm_halluc.calls[0][1]["content"]
     finally:
         await db.close()
+
+
+async def test_probation_canary_grounds_relative_urls_in_promoted_json_api_snapshot() -> None:
+    """Promoted JSON API snapshots ground relative URLs and escaped UTF-8 while rejecting fakes."""
+    url_schema = RecordSchema(
+        fields=[
+            FieldDef(name="id", type="str", required=True),
+            FieldDef(name="title", type="str", required=True),
+            FieldDef(name="url", type="url", required=True),
+        ]
+    )
+    # Encoded with ASCII escapes (\u0131) and root-relative URLs, just like real JSON APIs.
+    json_bytes = (
+        b'{"items":['
+        b'{"id":"SCH-01","title":"Burs Ba\\u015fvurusu 1","url":"/announcements/SCH-01"},'
+        b'{"id":"SCH-02","title":"Burs Ba\\u015fvurusu 2","url":"/announcements/SCH-02"},'
+        b'{"id":"SCH-03","title":"Burs Ba\\u015fvurusu 3","url":"announcements/SCH-03"}'
+        b"]}"
+    )
+    doc = SnapshotDoc(
+        url="https://grants.example.org/api/announcements",
+        content_type="application/json; charset=utf-8",
+        status_code=200,
+        sha256=hashlib.sha256(json_bytes).hexdigest(),
+        raw_bytes_path="doc_000.bin",
+    )
+    bundle = SnapshotBundle(
+        bundle_id="bnd_json_api",
+        source_id="src_json_api",
+        fetched_at=T0,
+        documents=[doc],
+    )
+    reader = SnapshotReader.from_mapping(bundle, {"doc_000.bin": json_bytes})
+
+    extractor_records = [
+        (
+            "SCH-01",
+            {
+                "id": "SCH-01",
+                "title": "Burs Başvurusu 1",
+                "url": "https://grants.example.org/announcements/SCH-01",
+            },
+        ),
+        (
+            "SCH-02",
+            {
+                "id": "SCH-02",
+                "title": "Burs Başvurusu 2",
+                "url": "https://grants.example.org/announcements/SCH-02",
+            },
+        ),
+        (
+            "SCH-03",
+            {
+                "id": "SCH-03",
+                "title": "Burs Başvurusu 3",
+                "url": "https://grants.example.org/api/announcements/SCH-03",
+            },
+        ),
+    ]
+
+    # 1. Valid resolved URLs + decoded UTF-8 ground cleanly -> verified.
+    llm_good = _SingleResponseLLM(
+        CanaryExtractionResponse(
+            records=[
+                {
+                    "id": "SCH-01",
+                    "title": "Burs Başvurusu 1",
+                    "url": "https://grants.example.org/announcements/SCH-01",
+                },
+                {
+                    "id": "SCH-02",
+                    "title": "Burs Başvurusu 2",
+                    "url": "https://grants.example.org/announcements/SCH-02",
+                },
+                {
+                    "id": "SCH-03",
+                    "title": "Burs Başvurusu 3",
+                    "url": "https://grants.example.org/api/announcements/SCH-03",
+                },
+            ]
+        )
+    )
+    res_good = await CanaryVerifier(llm_good).verify(
+        source_id="src_json_api",
+        bundle=bundle,
+        reader=reader,
+        schema=url_schema,
+        record_key=["id"],
+        extractor_records=extractor_records,
+        budget_key="source:src_json_api",
+    )
+    assert res_good.outcome == "verified"
+    assert res_good.grounded_canary_count == 3
+
+    # 2. Hallucinated / cross-origin URLs MUST STILL be rejected by grounding!
+    llm_halluc = _SingleResponseLLM(
+        CanaryExtractionResponse(
+            records=[
+                {
+                    "id": "SCH-01",
+                    "title": "Burs Başvurusu 1",
+                    "url": "https://evil.example.net/announcements/SCH-01",
+                },
+                {
+                    "id": "SCH-02",
+                    "title": "Burs Başvurusu 2",
+                    "url": "https://grants.example.org/announcements/FAKE-999",
+                },
+            ]
+        )
+    )
+    res_bad = await CanaryVerifier(llm_halluc).verify(
+        source_id="src_json_api",
+        bundle=bundle,
+        reader=reader,
+        schema=url_schema,
+        record_key=["id"],
+        extractor_records=extractor_records,
+        budget_key="source:src_json_api",
+    )
+    assert res_bad.outcome == "inconclusive"
+    assert res_bad.grounded_canary_count == 0
+
+
+async def test_captured_xhr_json_resolves_relative_urls_for_canary_grounding() -> None:
+    """Browser snapshots with relative URLs inside captured_xhr JSON also ground cleanly."""
+    url_schema = RecordSchema(
+        fields=[
+            FieldDef(name="id", type="str", required=True),
+            FieldDef(name="title", type="str", required=True),
+            FieldDef(name="url", type="url", required=True),
+        ]
+    )
+    html_bytes = b"<html><body><div id='spa'></div></body></html>"
+    xhr_body = (
+        b'{"items":['
+        b'{"id":"X1","title":"Maritime Fund Call","url":"/announcements/X1"},'
+        b'{"id":"X2","title":"Urban Mobility Grant","url":"/announcements/X2"},'
+        b'{"id":"X3","title":"AgriTech Pilot","url":"/announcements/X3"}'
+        b"]}"
+    )
+    xhr = CapturedXHR(
+        url="https://spa.example.org/api/items",
+        method="GET",
+        status_code=200,
+        content_type="application/json",
+        body_sha256=hashlib.sha256(xhr_body).hexdigest(),
+        raw_bytes_path="doc_000_xhr_000.bin",
+    )
+    doc = SnapshotDoc(
+        url="https://spa.example.org/list",
+        content_type="text/html",
+        status_code=200,
+        sha256=hashlib.sha256(html_bytes).hexdigest(),
+        raw_bytes_path="doc_000.bin",
+        captured_xhr=[xhr],
+    )
+    bundle = SnapshotBundle(
+        bundle_id="bnd_spa_xhr_url",
+        source_id="src_spa_url",
+        fetched_at=T0,
+        documents=[doc],
+    )
+    reader = SnapshotReader.from_mapping(
+        bundle,
+        {"doc_000.bin": html_bytes, "doc_000_xhr_000.bin": xhr_body},
+    )
+    extractor_records = [
+        (
+            "X1",
+            {
+                "id": "X1",
+                "title": "Maritime Fund Call",
+                "url": "https://spa.example.org/announcements/X1",
+            },
+        ),
+        (
+            "X2",
+            {
+                "id": "X2",
+                "title": "Urban Mobility Grant",
+                "url": "https://spa.example.org/announcements/X2",
+            },
+        ),
+        (
+            "X3",
+            {
+                "id": "X3",
+                "title": "AgriTech Pilot",
+                "url": "https://spa.example.org/announcements/X3",
+            },
+        ),
+    ]
+    llm = _SingleResponseLLM(
+        CanaryExtractionResponse(records=[rec for _, rec in extractor_records])
+    )
+    res = await CanaryVerifier(llm).verify(
+        source_id="src_spa_url",
+        bundle=bundle,
+        reader=reader,
+        schema=url_schema,
+        record_key=["id"],
+        extractor_records=extractor_records,
+        budget_key="source:src_spa_url",
+    )
+    assert res.outcome == "verified"
+    assert res.grounded_canary_count == 3

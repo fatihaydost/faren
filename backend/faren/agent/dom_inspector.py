@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import html as html_lib
+import json
 import math
 import re
 import threading
@@ -943,6 +944,153 @@ async def inspect_snapshot(
         raise
 
 
+_PDF_MEDIA_TYPES: frozenset[str] = frozenset({"application/pdf", "application/x-pdf"})
+_JSON_MEDIA_TYPES: frozenset[str] = frozenset({"application/json", "text/json"})
+_JSON_GROUNDING_MAX_INPUT_CHARS: int = 5_000_000
+_JSON_GROUNDING_MAX_NODES: int = 20_000
+_JSON_GROUNDING_MAX_URLS: int = 2_000
+_JSON_URL_FIELD_NAMES: frozenset[str] = frozenset(
+    {
+        "url",
+        "href",
+        "link",
+        "uri",
+        "permalink",
+        "canonical_url",
+        "detail_url",
+        "source_url",
+    }
+)
+_JSON_URL_FIELD_SUFFIXES: tuple[str, ...] = ("_url", "_href", "_link")
+_URL_IN_TEXT_RE: re.Pattern[str] = re.compile(r"https?://[^\s'\"<>\\\]\)]+")
+_URL_WHITESPACE_OR_CTRL_RE: re.Pattern[str] = re.compile(r"[\s\x00-\x1f\x7f]")
+
+
+def _is_json_content_type(content_type: str) -> bool:
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return media_type in _JSON_MEDIA_TYPES or media_type.endswith("+json")
+
+
+def _extract_json_grounding(
+    raw_text: str,
+    *,
+    base_url: str,
+    max_text_chars: int | None = None,
+) -> tuple[str, tuple[str, ...]] | None:
+    """Parse bounded JSON and extract decoded scalar text plus resolved HTTP(S) URLs.
+
+    Returns ``None`` when ``raw_text`` is empty, oversized, or not valid JSON.
+    Every resolved URL originates verbatim from a JSON string value (absolute ``http(s)://``,
+    root/dot-relative path, or URL-named field resolved via ``urljoin(base_url, ...)``) and
+    must pass ``is_valid_http_url``.
+    """
+    if not raw_text.strip() or len(raw_text) > _JSON_GROUNDING_MAX_INPUT_CHARS:
+        return None
+    try:
+        parsed: Any = json.loads(raw_text)
+    except ValueError:
+        return None
+
+    text_parts: list[str] = []
+    text_len = 0
+    urls: list[str] = []
+    seen_urls: set[str] = set()
+    stack: list[tuple[str | None, Any]] = [(None, parsed)]
+    visited = 0
+
+    def _add_url(candidate: str) -> None:
+        if len(urls) >= _JSON_GROUNDING_MAX_URLS:
+            return
+        if candidate not in seen_urls and is_valid_http_url(candidate):
+            seen_urls.add(candidate)
+            urls.append(candidate)
+
+    while stack and visited < _JSON_GROUNDING_MAX_NODES:
+        key, node = stack.pop()
+        visited += 1
+
+        if isinstance(node, dict):
+            for k, v in reversed(list(node.items())):
+                stack.append((str(k), v))
+        elif isinstance(node, list):
+            for item in reversed(node):
+                stack.append((key, item))
+        elif isinstance(node, str):
+            normalized = " ".join(node.split())
+            if normalized and (max_text_chars is None or text_len < max_text_chars):
+                text_parts.append(normalized)
+                text_len += len(normalized) + 1
+
+            if len(urls) < _JSON_GROUNDING_MAX_URLS:
+                stripped = node.strip()
+                if (
+                    stripped
+                    and len(stripped) <= 2048
+                    and not _URL_WHITESPACE_OR_CTRL_RE.search(stripped)
+                ):
+                    candidate: str | None = None
+                    if stripped.startswith(("http://", "https://")):
+                        candidate = stripped
+                    elif stripped.startswith(("/", "./", "../")) and len(stripped) >= 2:
+                        try:
+                            candidate = urljoin(base_url, stripped)
+                        except ValueError:
+                            candidate = None
+                    elif key is not None:
+                        lower_key = key.lower()
+                        if lower_key in _JSON_URL_FIELD_NAMES or lower_key.endswith(
+                            _JSON_URL_FIELD_SUFFIXES
+                        ):
+                            try:
+                                candidate = urljoin(base_url, stripped)
+                            except ValueError:
+                                candidate = None
+                    if candidate is not None:
+                        _add_url(candidate)
+
+                for match in _URL_IN_TEXT_RE.finditer(node):
+                    if len(urls) >= _JSON_GROUNDING_MAX_URLS:
+                        break
+                    _add_url(match.group(0).rstrip(".,;:"))
+        elif isinstance(node, (int, float)) and not isinstance(node, bool):
+            if max_text_chars is None or text_len < max_text_chars:
+                num_str = str(node)
+                text_parts.append(num_str)
+                text_len += len(num_str) + 1
+
+    plain = " ".join(text_parts)
+    if max_text_chars is not None:
+        plain = plain[:max_text_chars]
+    return plain, tuple(urls)
+
+
+def _clean_json_for_agent(
+    raw_text: str,
+    *,
+    base_url: str,
+    max_chars: int = MAX_INITIAL_DOM_CHARS,
+) -> CleanedDomResult | None:
+    """Clean a JSON snapshot document directly, preserving JSON syntax and resolved URLs."""
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError(f"max_chars must be an integer >= 1, got {max_chars!r}")
+    extracted = _extract_json_grounding(raw_text, base_url=base_url)
+    if extracted is None:
+        return None
+    decoded_text, resolved_hrefs = extracted
+    raw_norm = " ".join(raw_text.split())
+    plain_text = f"{decoded_text} {raw_norm}".strip() if decoded_text else raw_norm
+    escaped_json = escape_untrusted_delimiters(raw_text.strip())
+    cleaned_html, truncated = _truncate_with_marker(escaped_json, max_chars)
+    return CleanedDomResult(
+        cleaned_html=cleaned_html,
+        plain_text=plain_text,
+        resolved_hrefs=resolved_hrefs,
+        attribute_values=(),
+        truncated=truncated,
+        original_chars=len(raw_text),
+    )
+
+
 def load_and_clean_primary_document(
     reader: SnapshotReader,
     *,
@@ -952,15 +1100,19 @@ def load_and_clean_primary_document(
     primary_doc = reader.bundle.documents[0]
     raw_bytes = reader.read_bytes(primary_doc)
     raw_html = decode_snapshot_bytes(raw_bytes, content_type=primary_doc.content_type)
+    if _is_json_content_type(primary_doc.content_type):
+        json_cleaned = _clean_json_for_agent(
+            raw_html,
+            base_url=primary_doc.url,
+            max_chars=max_chars,
+        )
+        if json_cleaned is not None:
+            return json_cleaned
     return clean_html_for_agent(
         raw_html,
         base_url=primary_doc.url,
         max_chars=max_chars,
     )
-
-
-_PDF_MEDIA_TYPES: frozenset[str] = frozenset({"application/pdf", "application/x-pdf"})
-_URL_IN_TEXT_RE: re.Pattern[str] = re.compile(r"https?://[^\s'\"<>\\\]\)]+")
 
 
 def is_pdf_document(doc: SnapshotDoc, raw_bytes: bytes | None = None) -> bool:
@@ -1111,10 +1263,29 @@ def collect_captured_xhr_grounding_text(
         except OSError:
             continue
         snippet = decoded[:budget]
-        normalized = " ".join(snippet.split())
-        if normalized:
-            text_parts.append(normalized)
-            budget -= len(normalized) + 1
+        json_grounding: tuple[str, tuple[str, ...]] | None = None
+        if _is_json_content_type(xhr.content_type) or decoded.lstrip()[:1] in {"{", "["}:
+            json_grounding = _extract_json_grounding(
+                decoded,
+                base_url=xhr.url or docs[doc_index].url,
+                max_text_chars=budget,
+            )
+        if json_grounding is not None:
+            json_text, json_urls = json_grounding
+            for candidate in json_urls:
+                if candidate not in seen_urls:
+                    seen_urls.add(candidate)
+                    urls.append(candidate)
+            combined_norm = " ".join(f"{json_text} {snippet}".split())
+            if combined_norm:
+                piece = combined_norm[:budget]
+                text_parts.append(piece)
+                budget -= len(piece) + 1
+        else:
+            normalized = " ".join(snippet.split())
+            if normalized:
+                text_parts.append(normalized)
+                budget -= len(normalized) + 1
         for match in _URL_IN_TEXT_RE.finditer(snippet):
             candidate = match.group(0).rstrip(".,;:")
             if candidate not in seen_urls and is_valid_http_url(candidate):
