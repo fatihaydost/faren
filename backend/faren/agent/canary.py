@@ -22,11 +22,19 @@ from faren.agent.dom_inspector import (
     UNTRUSTED_END,
     UNTRUSTED_START,
     CleanedDomResult,
+    collect_captured_xhr_grounding_text,
     escape_untrusted_delimiters,
+    is_pdf_document,
     load_and_clean_primary_document,
     wrap_untrusted_snapshot,
 )
 from faren.agent.models import sanitize_single_line_summary
+from faren.agent.pdf_preview import (
+    DEFAULT_PDF_PREVIEW_TIMEOUT_S,
+    PdfPreviewError,
+    PdfSandboxUnavailableError,
+    inspect_pdf_via_sandbox,
+)
 from faren.llm.guards import estimate_messages_tokens
 from faren.llm.model_config import PaidModelNotAllowedError
 from faren.llm.models import (
@@ -45,7 +53,7 @@ from faren.records.models import (
     is_valid_http_url,
     normalize_key_value,
 )
-from faren.sandbox.base import SnapshotReader
+from faren.sandbox.base import SandboxRunner, SnapshotReader
 from faren.sources.models import SnapshotBundle
 
 CANARY_SAMPLE_LIMIT: int = 5
@@ -1367,6 +1375,7 @@ def _build_canary_user_message(
     record_key: Sequence[str],
     cleaned_dom: CleanedDomResult,
     secrets: Sequence[str],
+    xhr_context: str | None = None,
 ) -> str:
     safe_url = escape_untrusted_delimiters(redact_secrets(base_url, secrets))
     safe_schema_json = escape_untrusted_delimiters(
@@ -1377,13 +1386,18 @@ def _build_canary_user_message(
     )
     scrubbed_dom = redact_secrets(cleaned_dom.cleaned_html, secrets)
     framed_dom = wrap_untrusted_snapshot(scrubbed_dom)
+    xhr_section = ""
+    if xhr_context:
+        framed_xhr = wrap_untrusted_snapshot(redact_secrets(xhr_context[:6_000], secrets))
+        xhr_section = f"\n\nCaptured XHR/JSON responses:\n{framed_xhr}"
     return (
         f"Base URL: {safe_url}\n"
         f"RecordSchema: {safe_schema_json}\n"
         f"record_key: {safe_key_json}\n"
         f"Extract up to {CANARY_SAMPLE_LIMIT} records as JSON "
-        '{"records": [...]} from the cleaned HTML below.\n\n'
+        '{"records": [...]} from the cleaned content below.\n\n'
         f"{framed_dom}"
+        f"{xhr_section}"
     )
 
 
@@ -1470,6 +1484,7 @@ class CanaryVerifier:
         self,
         llm: Any | None,
         *,
+        sandbox_runner: SandboxRunner | None = None,
         clock: Callable[[], float] = time.monotonic,
         min_overlap: float = DEFAULT_CANARY_MIN_OVERLAP,
         daily_token_budget: int | None = None,
@@ -1478,6 +1493,7 @@ class CanaryVerifier:
         if isinstance(secrets, (str, bytes, bytearray)):
             raise TypeError("secrets must be a sequence of strings, not a bare str or bytes")
         self._llm: Any | None = llm
+        self._sandbox_runner: SandboxRunner | None = sandbox_runner
         self._clock: Callable[[], float] = clock
         self._min_overlap: float = _require_unit_interval(min_overlap, "min_overlap")
         self._daily_token_budget: int | None = (
@@ -1835,11 +1851,61 @@ class CanaryVerifier:
 
         start_time = self._clock()
         primary_doc = reader.bundle.documents[0]
-        cleaned_dom = await asyncio.to_thread(
-            load_and_clean_primary_document,
-            reader,
-            max_chars=MAX_INITIAL_DOM_CHARS,
-        )
+        if is_pdf_document(primary_doc):
+            if self._sandbox_runner is None:
+                return CanaryVerificationResult(
+                    outcome="inconclusive",
+                    detail="PDF canary grounding requires sandbox_runner (unavailable)",
+                )
+            try:
+                cleaned_dom = await inspect_pdf_via_sandbox(
+                    self._sandbox_runner,
+                    reader,
+                    doc_index=0,
+                    max_chars=MAX_INITIAL_DOM_CHARS,
+                    timeout_s=min(DEFAULT_PDF_PREVIEW_TIMEOUT_S, deadline_budget_s),
+                )
+            except PdfSandboxUnavailableError as exc:
+                return CanaryVerificationResult(
+                    outcome="inconclusive",
+                    detail=self._clean_detail(f"PDF preview sandbox unavailable: {exc.detail}"),
+                )
+            except PdfPreviewError as exc:
+                return CanaryVerificationResult(
+                    outcome="inconclusive",
+                    detail=self._clean_detail(f"PDF preview failed ({exc.status}): {exc.detail}"),
+                )
+        else:
+            cleaned_dom = await asyncio.to_thread(
+                load_and_clean_primary_document,
+                reader,
+                max_chars=MAX_INITIAL_DOM_CHARS,
+            )
+
+        xhr_context: str | None = None
+        if primary_doc.captured_xhr:
+            xhr_text, xhr_urls = await asyncio.to_thread(
+                collect_captured_xhr_grounding_text,
+                reader,
+                doc_index=0,
+                max_chars=MAX_INITIAL_DOM_CHARS,
+            )
+            if xhr_text:
+                xhr_context = xhr_text
+                merged_plain = (
+                    f"{cleaned_dom.plain_text} {xhr_text}".strip()
+                    if cleaned_dom.plain_text
+                    else xhr_text
+                )
+                merged_hrefs = tuple(dict.fromkeys((*cleaned_dom.resolved_hrefs, *xhr_urls)))
+                cleaned_dom = CleanedDomResult(
+                    cleaned_html=cleaned_dom.cleaned_html,
+                    plain_text=merged_plain,
+                    resolved_hrefs=merged_hrefs,
+                    attribute_values=cleaned_dom.attribute_values,
+                    truncated=cleaned_dom.truncated,
+                    original_chars=cleaned_dom.original_chars,
+                )
 
         messages: list[dict[str, str]] = [
             {"role": "system", "content": _build_canary_system_prompt()},
@@ -1851,6 +1917,7 @@ class CanaryVerifier:
                     record_key=record_key_list,
                     cleaned_dom=cleaned_dom,
                     secrets=self._secrets,
+                    xhr_context=xhr_context,
                 ),
             },
         ]

@@ -23,6 +23,7 @@ LearningCategory = Literal["dom", "fetch", "parsing", "quirk"]
 SpecAuthor = Literal["explore", "repair", "manual", "rollback"]
 
 MAX_PAGES_LIMIT: int = 50
+MAX_BROWSER_ACTIONS: int = 12
 MAX_ACTIVE_LEARNINGS: int = 20
 MAX_SUMMARY_LENGTH: int = 500
 MAX_LEARNING_NOTE_LENGTH: int = 400
@@ -191,7 +192,7 @@ class FetchPlan(BaseModel):
     pagination: PaginationRule | None = None
     max_pages: int = Field(default=1, ge=1, le=MAX_PAGES_LIMIT)
     detail_link_selector: str | None = None
-    actions: list[BrowserAction] = Field(default_factory=list)
+    actions: list[BrowserAction] = Field(default_factory=list, max_length=MAX_BROWSER_ACTIONS)
     secret_header_refs: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("max_pages", mode="before")
@@ -490,6 +491,7 @@ class SourceSpec(BaseModel):
 
 __all__ = [
     "MAX_ACTIVE_LEARNINGS",
+    "MAX_BROWSER_ACTIONS",
     "MAX_LEARNING_NOTE_LENGTH",
     "MAX_PAGES_LIMIT",
     "MAX_RETIRED_REASON_LENGTH",

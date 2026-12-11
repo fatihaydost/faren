@@ -35,7 +35,7 @@ from faren.api.dto import (
 from faren.radar.batch_runner import RadarBatchService
 from faren.radar.models import HealthState
 from faren.sandbox.base import SandboxConfigurationError
-from faren.sources.models import SourceSpec
+from faren.sources.models import FetchTier, SourceSpec
 from faren.sources.orchestrator import (
     RebaselineConflictError,
     RebaselineFetchError,
@@ -50,6 +50,7 @@ from faren.sources.orchestrator import (
     SourceRepairInProgressError,
     SourceRunOrchestrator,
 )
+from faren.sources.patch import url_changes_domain
 from faren.storage.db import Database
 from faren.storage.repositories import (
     ChangeEventRepository,
@@ -134,12 +135,16 @@ def build_explore_session_dto(row: ExploreSessionRow) -> ExploreSessionDTO:
     """Project a persisted ``ExploreSessionRow`` into ``ExploreSessionDTO`` (omitting raw code)."""
     candidate_summary: ExploreCandidateSpecSummaryDTO | None = None
     if row.candidate_spec is not None:
+        candidate_seed_url = row.candidate_spec.fetch_plan.seed_urls[0]
         candidate_summary = ExploreCandidateSpecSummaryDTO(
             version=row.candidate_spec.version,
             record_schema=row.candidate_spec.record_schema,
             record_key=list(row.candidate_spec.record_key),
             expectations=row.candidate_spec.expectations,
             extractor_kind=row.candidate_spec.extractor.kind,
+            fetch_tier=row.candidate_spec.fetch_plan.tier,
+            domain_changed=url_changes_domain(row.seed_url, candidate_seed_url),
+            candidate_seed_url=candidate_seed_url,
             summary=row.candidate_spec.summary,
         )
     return ExploreSessionDTO(
@@ -188,6 +193,7 @@ def build_source_summary_dto(
     extractor_kind: ExtractorKind | None = (
         active_spec.extractor.kind if active_spec is not None else None
     )
+    fetch_tier: FetchTier | None = active_spec.fetch_plan.tier if active_spec is not None else None
     count = (
         active_record_count
         if active_record_count is not None
@@ -202,6 +208,7 @@ def build_source_summary_dto(
         seed_url=seed_url,
         active_spec_version=source.active_spec_version,
         extractor_kind=extractor_kind,
+        fetch_tier=fetch_tier,
         graduation_state=source.graduation_state,
         health_state=source.health_state,
         is_stale=source.is_stale,
@@ -266,6 +273,7 @@ def build_source_detail_dto(
     extractor_kind: ExtractorKind | None = (
         active_spec.extractor.kind if active_spec is not None else None
     )
+    fetch_tier: FetchTier | None = active_spec.fetch_plan.tier if active_spec is not None else None
     active_count = SourceRepository.get_active_record_count(conn, source.source_id)
     latest_run = RunRepository.latest_for_source(conn, source.source_id)
     latest_explore = ExploreSessionRepository.latest_for_source(conn, source.source_id)
@@ -315,6 +323,7 @@ def build_source_detail_dto(
         seed_url=seed_url,
         active_spec_version=source.active_spec_version,
         extractor_kind=extractor_kind,
+        fetch_tier=fetch_tier,
         graduation_state=source.graduation_state,
         health_state=source.health_state,
         is_stale=source.is_stale,

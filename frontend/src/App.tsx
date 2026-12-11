@@ -126,6 +126,7 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
     isStartingRepair,
     isMutatingExplore,
     llmConfigured,
+    browserAvailable,
     error,
     runNotice,
     rebaselineError,
@@ -665,6 +666,7 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
             onSubmit={handleStartExplore}
             onCancel={handleCancelCreate}
             isSubmitting={isMutatingExplore}
+            browserAvailable={browserAvailable}
           />
         </>
       );

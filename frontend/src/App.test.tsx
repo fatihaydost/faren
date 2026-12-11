@@ -2206,6 +2206,9 @@ describe("App M2c Explore & Graduation integration", () => {
           min_fill_rate: 0.8,
         },
         extractor_kind: "code",
+        fetch_tier: "static_http",
+        domain_changed: false,
+        candidate_seed_url: null,
         summary: "Ana tablodaki burs duyuruları id anahtarı ile çıkarıldı.",
       },
       preview_records: [
@@ -2428,6 +2431,7 @@ describe("App M2c Explore & Graduation integration", () => {
         name: "Üniversite Burs Duyuruları",
         seed_url: "https://burs.example.edu.tr/duyurular",
         goal: "Burs başlıkları ve aylık tutarlar",
+        fetch_tier: null,
       },
     ]);
     expect(screen.getByText(/Tur 1\/8 · 420 token/)).toBeInTheDocument();

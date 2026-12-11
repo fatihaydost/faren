@@ -104,6 +104,7 @@ function makeSourceSummary(
     seed_url: "http://127.0.0.1:8765/announcements",
     active_spec_version: 1,
     extractor_kind: "builtin",
+    fetch_tier: "static_http",
     graduation_state: "scripted",
     health_state: "healthy",
     is_stale: false,
@@ -317,6 +318,7 @@ describe("fetchSources", () => {
       {
         ...minimalItem,
         extractor_kind: null,
+        fetch_tier: null,
         probation_verified_runs: 0,
         probation_required_runs: 2,
         latest_explore_state: null,
@@ -897,6 +899,9 @@ function makeCandidateSpec(
   return {
     version: 1,
     extractor_kind: "code",
+    fetch_tier: "static_http",
+    domain_changed: false,
+    candidate_seed_url: null,
     record_key: ["id"],
     record_schema: {
       fields: [

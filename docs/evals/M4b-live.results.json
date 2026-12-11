@@ -1,0 +1,839 @@
+{
+  "base_commit": "5809e2c",
+  "started_at_utc": "2026-12-11T10:23:40.524738Z",
+  "sandbox_image_id": "sha256:570a011a43a146d712015d746d3f04455dc24a01feb76229af3ab3eb88e22a73",
+  "browser_image_id": "sha256:1f12ce68e473cf809c24efebc14c6d17da4559be982be33cba9ecdf2540c600f",
+  "paid_models_allowed": false,
+  "scenarios": {
+    "S1_pdf_explore_to_scripted": {
+      "name": "PDF Explore (auto-detect) -> Scripted ($0.00)",
+      "explore_state": "awaiting_approval",
+      "explore_turns": 2,
+      "explore_tokens": 4292,
+      "explore_model": "meta/muse-ember-1.1:free",
+      "failure_reason": null,
+      "candidate_fetch_tier": "pdf",
+      "preview_record_count": 6,
+      "approved_fetch_tier": "pdf",
+      "probation_runs": [
+        {
+          "mode": "v1",
+          "status": "ok",
+          "records": 6
+        },
+        {
+          "mode": "v1_repeat",
+          "status": "ok",
+          "records": 6
+        },
+        {
+          "mode": "v1b",
+          "status": "ok",
+          "records": 6
+        }
+      ],
+      "graduation_state": "scripted",
+      "probation_verified_runs": 2,
+      "steady_state_v2": {
+        "status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 1,
+        "llm_calls": 0
+      },
+      "pass": true,
+      "wall_ms": 14717.5
+    },
+    "S2_browser_spa_xhr_promotion": {
+      "name": "Browser SPA Explore -> Verbatim XHR Promotion",
+      "explore_state": "awaiting_approval",
+      "explore_turns": 3,
+      "explore_tokens": 9497,
+      "explore_model": "meta/muse-ember-1.1:free",
+      "failure_reason": null,
+      "candidate_fetch_tier": "static_http",
+      "domain_changed": false,
+      "promoted_to_static_http": true,
+      "candidate_seed_url_path": "/api/spa-announcements",
+      "preview_record_count": 6,
+      "probation_runs": [
+        {
+          "mode": "v1",
+          "status": "ok",
+          "records": 6
+        },
+        {
+          "mode": "v1b",
+          "status": "ok",
+          "records": 6
+        }
+      ],
+      "graduation_state": "scripted",
+      "steady_state_v2": {
+        "status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 1,
+        "browser_used": false,
+        "llm_calls": 0
+      },
+      "pass": true,
+      "wall_ms": 16993.4
+    },
+    "S3_static_to_spa_self_healing": {
+      "name": "Static->SPA Self-Healing (v3_spa_migration)",
+      "drift_run_status": "quarantined",
+      "drift_health_state": "confirmed_drift",
+      "drift_to_settled_ms": 12027.1,
+      "post_repair_health_state": "probation",
+      "post_repair_spec_version": 2,
+      "post_repair_fetch_tier": "browser",
+      "repair_attempt": {
+        "status": "succeeded",
+        "attempt_number": 1,
+        "to_spec_version": 2,
+        "shadow_record_count": 6,
+        "shadow_overlap_score": 1.0,
+        "shadow_fill_rate": 1.0,
+        "model": "meta/muse-ember-1.1:free",
+        "llm_calls": 2,
+        "total_tokens": 5400
+      },
+      "post_repair_live_run": {
+        "status": "ok",
+        "records_extracted": 6,
+        "health_state": "healthy"
+      },
+      "steady_state": {
+        "status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "llm_calls": 0
+      },
+      "pass": true,
+      "wall_ms": 19243.2
+    },
+    "S4_browser_unavailable_fail_closed": {
+      "name": "Browser unavailable fail-closed (C7 / n2)",
+      "run_status": "sandbox_unavailable",
+      "health_state": "healthy",
+      "consecutive_fetch_errors": 0,
+      "last_error_prefix_ok": true,
+      "llm_calls": 0,
+      "pass": true,
+      "wall_ms": 38.4
+    }
+  },
+  "browser_sandbox_mode": "sandboxed",
+  "orphans": {
+    "browser_orphans": 0,
+    "sandbox_orphans": 0
+  },
+  "finished_at_utc": "2026-12-11T10:24:31.770002Z",
+  "total_wall_s": 51.25,
+  "totals": {
+    "router_calls": 13,
+    "network_attempts": 13,
+    "total_tokens": 25488,
+    "paid_model_calls": 0
+  },
+  "llm_calls": [
+    {
+      "scenario": "S1_pdf_explore_to_scripted",
+      "role": "explorer",
+      "status": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "prompt_tokens": 1229,
+      "completion_tokens": 756,
+      "reasoning_tokens": 166,
+      "total_tokens": 1985,
+      "latency_ms": 3189.4,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "status": "ok",
+          "total_tokens": 1985,
+          "latency_ms": 3187.9
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S1_pdf_explore_to_scripted",
+      "role": "explorer",
+      "status": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "prompt_tokens": 2075,
+      "completion_tokens": 55,
+      "reasoning_tokens": 11,
+      "total_tokens": 2130,
+      "latency_ms": 1207.6,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "status": "ok",
+          "total_tokens": 2130,
+          "latency_ms": 1207.4
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S1_pdf_explore_to_scripted",
+      "role": "canary",
+      "status": "ok",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "prompt_tokens": 664,
+      "completion_tokens": 314,
+      "reasoning_tokens": 0,
+      "total_tokens": 978,
+      "latency_ms": 1946.9,
+      "attempts": [
+        {
+          "target": "openrouter-nemotron-super-vl-free",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "status": "ok",
+          "total_tokens": 978,
+          "latency_ms": 1946.7
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S1_pdf_explore_to_scripted",
+      "role": "canary",
+      "status": "ok",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "prompt_tokens": 665,
+      "completion_tokens": 315,
+      "reasoning_tokens": 0,
+      "total_tokens": 980,
+      "latency_ms": 3119.3,
+      "attempts": [
+        {
+          "target": "openrouter-nemotron-super-vl-free",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "status": "ok",
+          "total_tokens": 980,
+          "latency_ms": 3119.1
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S2_browser_spa_xhr_promotion",
+      "role": "explorer",
+      "status": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "prompt_tokens": 1979,
+      "completion_tokens": 55,
+      "reasoning_tokens": 5,
+      "total_tokens": 2034,
+      "latency_ms": 1231.0,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "status": "ok",
+          "total_tokens": 2034,
+          "latency_ms": 1229.4
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S2_browser_spa_xhr_promotion",
+      "role": "explorer",
+      "status": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "prompt_tokens": 2408,
+      "completion_tokens": 1109,
+      "reasoning_tokens": 217,
+      "total_tokens": 3517,
+      "latency_ms": 5530.2,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "status": "ok",
+          "total_tokens": 3517,
+          "latency_ms": 5530.0
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S2_browser_spa_xhr_promotion",
+      "role": "explorer",
+      "status": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "prompt_tokens": 3661,
+      "completion_tokens": 54,
+      "reasoning_tokens": 9,
+      "total_tokens": 3715,
+      "latency_ms": 1673.2,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "status": "ok",
+          "total_tokens": 3715,
+          "latency_ms": 1673.0
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S2_browser_spa_xhr_promotion",
+      "role": "canary",
+      "status": "ok",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "prompt_tokens": 819,
+      "completion_tokens": 357,
+      "reasoning_tokens": 0,
+      "total_tokens": 1176,
+      "latency_ms": 2744.3,
+      "attempts": [
+        {
+          "target": "openrouter-nemotron-super-vl-free",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "status": "ok",
+          "total_tokens": 1176,
+          "latency_ms": 2744.2
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S2_browser_spa_xhr_promotion",
+      "role": "canary",
+      "status": "ok",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "prompt_tokens": 822,
+      "completion_tokens": 359,
+      "reasoning_tokens": 0,
+      "total_tokens": 1181,
+      "latency_ms": 2209.6,
+      "attempts": [
+        {
+          "target": "openrouter-nemotron-super-vl-free",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "status": "ok",
+          "total_tokens": 1181,
+          "latency_ms": 2209.4
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S3_static_to_spa_self_healing",
+      "role": "canary",
+      "status": "ok",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "prompt_tokens": 617,
+      "completion_tokens": 50,
+      "reasoning_tokens": 0,
+      "total_tokens": 667,
+      "latency_ms": 905.9,
+      "attempts": [
+        {
+          "target": "openrouter-nemotron-super-vl-free",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "status": "ok",
+          "total_tokens": 667,
+          "latency_ms": 904.3
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S3_static_to_spa_self_healing",
+      "role": "repairer",
+      "status": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "prompt_tokens": 1573,
+      "completion_tokens": 366,
+      "reasoning_tokens": 295,
+      "total_tokens": 1939,
+      "latency_ms": 2581.5,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "status": "ok",
+          "total_tokens": 1939,
+          "latency_ms": 2580.0
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S3_static_to_spa_self_healing",
+      "role": "repairer",
+      "status": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "prompt_tokens": 1675,
+      "completion_tokens": 1176,
+      "reasoning_tokens": 315,
+      "total_tokens": 2851,
+      "latency_ms": 4749.4,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "status": "ok",
+          "total_tokens": 2851,
+          "latency_ms": 4749.2
+        }
+      ],
+      "error": null
+    },
+    {
+      "scenario": "S3_static_to_spa_self_healing",
+      "role": "canary",
+      "status": "ok",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "prompt_tokens": 1931,
+      "completion_tokens": 404,
+      "reasoning_tokens": 0,
+      "total_tokens": 2335,
+      "latency_ms": 2965.9,
+      "attempts": [
+        {
+          "target": "openrouter-nemotron-super-vl-free",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "status": "ok",
+          "total_tokens": 2335,
+          "latency_ms": 2965.7
+        }
+      ],
+      "error": null
+    }
+  ],
+  "initial_run_at_422a544": {
+    "started_at_utc": "2026-12-11T10:17:47.803798Z",
+    "sandbox_image_id": "sha256:570a011a43a146d712015d746d3f04455dc24a01feb76229af3ab3eb88e22a73",
+    "browser_image_id": "sha256:1f12ce68e473cf809c24efebc14c6d17da4559be982be33cba9ecdf2540c600f",
+    "paid_models_allowed": false,
+    "scenarios": {
+      "S1_pdf_explore_to_scripted": {
+        "name": "PDF Explore (auto-detect) -> Scripted ($0.00)",
+        "explore_state": "awaiting_approval",
+        "explore_turns": 2,
+        "explore_tokens": 4559,
+        "explore_model": "meta/muse-ember-1.1:free",
+        "failure_reason": null,
+        "candidate_fetch_tier": "pdf",
+        "preview_record_count": 6,
+        "approved_fetch_tier": "pdf",
+        "probation_runs": [
+          {
+            "mode": "v1",
+            "status": "ok",
+            "records": 6
+          },
+          {
+            "mode": "v1_repeat",
+            "status": "ok",
+            "records": 6
+          },
+          {
+            "mode": "v1b",
+            "status": "ok",
+            "records": 6
+          }
+        ],
+        "graduation_state": "scripted",
+        "probation_verified_runs": 2,
+        "steady_state_v2": {
+          "status": "ok",
+          "records_extracted": 6,
+          "changes_detected": 1,
+          "llm_calls": 0
+        },
+        "pass": true,
+        "wall_ms": 18936.9
+      },
+      "S2_browser_spa_xhr_promotion": {
+        "name": "Browser SPA Explore -> Verbatim XHR Promotion",
+        "explore_state": "awaiting_approval",
+        "explore_turns": 3,
+        "explore_tokens": 10017,
+        "explore_model": "meta/muse-ember-1.1:free",
+        "failure_reason": null,
+        "candidate_fetch_tier": "static_http",
+        "domain_changed": false,
+        "promoted_to_static_http": true,
+        "candidate_seed_url_path": "/api/spa-announcements",
+        "preview_record_count": 6,
+        "probation_runs": [
+          {
+            "mode": "v1",
+            "status": "ok",
+            "records": 6
+          },
+          {
+            "mode": "v1b",
+            "status": "ok",
+            "records": 6
+          }
+        ],
+        "graduation_state": "probation",
+        "pass": false,
+        "wall_ms": 33226.0
+      },
+      "S3_static_to_spa_self_healing": {
+        "name": "Static->SPA Self-Healing (v3_spa_migration)",
+        "drift_run_status": "quarantined",
+        "drift_health_state": "confirmed_drift",
+        "drift_to_settled_ms": 12861.0,
+        "post_repair_health_state": "probation",
+        "post_repair_spec_version": 2,
+        "post_repair_fetch_tier": "browser",
+        "repair_attempt": {
+          "status": "succeeded",
+          "attempt_number": 1,
+          "to_spec_version": 2,
+          "shadow_record_count": 6,
+          "shadow_overlap_score": 1.0,
+          "shadow_fill_rate": 1.0,
+          "model": "meta/muse-ember-1.1:free",
+          "llm_calls": 1,
+          "total_tokens": 4639
+        },
+        "post_repair_live_run": {
+          "status": "ok",
+          "records_extracted": 6,
+          "health_state": "healthy"
+        },
+        "steady_state": {
+          "status": "ok",
+          "records_extracted": 6,
+          "changes_detected": 0,
+          "llm_calls": 0
+        },
+        "pass": true,
+        "wall_ms": 20744.1
+      },
+      "S4_browser_unavailable_fail_closed": {
+        "name": "Browser unavailable fail-closed (C7 / n2)",
+        "run_status": "sandbox_unavailable",
+        "health_state": "healthy",
+        "consecutive_fetch_errors": 0,
+        "last_error_prefix_ok": true,
+        "llm_calls": 0,
+        "pass": true,
+        "wall_ms": 38.9
+      }
+    },
+    "browser_sandbox_mode": "sandboxed",
+    "orphans": {
+      "browser_orphans": 0,
+      "sandbox_orphans": 0
+    },
+    "finished_at_utc": "2026-12-11T10:19:00.941456Z",
+    "total_wall_s": 73.14,
+    "totals": {
+      "router_calls": 14,
+      "network_attempts": 14,
+      "total_tokens": 27023,
+      "paid_model_calls": 0
+    },
+    "llm_calls": [
+      {
+        "scenario": "S1_pdf_explore_to_scripted",
+        "role": "explorer",
+        "status": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "prompt_tokens": 1229,
+        "completion_tokens": 866,
+        "reasoning_tokens": 330,
+        "total_tokens": 2095,
+        "latency_ms": 3572.8,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "status": "ok",
+            "total_tokens": 2095,
+            "latency_ms": 3571.1
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S1_pdf_explore_to_scripted",
+        "role": "explorer",
+        "status": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "prompt_tokens": 2078,
+        "completion_tokens": 47,
+        "reasoning_tokens": 9,
+        "total_tokens": 2125,
+        "latency_ms": 5010.8,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "status": "ok",
+            "total_tokens": 2125,
+            "latency_ms": 5010.6
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S1_pdf_explore_to_scripted",
+        "role": "canary",
+        "status": "ok",
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "prompt_tokens": 660,
+        "completion_tokens": 314,
+        "reasoning_tokens": 0,
+        "total_tokens": 974,
+        "latency_ms": 2234.6,
+        "attempts": [
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "status": "ok",
+            "total_tokens": 974,
+            "latency_ms": 2234.5
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S1_pdf_explore_to_scripted",
+        "role": "canary",
+        "status": "ok",
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "prompt_tokens": 661,
+        "completion_tokens": 315,
+        "reasoning_tokens": 0,
+        "total_tokens": 976,
+        "latency_ms": 2794.8,
+        "attempts": [
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "status": "ok",
+            "total_tokens": 976,
+            "latency_ms": 2794.6
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S2_browser_spa_xhr_promotion",
+        "role": "explorer",
+        "status": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "prompt_tokens": 1979,
+        "completion_tokens": 64,
+        "reasoning_tokens": 7,
+        "total_tokens": 2043,
+        "latency_ms": 2341.6,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "status": "ok",
+            "total_tokens": 2043,
+            "latency_ms": 2340.1
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S2_browser_spa_xhr_promotion",
+        "role": "explorer",
+        "status": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "prompt_tokens": 2408,
+        "completion_tokens": 1364,
+        "reasoning_tokens": 392,
+        "total_tokens": 3772,
+        "latency_ms": 10661.4,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "status": "ok",
+            "total_tokens": 3772,
+            "latency_ms": 10661.1
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S2_browser_spa_xhr_promotion",
+        "role": "explorer",
+        "status": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "prompt_tokens": 3751,
+        "completion_tokens": 43,
+        "reasoning_tokens": 9,
+        "total_tokens": 3794,
+        "latency_ms": 2033.1,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "status": "ok",
+            "total_tokens": 3794,
+            "latency_ms": 2032.9
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S2_browser_spa_xhr_promotion",
+        "role": "canary",
+        "status": "ok",
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "prompt_tokens": 827,
+        "completion_tokens": 357,
+        "reasoning_tokens": 0,
+        "total_tokens": 1184,
+        "latency_ms": 4990.1,
+        "attempts": [
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "status": "ok",
+            "total_tokens": 1184,
+            "latency_ms": 4989.9
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S2_browser_spa_xhr_promotion",
+        "role": "canary",
+        "status": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "prompt_tokens": 682,
+        "completion_tokens": 402,
+        "reasoning_tokens": 113,
+        "total_tokens": 1084,
+        "latency_ms": 4442.0,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "status": "ok",
+            "total_tokens": 1084,
+            "latency_ms": 4441.9
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S2_browser_spa_xhr_promotion",
+        "role": "canary",
+        "status": "ok",
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "prompt_tokens": 830,
+        "completion_tokens": 359,
+        "reasoning_tokens": 0,
+        "total_tokens": 1189,
+        "latency_ms": 3079.1,
+        "attempts": [
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "status": "ok",
+            "total_tokens": 1189,
+            "latency_ms": 3078.9
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S2_browser_spa_xhr_promotion",
+        "role": "canary",
+        "status": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "prompt_tokens": 688,
+        "completion_tokens": 537,
+        "reasoning_tokens": 244,
+        "total_tokens": 1225,
+        "latency_ms": 1936.5,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "status": "ok",
+            "total_tokens": 1225,
+            "latency_ms": 1936.3
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S3_static_to_spa_self_healing",
+        "role": "canary",
+        "status": "ok",
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "prompt_tokens": 617,
+        "completion_tokens": 50,
+        "reasoning_tokens": 0,
+        "total_tokens": 667,
+        "latency_ms": 754.0,
+        "attempts": [
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "status": "ok",
+            "total_tokens": 667,
+            "latency_ms": 752.4
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S3_static_to_spa_self_healing",
+        "role": "repairer",
+        "status": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "prompt_tokens": 1573,
+        "completion_tokens": 2288,
+        "reasoning_tokens": 778,
+        "total_tokens": 3861,
+        "latency_ms": 8429.3,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "status": "ok",
+            "total_tokens": 3861,
+            "latency_ms": 8427.6
+          }
+        ],
+        "error": null
+      },
+      {
+        "scenario": "S3_static_to_spa_self_healing",
+        "role": "canary",
+        "status": "ok",
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "prompt_tokens": 1630,
+        "completion_tokens": 404,
+        "reasoning_tokens": 0,
+        "total_tokens": 2034,
+        "latency_ms": 2873.4,
+        "attempts": [
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "status": "ok",
+            "total_tokens": 2034,
+            "latency_ms": 2873.3
+          }
+        ],
+        "error": null
+      }
+    ]
+  }
+}

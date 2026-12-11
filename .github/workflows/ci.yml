@@ -124,8 +124,51 @@ jobs:
       - name: Sync dependencies
         run: uv sync --frozen --dev
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Build sandbox Docker image
         run: uv run faren sandbox build --tag faren-sandbox:latest
+
+      - name: Build and cache browser Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: backend/faren
+          file: backend/faren/browser/image/Dockerfile
+          tags: faren-browser:latest
+          load: true
+          cache-from: type=gha,scope=faren-browser-${{ hashFiles('backend/faren/browser/image/**') }}
+          cache-to: type=gha,mode=max,scope=faren-browser-${{ hashFiles('backend/faren/browser/image/**') }}
+
+      - name: Probe Chromium sandbox support on runner
+        run: |
+          IMAGE_ID=$(docker image inspect -f '{{.Id}}' faren-browser:latest)
+          echo "FAREN_BROWSER_IMAGE_DIGEST=${IMAGE_ID}" >> "$GITHUB_ENV"
+          if uv run python -c "
+          import asyncio, tempfile
+          from pathlib import Path
+          from faren.browser import BrowserRunnerConfig, BrowserFetcher
+          from faren.fetch.ssrf import FetchPolicy
+          from faren.sources.models import FetchPlan
+          from faren.testing.fixture_app import start_fixture_server
+          async def probe():
+              async with start_fixture_server(initial_mode='v1') as srv:
+                  policy = FetchPolicy(dev_loopback_allow=frozenset({('127.0.0.1', srv.port)}))
+                  with tempfile.TemporaryDirectory() as td:
+                      cfg = BrowserRunnerConfig(run_base_dir=Path(td)/'br', expected_image_id='${IMAGE_ID}')
+                      f = BrowserFetcher(config=cfg, policy=policy)
+                      try:
+                          docs = await f.fetch_plan(FetchPlan(seed_urls=[f'{srv.base_url}/spa-announcements'], tier='browser'))
+                          assert b'SCH-2026-01' in docs[0].raw_bytes
+                      finally:
+                          await f.aclose()
+          asyncio.run(probe())
+          "; then
+            echo "Runner supports Chromium sandboxed mode (default minimal seccomp)."
+          else
+            echo "::notice::Runner blocks unprivileged Chromium userns; enabling explicit FAREN_BROWSER_ALLOW_NO_SANDBOX=1 fallback (Docker default seccomp)."
+            echo "FAREN_BROWSER_ALLOW_NO_SANDBOX=1" >> "$GITHUB_ENV"
+          fi
 
       - name: Run L3 real-Docker security tests (zero-skip gate)
         run: uv run pytest -m docker -v -rs

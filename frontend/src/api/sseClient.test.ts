@@ -136,6 +136,8 @@ function makeHealthResponse(overrides: Partial<HealthResponse> = {}): HealthResp
     dev_loopback_allow: [],
     sandbox_image_pin_source: "none",
     llm_configured: false,
+    browser_available: false,
+    browser_sandbox_mode: "unavailable",
     ...overrides,
   };
 }
@@ -1698,5 +1700,63 @@ describe("App SSE lifecycle integration", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(screen.getByText(/Henüz izlenen kaynak yok/i)).toBeInTheDocument();
     });
+  });
+
+  it("parses M4b browser_available and browser_sandbox_mode fields in parseHealthResponse", () => {
+    const sandboxed = parseHealthResponse({
+      status: "ok",
+      version: "0.1.0",
+      db_journal_mode: "wal",
+      schema_version: "0007_m4a_self_healing",
+      dev_loopback_allow: [],
+      sandbox_image_pin_source: "none",
+      llm_configured: true,
+      browser_available: true,
+      browser_sandbox_mode: "sandboxed",
+    });
+    expect(sandboxed).not.toBeNull();
+    expect(sandboxed?.browser_available).toBe(true);
+    expect(sandboxed?.browser_sandbox_mode).toBe("sandboxed");
+
+    const fallbackMode = parseHealthResponse({
+      status: "ok",
+      version: "0.1.0",
+      db_journal_mode: "wal",
+      schema_version: "0007_m4a_self_healing",
+      browser_available: true,
+      browser_sandbox_mode: "no_sandbox_fallback",
+    });
+    expect(fallbackMode?.browser_available).toBe(true);
+    expect(fallbackMode?.browser_sandbox_mode).toBe("no_sandbox_fallback");
+
+    // Defaults when omitted for backward compatibility
+    const defaults = parseHealthResponse({
+      status: "ok",
+      version: "0.1.0",
+      db_journal_mode: "wal",
+      schema_version: null,
+    });
+    expect(defaults?.browser_available).toBe(false);
+    expect(defaults?.browser_sandbox_mode).toBe("unavailable");
+
+    // Reject invalid values
+    expect(
+      parseHealthResponse({
+        status: "ok",
+        version: "0.1.0",
+        db_journal_mode: "wal",
+        schema_version: null,
+        browser_available: "yes",
+      }),
+    ).toBeNull();
+    expect(
+      parseHealthResponse({
+        status: "ok",
+        version: "0.1.0",
+        db_journal_mode: "wal",
+        schema_version: null,
+        browser_sandbox_mode: "privileged",
+      }),
+    ).toBeNull();
   });
 });

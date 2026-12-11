@@ -30,11 +30,20 @@ FetchErrorCode = Literal[
     "too_many_redirects",
     "response_too_large",
     "unsupported_tier",
+    "browser_unavailable",
+    "invalid_content_type",
 ]
 
-_SUPPORTED_TIERS: frozenset[str] = frozenset({"static_http", "feed"})
+_SUPPORTED_TIERS: frozenset[str] = frozenset({"static_http", "feed", "pdf"})
 _REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 _DEFAULT_CONTENT_TYPE: str = "application/octet-stream"
+PDF_MAGIC_PREFIX: bytes = b"%PDF-"
+PDF_MAGIC_SCAN_BYTES: int = 1024
+
+
+def is_pdf_magic(raw_bytes: bytes) -> bool:
+    """Return True when ``raw_bytes`` contains the PDF header magic within the first 1024 bytes."""
+    return PDF_MAGIC_PREFIX in raw_bytes[:PDF_MAGIC_SCAN_BYTES]
 
 
 class FetchError(Exception):
@@ -57,14 +66,27 @@ class FetchError(Exception):
 
 
 @dataclass(frozen=True)
+class FetchedXHR:
+    """Immutable network XHR/JSON payload captured alongside a browser-rendered document."""
+
+    url: str
+    method: str
+    status_code: int
+    content_type: str
+    raw_bytes: bytes
+    body_sha256: str
+
+
+@dataclass(frozen=True)
 class FetchedDocument:
-    """Immutable single HTTP response captured by ``Tier1HttpFetcher``."""
+    """Immutable single response captured by an acquisition fetcher."""
 
     url: str
     status_code: int
     content_type: str
     raw_bytes: bytes
     sha256: str
+    captured_xhr: tuple[FetchedXHR, ...] = ()
 
 
 class _BorrowedAsyncTransport(httpx.AsyncBaseTransport):
@@ -289,8 +311,22 @@ class Tier1HttpFetcher:
                 message=str(exc) or type(exc).__name__,
             ) from exc
 
+    async def _fetch_plan_url(self, url: str, *, tier: str) -> FetchedDocument:
+        doc = await self.fetch_url(url)
+        if tier == "pdf" and not is_pdf_magic(doc.raw_bytes):
+            raise FetchError(
+                code="invalid_content_type",
+                url=doc.url,
+                status_code=doc.status_code,
+                message=(
+                    "Expected PDF magic bytes (%PDF-) within the first "
+                    f"{PDF_MAGIC_SCAN_BYTES} bytes of response body"
+                ),
+            )
+        return doc
+
     async def fetch_plan(self, plan: FetchPlan) -> list[FetchedDocument]:
-        """Execute a declarative Tier 1 ``FetchPlan`` with bounded pagination."""
+        """Execute a declarative Tier 1/2 ``FetchPlan`` with bounded pagination."""
         if plan.tier not in _SUPPORTED_TIERS:
             raise FetchError(
                 code="unsupported_tier",
@@ -305,7 +341,7 @@ class Tier1HttpFetcher:
         if pagination is None:
             documents: list[FetchedDocument] = []
             for seed_url in plan.seed_urls[: plan.max_pages]:
-                documents.append(await self.fetch_url(seed_url))
+                documents.append(await self._fetch_plan_url(seed_url, tier=plan.tier))
             return documents
 
         if isinstance(pagination, UrlTemplatePagination):
@@ -314,7 +350,7 @@ class Tier1HttpFetcher:
                 if len(documents) >= plan.max_pages:
                     break
                 page_url = pagination.template.replace("{page}", str(page))
-                documents.append(await self.fetch_url(page_url))
+                documents.append(await self._fetch_plan_url(page_url, tier=plan.tier))
             return documents
 
         assert isinstance(pagination, NextLinkPagination)
@@ -327,18 +363,22 @@ class Tier1HttpFetcher:
                 if visit_key in visited:
                     break
                 visited.add(visit_key)
-                doc = await self.fetch_url(next_url)
+                doc = await self._fetch_plan_url(next_url, tier=plan.tier)
                 visited.add(urldefrag(doc.url).url)
                 documents.append(doc)
-                if len(documents) >= plan.max_pages:
+                if len(documents) >= plan.max_pages or plan.tier == "pdf":
                     break
                 next_url = await asyncio.to_thread(_extract_next_link, doc, pagination.selector)
         return documents
 
 
 __all__ = [
+    "PDF_MAGIC_PREFIX",
+    "PDF_MAGIC_SCAN_BYTES",
     "FetchError",
     "FetchErrorCode",
     "FetchedDocument",
+    "FetchedXHR",
     "Tier1HttpFetcher",
+    "is_pdf_magic",
 ]

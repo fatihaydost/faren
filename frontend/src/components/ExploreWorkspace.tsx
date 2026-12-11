@@ -28,9 +28,14 @@ import {
 } from "../lib/format";
 import {
   deriveTableColumns,
+  getAcquisitionModeLabel,
+  getBrowserUnavailableMessage,
   getFieldLabel,
+  getInvalidPdfContentTypeMessage,
   getRecordTitle,
   getRecordUrl,
+  isBrowserUnavailableMessage,
+  isInvalidPdfContentTypeMessage,
   type DerivedTableColumns,
   type TableColumn,
 } from "../lib/recordView";
@@ -140,6 +145,16 @@ function localizeDiagnosticMessage(
   const sanitized = sanitizeSingleLineMessage(message, maxLength * 2);
   if (sanitized === null) {
     return null;
+  }
+
+  if (isBrowserUnavailableMessage(sanitized)) {
+    return truncateCodePoints(getBrowserUnavailableMessage(locale), maxLength);
+  }
+  if (isInvalidPdfContentTypeMessage(sanitized)) {
+    return truncateCodePoints(
+      getInvalidPdfContentTypeMessage(locale),
+      maxLength,
+    );
   }
 
   const canaryMismatch = /^canary_mismatch:\s*(.*)$/i.exec(sanitized);
@@ -894,6 +909,12 @@ export function ExploreWorkspace({
       spec.summary,
       MAX_SUMMARY_LENGTH,
     );
+    const candidateTierLabel = getAcquisitionModeLabel(spec.fetch_tier, locale);
+    const candidateSeedUrl =
+      typeof spec.candidate_seed_url === "string" &&
+      spec.candidate_seed_url.trim().length > 0
+        ? spec.candidate_seed_url.trim()
+        : null;
 
     const handleRejectRetrySubmit = (
       event: FormEvent<HTMLFormElement>,
@@ -1241,6 +1262,57 @@ export function ExploreWorkspace({
             </span>
             <p className="explore-expectations num">{expectationsLine}</p>
           </div>
+
+          {candidateTierLabel !== null ? (
+            <div className="explore-schema-row" data-schema-tier={spec.fetch_tier}>
+              <span className="explore-schema-label">
+                {tx("Okuma yöntemi:", "Reading mode:", locale)}
+              </span>
+              <span
+                className="explore-tag explore-tag--tier"
+                data-fetch-tier={spec.fetch_tier}
+              >
+                {candidateTierLabel}
+              </span>
+            </div>
+          ) : null}
+
+          {spec.domain_changed ? (
+            <div
+              className="explore-alert explore-alert--warn"
+              role="alert"
+              data-warning="domain-changed"
+            >
+              <AlertTriangleIcon />
+              <p className="explore-alert-text">
+                {candidateSeedUrl !== null ? (
+                  locale === "en" ? (
+                    <>
+                      This candidate points to a different domain (
+                      <code className="explore-domain-url">
+                        {candidateSeedUrl}
+                      </code>
+                      ). Verify the target address before approving.
+                    </>
+                  ) : (
+                    <>
+                      Bu aday kaynak farklı bir alan adına yönleniyor (
+                      <code className="explore-domain-url">
+                        {candidateSeedUrl}
+                      </code>
+                      ). Onaylamadan önce hedef adresi kontrol edin.
+                    </>
+                  )
+                ) : (
+                  tx(
+                    "Bu aday kaynak farklı bir alan adına yönleniyor. Onaylamadan önce hedef adresi kontrol edin.",
+                    "This candidate points to a different domain. Verify the target address before approving.",
+                    locale,
+                  )
+                )}
+              </p>
+            </div>
+          ) : null}
 
           <details className="explore-model-note">
             <summary>{tx("Model notu", "Model note", locale)}</summary>

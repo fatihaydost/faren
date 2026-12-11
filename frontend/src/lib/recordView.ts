@@ -19,6 +19,7 @@ export type ChangeEventDTO = components["schemas"]["ChangeEventDTO"];
 export type RecordSchema = components["schemas"]["RecordSchema"];
 export type FieldDef = components["schemas"]["FieldDef"];
 export type HealthState = SourceDetailDTO["health_state"];
+export type FetchTier = NonNullable<SourceDetailDTO["fetch_tier"]>;
 export type BriefDTO = components["schemas"]["BriefDTO"];
 export type AlertDTO = components["schemas"]["AlertDTO"];
 export type AlertSeverity = AlertDTO["severity"];
@@ -912,6 +913,65 @@ export function deriveSourceOperationalState(
   };
 }
 
+export function getAcquisitionModeLabel(
+  fetchTier: FetchTier | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string | null {
+  switch (fetchTier) {
+    case "browser":
+      return tx("Tarayıcı", "Browser", locale);
+    case "pdf":
+      return "PDF";
+    case "static_http":
+    case "feed":
+    case null:
+    case undefined:
+      return null;
+  }
+}
+
+export function isBrowserUnavailableMessage(
+  message: string | null | undefined,
+): boolean {
+  if (typeof message !== "string") {
+    return false;
+  }
+  return /\bbrowser_unavailable\b|browser (?:fetcher|engine|image|mode).*(?:unavailable|not configured|not built|missing)/i.test(
+    message,
+  );
+}
+
+export function isInvalidPdfContentTypeMessage(
+  message: string | null | undefined,
+): boolean {
+  if (typeof message !== "string") {
+    return false;
+  }
+  return /\binvalid_content_type\b|not a valid pdf|valid pdf document|expected pdf/i.test(
+    message,
+  );
+}
+
+export function getBrowserUnavailableMessage(
+  locale: Locale = getActiveLocale(),
+): string {
+  return tx(
+    "Tarayıcı motoru şu anda kullanılamıyor. Docker çalışıyorsa tarayıcı görüntüsünü oluşturup yeniden deneyin.",
+    "The browser engine is currently unavailable. Make sure Docker is running and the browser image is built, then try again.",
+    locale,
+  );
+}
+
+export function getInvalidPdfContentTypeMessage(
+  locale: Locale = getActiveLocale(),
+): string {
+  return tx(
+    "Hedef adres geçerli bir PDF belgesi döndürmedi.",
+    "The target address did not return a valid PDF document.",
+    locale,
+  );
+}
+
 export function getHealthLabelTr(
   healthState: HealthState,
   locale: Locale = getActiveLocale(),
@@ -1344,6 +1404,12 @@ export function localizeApiErrorDetailTr(
         "Local service is still starting up; please try again shortly.",
         locale,
       );
+    }
+    if (isBrowserUnavailableMessage(normalized)) {
+      return getBrowserUnavailableMessage(locale);
+    }
+    if (isInvalidPdfContentTypeMessage(normalized)) {
+      return getInvalidPdfContentTypeMessage(locale);
     }
     if (/\bsandbox\b|sandbox_unavailable/i.test(normalized)) {
       return tx(

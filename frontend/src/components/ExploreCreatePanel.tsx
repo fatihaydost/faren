@@ -1,15 +1,28 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
-import { ApiError, type ExploreStartRequest } from "../api/sourcesClient";
+import {
+  ApiError,
+  type ExploreStartRequest,
+  type FetchTier,
+} from "../api/sourcesClient";
 import { useLocale, tx as txDirect } from "../i18n";
 import { isSafeHttpUrl } from "../lib/format";
+import {
+  getBrowserUnavailableMessage,
+  getInvalidPdfContentTypeMessage,
+  isBrowserUnavailableMessage,
+  isInvalidPdfContentTypeMessage,
+} from "../lib/recordView";
 import { AlertOctagonIcon, CompassIcon, RefreshIcon } from "./Icons";
 
 export interface ExploreCreatePanelProps {
   readonly onSubmit: (payload: ExploreStartRequest) => Promise<unknown>;
   readonly onCancel: () => void;
   readonly isSubmitting?: boolean;
+  readonly browserAvailable?: boolean;
 }
+
+type FetchTierChoice = "" | Exclude<FetchTier, "feed">;
 
 type InvalidField = "name" | "url" | "goal" | null;
 
@@ -77,12 +90,24 @@ function extractFormErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     const sanitized = sanitizeSingleLineMessage(error.detail);
     if (sanitized !== null) {
+      if (isBrowserUnavailableMessage(sanitized)) {
+        return getBrowserUnavailableMessage();
+      }
+      if (isInvalidPdfContentTypeMessage(sanitized)) {
+        return getInvalidPdfContentTypeMessage();
+      }
       return sanitized;
     }
   }
   if (error instanceof Error) {
     const sanitized = sanitizeSingleLineMessage(error.message);
     if (sanitized !== null) {
+      if (isBrowserUnavailableMessage(sanitized)) {
+        return getBrowserUnavailableMessage();
+      }
+      if (isInvalidPdfContentTypeMessage(sanitized)) {
+        return getInvalidPdfContentTypeMessage();
+      }
       return sanitized;
     }
   }
@@ -96,17 +121,21 @@ export function ExploreCreatePanel({
   onSubmit,
   onCancel,
   isSubmitting = false,
+  browserAvailable = true,
 }: ExploreCreatePanelProps) {
   const { locale, tx } = useLocale();
   const headingId = useId();
   const nameInputId = useId();
   const urlInputId = useId();
   const goalInputId = useId();
+  const fetchTierId = useId();
+  const fetchTierHintId = useId();
   const errorAlertId = useId();
 
   const [name, setName] = useState("");
   const [seedUrl, setSeedUrl] = useState("");
   const [goal, setGoal] = useState("");
+  const [fetchTier, setFetchTier] = useState<FetchTierChoice>("");
   const [formError, setFormError] = useState<string | null>(null);
   const [invalidField, setInvalidField] = useState<InvalidField>(null);
   const [localSubmitting, setLocalSubmitting] = useState(false);
@@ -121,7 +150,15 @@ export function ExploreCreatePanel({
     };
   }, []);
 
+  useEffect(() => {
+    if (!browserAvailable && fetchTier === "browser") {
+      setFetchTier("");
+    }
+  }, [browserAvailable, fetchTier]);
+
   const busy = isSubmitting || localSubmitting;
+  const effectiveFetchTier: FetchTierChoice =
+    !browserAvailable && fetchTier === "browser" ? "" : fetchTier;
 
   const handleSubmit = async (
     event: FormEvent<HTMLFormElement>,
@@ -199,6 +236,7 @@ export function ExploreCreatePanel({
         name: trimmedName,
         seed_url: trimmedUrl,
         goal: trimmedGoal.length > 0 ? trimmedGoal : null,
+        fetch_tier: effectiveFetchTier === "" ? null : effectiveFetchTier,
       });
     } catch (error: unknown) {
       if (mountedRef.current) {
@@ -330,6 +368,60 @@ export function ExploreCreatePanel({
                 : undefined
             }
           />
+        </div>
+
+        <div className="explore-field">
+          <label className="explore-field-label" htmlFor={fetchTierId}>
+            {tx(
+              "Sayfa okuma yöntemi (isteğe bağlı)",
+              "Page reading mode (optional)",
+            )}
+          </label>
+          <select
+            id={fetchTierId}
+            name="fetch-tier"
+            className="explore-select"
+            value={effectiveFetchTier}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (
+                value === "" ||
+                value === "browser" ||
+                value === "pdf" ||
+                value === "static_http"
+              ) {
+                setFetchTier(value);
+              }
+            }}
+            disabled={busy}
+            aria-describedby={fetchTierHintId}
+          >
+            <option value="">
+              {tx("Otomatik (önerilen)", "Auto (recommended)")}
+            </option>
+            <option value="browser" disabled={!browserAvailable}>
+              {tx("Dinamik sayfa (Tarayıcı)", "Dynamic page (Browser)")}
+            </option>
+            <option value="pdf">{tx("PDF belgesi", "PDF document")}</option>
+            <option value="static_http">
+              {tx("Standart web sayfası", "Standard web page")}
+            </option>
+          </select>
+          <p
+            id={fetchTierHintId}
+            className="explore-field-hint"
+            data-browser-available={browserAvailable ? "true" : "false"}
+          >
+            {browserAvailable
+              ? tx(
+                  "Çoğu site için Otomatik yeterlidir. Yalnızca JavaScript ile yüklenen sayfalarda Tarayıcı seçeneğini kullanın.",
+                  "Auto works for most sites. Choose Browser only for pages that require JavaScript to load records.",
+                )
+              : tx(
+                  "Tarayıcı seçeneği şu anda kapalı (tarayıcı görüntüsü hazır değil). Etkinleştirmek için önce tarayıcı görüntüsünü oluşturun.",
+                  "Browser mode is currently unavailable (browser image not built). Build the browser image first to enable it.",
+                )}
+          </p>
         </div>
 
         <div className="explore-actions">

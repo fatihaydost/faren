@@ -8,7 +8,7 @@
 
 **Quiet watch over the web. Signal only when it moves.**
 
-Faren is a local-first, self-healing web radar that turns web pages into live structured tables and change-triggered briefings. Give Faren a URL and describe what you want to watch: an Explorer agent builds a typed Python extractor, you approve the preview to lock the schema, an independent verifier confirms the extractor matches the page, and from then on steady-state checks run locally inside a `--network=none` Docker sandbox at **$0 LLM cost**. When a real change happens, a change-triggered Analyst summarizes what moved across your Radar. When a site changes its HTML layout, a Health Canary confirms the drift and a bounded patch-based Repairer fixes the extractor without touching your locked schema or existing records.
+Faren is a local-first, self-healing web radar that turns web pages, PDF bulletins, and JavaScript-rendered SPAs into live structured tables and change-triggered briefings. Give Faren a URL and describe what you want to watch: an Explorer agent inspects the page (automatically choosing static HTTP, sandboxed PDF, or a hardened headless browser — and promoting clean SPA XHR endpoints down to direct HTTP), builds a typed Python extractor, you approve the preview to lock the schema, an independent verifier confirms the extractor matches the page, and from then on steady-state checks run locally inside a `--network=none` Docker sandbox at **$0 LLM cost**. When a real change happens, a change-triggered Analyst summarizes what moved across your Radar. When a site changes its HTML layout or migrates to a client-side SPA, a Health Canary confirms the drift and a bounded patch-based Repairer fixes the extractor or upgrades its acquisition tier without touching your locked schema or existing records.
 
 <p align="center">
   <picture>
@@ -22,10 +22,10 @@ Faren is a local-first, self-healing web radar that turns web pages into live st
 
 ## How It Works
 
-1. **Explore & Schema Lock:** Point Faren at a URL. A bounded Explorer agent (max 8 turns / 120k tokens / 180s) inspects the cleaned primary DOM, writes a stateless Python extractor, tests it in an offline Docker sandbox, and shows you sample rows. Approving locks the record schema and record key so future runs stay consistent.
+1. **Explore, Acquisition Tiers & Schema Lock:** Point Faren at a URL (static HTML, `.pdf` document, or JS-rendered SPA). A bounded Explorer agent (max 8 turns / 120k tokens / 180s) auto-detects the lightest working acquisition tier (`static_http`, sandboxed `pdf`, or `--network=none` `browser` — promoting clean verbatim `GET` XHR endpoints straight to `static_http`, with explicit warnings if a promoted endpoint uses a different host), writes a stateless Python extractor, tests it in an offline Docker sandbox, and shows you sample rows. Approving locks the record schema and record key so future runs stay consistent.
 2. **Independent Verification (Probation):** Before graduating to $0 steady state, an independent verifier checks extractor outputs against the live snapshot across consecutive runs (preferring a distinct model). Mismatches return the source to inspection with a field-level diff table.
 3. **$0 Scripted Steady State:** Graduated sources run deterministically inside a hardened `--network=none` Docker sandbox with SQLite diffing, silent baseline establishment, bulk-rotation summarization, and zero LLM calls on unchanged or routine runs.
-4. **Radars, Change-Triggered Analyst & Self-Healing:** Group sources into scheduled **Radars**. The Analyst wakes only when real record changes occur, producing consolidated briefings and web alerts with host-verified links and one-click `👍 / 👎` feedback. If an extractor breaks or returns unexpected counts, a grounded **Health Canary** distinguishes real site updates (`empty_ok` / `count_ok`) from layout drift (`confirmed_drift`), then a bounded **Repairer** generates a narrow patch, validates it via shadow replay on the failing snapshot (checking key overlap against the last healthy snapshot when compatible), and graduates the repaired spec (`v2`) cleanly while preserving last healthy records.
+4. **Radars, Change-Triggered Analyst & Self-Healing:** Group sources into scheduled **Radars**. The Analyst wakes only when real record changes occur, producing consolidated briefings and web alerts with host-verified links and one-click `👍 / 👎` feedback. If an extractor breaks, returns unexpected counts, or encounters a static→SPA migration, a grounded **Health Canary** distinguishes real site updates (`empty_ok` / `count_ok`) from layout/SPA drift (`confirmed_drift`), then a bounded **Repairer** generates a narrow patch (or upgrades `fetch_plan.tier` via `update_fetch_plan`), validates it via disk-only shadow replay on the failing snapshot, and graduates the repaired spec (`v2`) cleanly while preserving last healthy records.
 
 ---
 
@@ -43,6 +43,11 @@ Switch between **Turkish (`TR`)** and **English (`EN`)** live from the topbar (d
 
 ![Turkish interface showing post-repair self-healing verification v2 and TR/EN switcher](docs/screenshots/self-healing-tr-light.png)
 
+### Multi-Tier Acquisition (Browser SPAs & Sandboxed PDFs)
+Standard static pages stay uncluttered, while JS-rendered SPAs and PDF bulletins show a quiet acquisition mode indicator (`Browser` / `Tarayıcı` or `PDF`) alongside `Auto ($0)`. Untrusted PDFs are parsed exclusively inside the `--network=none` sandbox, and SPAs render in an isolated browser container behind Faren's host SSRF egress proxy.
+
+![Browser-tier SPA source running at Auto ($0) alongside PDF and static sources](docs/screenshots/acquisition-tiers-en-light.png)
+
 ### Responsive Mobile Cards
 Every view adapts cleanly to `360px` viewports with `>= 44px` touch targets, zero horizontal overflow, and a one-tap language switch.
 
@@ -54,7 +59,7 @@ Every view adapts cleanly to `360px` viewports with `>= 44px` touch targets, zer
 
 ## Security & Cost Controls
 
-- **Hardened `--network=none` Sandbox:** Generated Python extractors run as a non-root UID inside a read-only container with `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--pids-limit`, `--memory`, and `--cpus` caps, exchanging snapshots and results strictly over mounted files (`docs/adr/001-docker-sandbox-transport.md`).
+- **Hardened `--network=none` Sandbox & Browser Isolation:** Generated Python extractors and PDF parsers (`pdfplumber` / `pypdfium2`) run as a non-root UID inside a read-only `--network=none` container with `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--pids-limit`, `--memory`, and `--cpus` caps — zero untrusted PDF code runs on the host. Tier 3 JS rendering runs in a separate `--network=none` `faren-browser` container with a strict custom seccomp profile, Chromium's sandbox enabled, reversed dual Unix sockets (host-bound control + egress sockets, bearer token never placed in container env/args), and a host SSRF egress proxy enforcing ports `80/443`, pinned DNS IPs, and per-fetch request/byte budgets (`docs/adr/001-docker-sandbox-transport.md`).
 - **Default-Deny SSRF & Localhost Isolation:** Outbound fetches resolve DNS first, reject private/loopback/link-local/metadata IP ranges, and pin verified IPs with proper TLS SNI. The HTTP API binds strictly to loopback (`127.0.0.1` / `::1`) with Host and Origin validation.
 - **Prompt-Injection Defenses:** Untrusted page text is sanitized, URL-like text is stripped from LLM-generated brief prose, and clickable alert/brief links come exclusively from host-persisted validated record URLs (never model-invented URLs).
 - **Zero Surprise Spend:** Steady-state checks use `$0` LLM calls. By default, Faren enforces an OpenRouter `:free`-only allowlist and refuses paid models unless `FAREN_ALLOW_PAID_MODELS=1` is explicitly opted in, backed by a SQLite token budget ledger (`docs/adr/002-llm-router-patch-protocol.md`).
@@ -74,6 +79,9 @@ Every view adapts cleanly to `360px` viewports with `>= 44px` touch targets, zer
 ```bash
 uv sync
 uv run faren sandbox build
+
+# Optional (~1 GB Playwright/Chromium download; required only for JS-rendered SPA sources):
+uv run faren browser build
 ```
 
 ### 2. Run the local demo (works offline, no API key required)
@@ -118,7 +126,7 @@ uv run ruff format --check backend
 uv run mypy backend
 uv run pytest -m "not docker and not llm_live"
 
-# Real Docker sandbox security & L4 tests (requires Docker + built sandbox image)
+# Real Docker sandbox & browser security + L4 tests (requires Docker + built sandbox and browser images)
 uv run pytest -m docker
 
 # Frontend strict typecheck, Vitest suite, and production build
@@ -136,12 +144,12 @@ cd frontend && npm run typecheck && npm test && npm run build
 | **M3** | Change-triggered Analyst Agent, multi-source Radars, background Scheduler, Web Alerts, `👍/👎` Feedback | Complete | [M3-live.md](docs/evals/M3-live.md) |
 | **M4a** | Manual `rebaseline` (`0` LLM), 4-outcome grounded Health Canary, bounded patch-based Self-Healing Repairer | Complete | [M4a-live.md](docs/evals/M4a-live.md) |
 | **UI & Public Prep** | Bilingual `TR \| EN` interface, XDG `~/.config/faren/.env` + `FAREN_SECRETS_PATH`, live screenshots | Complete | CI + Brave/Firefox audit |
-| **M4b** | Acquisition tiers: sandboxed Playwright (`faren-browser`) + Host SSRF egress proxy, sandboxed `tier="pdf"`, `update_fetch_plan` | Planned | — |
+| **M4b** | Acquisition tiers: sandboxed Playwright (`faren-browser`) + Host SSRF egress proxy, sandboxed `tier="pdf"`, `update_fetch_plan` | Complete | [M4b-live.md](docs/evals/M4b-live.md) |
 | **M5** | Agent X-Ray, `SourceSpec` diff/edit/rollback, encrypted Secrets store, UI/a11y polish | Planned | — |
 | **M6** | MCP server integration, non-blocking HITL action approval queue, user-defined Skills | Planned | — |
 | **M7** | Feedback-driven preference learning loop, Telegram notifications, template gallery, L5 evals | Planned | — |
 
-See [`STATUS.md`](STATUS.md) for detailed open follow-ups and test counts, [`docs/spec/architecture.md`](docs/spec/architecture.md) for the full technical specification (`v1.7`), and [`docs/adr/`](docs/adr/) for architecture decision records.
+See [`STATUS.md`](STATUS.md) for detailed open follow-ups and test counts, [`docs/spec/architecture.md`](docs/spec/architecture.md) for the full technical specification (`v1.8`), and [`docs/adr/`](docs/adr/) for architecture decision records.
 
 ---
 

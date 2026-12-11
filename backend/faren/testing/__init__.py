@@ -10,9 +10,13 @@ from faren.testing.fixture_app import (
     FixtureMode,
     FixtureModeState,
     FixtureServerHandle,
+    SSRFTrapHandle,
     create_fixture_app,
     render_fixture_html,
+    render_fixture_pdf,
+    render_spa_fixture_html,
     start_fixture_server,
+    start_ssrf_trap_server,
 )
 from faren.testing.forbidden_llm import (
     FORBIDDEN_LLM_ERROR_MESSAGE,
@@ -39,9 +43,13 @@ __all__ = [
     "LocalExtractorCallable",
     "LocalTestRunner",
     "LogCallback",
+    "SSRFTrapHandle",
     "SSRF_REDIRECT_TARGET",
     "VALID_FIXTURE_MODES",
     "create_fixture_app",
     "render_fixture_html",
+    "render_fixture_pdf",
+    "render_spa_fixture_html",
     "start_fixture_server",
+    "start_ssrf_trap_server",
 ]

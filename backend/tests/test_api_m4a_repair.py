@@ -911,7 +911,7 @@ async def test_api_manual_repair_202_cap_409_builtin_400_and_no_llm_503(
                     sha256=hashlib.sha256(v3_redesign_bytes).hexdigest(),
                 )
             ],
-            fetched_at=_T0 + timedelta(minutes=1),
+            fetched_at=datetime.now(UTC) + timedelta(minutes=1),
         )
 
         def _mark_exhausted_needs_attention(conn: sqlite3.Connection) -> None:

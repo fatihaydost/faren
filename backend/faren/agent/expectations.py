@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from faren.records.models import Expectations, is_valid_http_url
-from faren.sources.models import FetchPlan
+from faren.sources.models import BrowserAction, FetchPlan, FetchTier
 
 MAX_EXPLORER_CHURN_RATIO: float = 0.7
 MAX_EXPLORER_DROP_RATIO: float = 0.7
@@ -17,8 +17,13 @@ MIN_EXPLORER_FILL_RATE: float = 0.8
 MAX_EXPECTATIONS_SAMPLE_RECORDS: int = 5
 
 
-def build_clamped_fetch_plan(seed_url: str) -> FetchPlan:
-    """Build a single-page ``static_http`` ``FetchPlan`` pinned strictly to ``seed_url``.
+def build_clamped_fetch_plan(
+    seed_url: str,
+    *,
+    tier: FetchTier = "static_http",
+    actions: Sequence[BrowserAction] | None = None,
+) -> FetchPlan:
+    """Build a single-page ``FetchPlan`` pinned strictly to ``seed_url`` and ``tier``.
 
     Rejects non-HTTP(S) URLs, malformed URLs, and URLs containing userinfo credentials.
     """
@@ -35,11 +40,11 @@ def build_clamped_fetch_plan(seed_url: str) -> FetchPlan:
 
     return FetchPlan(
         seed_urls=[seed_url],
-        tier="static_http",
+        tier=tier,
         pagination=None,
         max_pages=1,
         detail_link_selector=None,
-        actions=[],
+        actions=list(actions) if actions is not None else [],
         secret_header_refs={},
     )
 

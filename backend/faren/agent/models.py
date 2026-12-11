@@ -150,12 +150,13 @@ class InspectAction(BaseModel):
     selector: str | None = None
     text_range: tuple[int, int] | None = None
     doc_index: int = Field(default=0, ge=0)
+    xhr_index: int | None = Field(default=None, ge=0)
 
-    @field_validator("doc_index", mode="before")
+    @field_validator("doc_index", "xhr_index", mode="before")
     @classmethod
     def _validate_doc_index_not_bool(cls, value: Any) -> Any:
         if isinstance(value, bool):
-            raise ValueError("doc_index must be an integer, not a boolean")
+            raise ValueError("index fields must be integers, not booleans")
         return value
 
     @field_validator("text_range", mode="before")
@@ -189,6 +190,7 @@ class ProposeSpecAction(BaseModel):
     expectations: Expectations = Field(default_factory=Expectations)
     extractor_code: str = Field(..., min_length=1)
     summary: str = Field(default="", max_length=MAX_SUMMARY_LENGTH)
+    promoted_xhr_url: str | None = None
 
     @field_validator("extractor_code")
     @classmethod
@@ -265,6 +267,7 @@ class ExplorerOutcome(BaseModel):
     candidate_spec: SourceSpec | None = None
     preview_records: list[dict[str, Any]] = Field(default_factory=list)
     preview_record_count: int = Field(default=0, ge=0)
+    domain_changed: bool = False
     explorer_model: str | None = None
     turns_used: int = Field(default=0, ge=0)
     total_tokens: int = Field(default=0, ge=0)

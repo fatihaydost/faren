@@ -1177,10 +1177,11 @@ async def test_repair_prompt_flat_nested_envelope_pre_network_calls_and_crash_re
     p2 = _build_repair_system_prompt(2)
     for prompt in (p1, p2):
         json_lines = [line.strip() for line in prompt.splitlines() if line.strip().startswith("{")]
-        assert len(json_lines) == 4
+        assert len(json_lines) == 5
         parsed_examples = [RepairActionEnvelope.model_validate_json(line) for line in json_lines]
         assert [ex.action.action for ex in parsed_examples] == [
             "inspect",
+            "propose_patch",
             "propose_patch",
             "propose_patch",
             "give_up",
@@ -1189,6 +1190,8 @@ async def test_repair_prompt_flat_nested_envelope_pre_network_calls_and_crash_re
         assert isinstance(parsed_examples[1].action.patch.operations[0], PatchExtractorBlocksOp)
         assert isinstance(parsed_examples[2].action, RepairProposePatchAction)
         assert isinstance(parsed_examples[2].action.patch.operations[0], ReplaceExtractorCodeOp)
+        assert isinstance(parsed_examples[3].action, RepairProposePatchAction)
+        assert parsed_examples[3].action.patch.operations[0].op == "update_fetch_plan"
         assert "reader.read_text(doc)" in prompt
 
     # 2. RepairActionEnvelope accepts both flat and nested JSON while enforcing extra="forbid".

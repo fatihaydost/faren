@@ -24,6 +24,8 @@ from faren.api.dto import (
     SourceDetailDTO,
     SourceSummaryDTO,
 )
+from faren.browser.fetcher import BrowserFetcher
+from faren.fetch.dispatcher import AcquisitionDispatcher
 from faren.fetch.http_fetcher import FetchedDocument, FetchError, Tier1HttpFetcher
 from faren.fetch.snapshot_store import SnapshotStore
 from faren.fetch.ssrf import FAREN_DEV_LOOPBACK_ORIGINS_ENV, FetchPolicy
@@ -669,7 +671,9 @@ async def test_lifespan_wires_production_stack_with_forbidden_llm_and_snapshot_d
     assert not custom_snapshots.exists()
 
     async with _lifespan_client(app) as client:
-        assert isinstance(app.state.fetcher, Tier1HttpFetcher)
+        assert isinstance(app.state.fetcher, AcquisitionDispatcher)
+        assert isinstance(app.state.fetcher.http_fetcher, Tier1HttpFetcher)
+        assert isinstance(app.state.fetcher.browser_fetcher, BrowserFetcher)
         assert isinstance(app.state.snapshot_store, SnapshotStore)
         assert app.state.snapshot_store.base_dir == custom_snapshots.resolve()
         assert isinstance(app.state.sandbox_runner, DispatchingSandboxRunner)

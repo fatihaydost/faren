@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import html as html_lib
+import json
 import math
 import re
 import threading
@@ -11,7 +12,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import (
     BeautifulSoup,
@@ -25,8 +26,10 @@ from bs4 import (
 from soupsieve import SelectorSyntaxError
 
 from faren.errors import ModelCorrectableError
+from faren.fetch.http_fetcher import is_pdf_magic
 from faren.records.models import is_valid_http_url
 from faren.sandbox.base import SnapshotReader
+from faren.sources.models import SnapshotDoc
 
 MAX_INITIAL_DOM_CHARS: int = 12_000
 MAX_INSPECT_SELECTOR_CHARS: int = 256
@@ -941,6 +944,153 @@ async def inspect_snapshot(
         raise
 
 
+_PDF_MEDIA_TYPES: frozenset[str] = frozenset({"application/pdf", "application/x-pdf"})
+_JSON_MEDIA_TYPES: frozenset[str] = frozenset({"application/json", "text/json"})
+_JSON_GROUNDING_MAX_INPUT_CHARS: int = 5_000_000
+_JSON_GROUNDING_MAX_NODES: int = 20_000
+_JSON_GROUNDING_MAX_URLS: int = 2_000
+_JSON_URL_FIELD_NAMES: frozenset[str] = frozenset(
+    {
+        "url",
+        "href",
+        "link",
+        "uri",
+        "permalink",
+        "canonical_url",
+        "detail_url",
+        "source_url",
+    }
+)
+_JSON_URL_FIELD_SUFFIXES: tuple[str, ...] = ("_url", "_href", "_link")
+_URL_IN_TEXT_RE: re.Pattern[str] = re.compile(r"https?://[^\s'\"<>\\\]\)]+")
+_URL_WHITESPACE_OR_CTRL_RE: re.Pattern[str] = re.compile(r"[\s\x00-\x1f\x7f]")
+
+
+def _is_json_content_type(content_type: str) -> bool:
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return media_type in _JSON_MEDIA_TYPES or media_type.endswith("+json")
+
+
+def _extract_json_grounding(
+    raw_text: str,
+    *,
+    base_url: str,
+    max_text_chars: int | None = None,
+) -> tuple[str, tuple[str, ...]] | None:
+    """Parse bounded JSON and extract decoded scalar text plus resolved HTTP(S) URLs.
+
+    Returns ``None`` when ``raw_text`` is empty, oversized, or not valid JSON.
+    Every resolved URL originates verbatim from a JSON string value (absolute ``http(s)://``,
+    root/dot-relative path, or URL-named field resolved via ``urljoin(base_url, ...)``) and
+    must pass ``is_valid_http_url``.
+    """
+    if not raw_text.strip() or len(raw_text) > _JSON_GROUNDING_MAX_INPUT_CHARS:
+        return None
+    try:
+        parsed: Any = json.loads(raw_text)
+    except ValueError:
+        return None
+
+    text_parts: list[str] = []
+    text_len = 0
+    urls: list[str] = []
+    seen_urls: set[str] = set()
+    stack: list[tuple[str | None, Any]] = [(None, parsed)]
+    visited = 0
+
+    def _add_url(candidate: str) -> None:
+        if len(urls) >= _JSON_GROUNDING_MAX_URLS:
+            return
+        if candidate not in seen_urls and is_valid_http_url(candidate):
+            seen_urls.add(candidate)
+            urls.append(candidate)
+
+    while stack and visited < _JSON_GROUNDING_MAX_NODES:
+        key, node = stack.pop()
+        visited += 1
+
+        if isinstance(node, dict):
+            for k, v in reversed(list(node.items())):
+                stack.append((str(k), v))
+        elif isinstance(node, list):
+            for item in reversed(node):
+                stack.append((key, item))
+        elif isinstance(node, str):
+            normalized = " ".join(node.split())
+            if normalized and (max_text_chars is None or text_len < max_text_chars):
+                text_parts.append(normalized)
+                text_len += len(normalized) + 1
+
+            if len(urls) < _JSON_GROUNDING_MAX_URLS:
+                stripped = node.strip()
+                if (
+                    stripped
+                    and len(stripped) <= 2048
+                    and not _URL_WHITESPACE_OR_CTRL_RE.search(stripped)
+                ):
+                    candidate: str | None = None
+                    if stripped.startswith(("http://", "https://")):
+                        candidate = stripped
+                    elif stripped.startswith(("/", "./", "../")) and len(stripped) >= 2:
+                        try:
+                            candidate = urljoin(base_url, stripped)
+                        except ValueError:
+                            candidate = None
+                    elif key is not None:
+                        lower_key = key.lower()
+                        if lower_key in _JSON_URL_FIELD_NAMES or lower_key.endswith(
+                            _JSON_URL_FIELD_SUFFIXES
+                        ):
+                            try:
+                                candidate = urljoin(base_url, stripped)
+                            except ValueError:
+                                candidate = None
+                    if candidate is not None:
+                        _add_url(candidate)
+
+                for match in _URL_IN_TEXT_RE.finditer(node):
+                    if len(urls) >= _JSON_GROUNDING_MAX_URLS:
+                        break
+                    _add_url(match.group(0).rstrip(".,;:"))
+        elif isinstance(node, (int, float)) and not isinstance(node, bool):
+            if max_text_chars is None or text_len < max_text_chars:
+                num_str = str(node)
+                text_parts.append(num_str)
+                text_len += len(num_str) + 1
+
+    plain = " ".join(text_parts)
+    if max_text_chars is not None:
+        plain = plain[:max_text_chars]
+    return plain, tuple(urls)
+
+
+def _clean_json_for_agent(
+    raw_text: str,
+    *,
+    base_url: str,
+    max_chars: int = MAX_INITIAL_DOM_CHARS,
+) -> CleanedDomResult | None:
+    """Clean a JSON snapshot document directly, preserving JSON syntax and resolved URLs."""
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError(f"max_chars must be an integer >= 1, got {max_chars!r}")
+    extracted = _extract_json_grounding(raw_text, base_url=base_url)
+    if extracted is None:
+        return None
+    decoded_text, resolved_hrefs = extracted
+    raw_norm = " ".join(raw_text.split())
+    plain_text = f"{decoded_text} {raw_norm}".strip() if decoded_text else raw_norm
+    escaped_json = escape_untrusted_delimiters(raw_text.strip())
+    cleaned_html, truncated = _truncate_with_marker(escaped_json, max_chars)
+    return CleanedDomResult(
+        cleaned_html=cleaned_html,
+        plain_text=plain_text,
+        resolved_hrefs=resolved_hrefs,
+        attribute_values=(),
+        truncated=truncated,
+        original_chars=len(raw_text),
+    )
+
+
 def load_and_clean_primary_document(
     reader: SnapshotReader,
     *,
@@ -950,11 +1100,199 @@ def load_and_clean_primary_document(
     primary_doc = reader.bundle.documents[0]
     raw_bytes = reader.read_bytes(primary_doc)
     raw_html = decode_snapshot_bytes(raw_bytes, content_type=primary_doc.content_type)
+    if _is_json_content_type(primary_doc.content_type):
+        json_cleaned = _clean_json_for_agent(
+            raw_html,
+            base_url=primary_doc.url,
+            max_chars=max_chars,
+        )
+        if json_cleaned is not None:
+            return json_cleaned
     return clean_html_for_agent(
         raw_html,
         base_url=primary_doc.url,
         max_chars=max_chars,
     )
+
+
+def is_pdf_document(doc: SnapshotDoc, raw_bytes: bytes | None = None) -> bool:
+    """Return True when ``doc`` represents a PDF document (magic bytes authoritative if given)."""
+    if raw_bytes is not None:
+        return is_pdf_magic(raw_bytes)
+    media_type = doc.content_type.split(";", 1)[0].strip().lower()
+    if media_type in _PDF_MEDIA_TYPES:
+        return True
+    return urlsplit(doc.url).path.lower().endswith(".pdf")
+
+
+def format_captured_xhr_summary(
+    reader: SnapshotReader,
+    *,
+    doc_index: int = 0,
+    max_chars: int = 3_000,
+) -> str | None:
+    """Format a bounded, untrusted-delimited summary of ``captured_xhr`` on ``doc_index``."""
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError(f"max_chars must be an integer >= 1, got {max_chars!r}")
+    docs = reader.bundle.documents
+    if isinstance(doc_index, bool) or not isinstance(doc_index, int):
+        return None
+    if doc_index < 0 or doc_index >= len(docs):
+        return None
+    xhrs = docs[doc_index].captured_xhr
+    if not xhrs:
+        return None
+
+    lines: list[str] = [f"Captured XHR responses for doc[{doc_index}] ({len(xhrs)} total):"]
+    for idx, xhr in enumerate(xhrs):
+        try:
+            raw = reader.read_bytes(xhr)
+            decoded = decode_snapshot_bytes(raw, content_type=xhr.content_type)
+            byte_count = len(raw)
+        except OSError:
+            decoded = ""
+            byte_count = 0
+        compact_preview = " ".join(decoded[:240].split())
+        if len(decoded) > 240:
+            compact_preview = compact_preview[:237] + "..."
+        lines.append(
+            f"- xhr_index={idx} {xhr.method} {xhr.status_code} {xhr.url} "
+            f"({xhr.content_type}, {byte_count} bytes) preview: {compact_preview}"
+        )
+
+    combined = escape_untrusted_delimiters("\n".join(lines))
+    capped, _ = _truncate_with_marker(combined, max_chars)
+    return wrap_untrusted_snapshot(capped)
+
+
+def inspect_captured_xhr(
+    reader: SnapshotReader,
+    *,
+    doc_index: int = 0,
+    xhr_index: int = 0,
+    text_range: tuple[int, int] | None = None,
+    max_chars: int = MAX_INSPECT_OUTPUT_CHARS,
+) -> InspectResult:
+    """Inspect a captured XHR response body under strict bounds and untrusted framing."""
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+        raise ValueError(f"max_chars must be an integer >= 1, got {max_chars!r}")
+    if isinstance(doc_index, bool) or not isinstance(doc_index, int):
+        raise ModelCorrectableError(f"doc_index must be an integer, got {doc_index!r}")
+    docs = reader.bundle.documents
+    if doc_index < 0 or doc_index >= len(docs):
+        raise ModelCorrectableError(
+            f"doc_index {doc_index} is out of range (bundle has {len(docs)} document(s))"
+        )
+    xhrs = docs[doc_index].captured_xhr
+    if isinstance(xhr_index, bool) or not isinstance(xhr_index, int):
+        raise ModelCorrectableError(f"xhr_index must be an integer, got {xhr_index!r}")
+    if xhr_index < 0 or xhr_index >= len(xhrs):
+        raise ModelCorrectableError(
+            f"xhr_index {xhr_index} is out of range (doc[{doc_index}] has {len(xhrs)} captured XHR)"
+        )
+
+    validated_range: tuple[int, int] | None = None
+    if text_range is not None:
+        if not isinstance(text_range, (tuple, list)) or len(text_range) != 2:
+            raise ModelCorrectableError("text_range must be a (start, end) pair of integers")
+        start, end = text_range
+        if (
+            isinstance(start, bool)
+            or isinstance(end, bool)
+            or not isinstance(start, int)
+            or not isinstance(end, int)
+        ):
+            raise ModelCorrectableError("text_range bounds must be integers (not booleans)")
+        if start < 0 or end < start:
+            raise ModelCorrectableError(
+                f"text_range must satisfy 0 <= start <= end, got ({start}, {end})"
+            )
+        if start > MAX_INSPECT_SERIALIZE_CHARS:
+            raise ModelCorrectableError(
+                f"text_range start {start} exceeds maximum inspectable offset of "
+                f"{MAX_INSPECT_SERIALIZE_CHARS}"
+            )
+        validated_range = (start, end)
+
+    xhr = xhrs[xhr_index]
+    raw = reader.read_bytes(xhr)
+    decoded = decode_snapshot_bytes(raw, content_type=xhr.content_type)
+    raw_snippet = (
+        decoded[validated_range[0] : validated_range[1]] if validated_range is not None else decoded
+    )
+    raw_chars = len(raw_snippet)
+    header = (
+        f"XHR[{xhr_index}] {xhr.method} {xhr.status_code} {xhr.url} "
+        f"({xhr.content_type}, {len(raw)} bytes)\n"
+    )
+    escaped_body = escape_untrusted_delimiters(raw_snippet)
+    capped_body, truncated = _truncate_with_marker(escaped_body, max_chars)
+    wrapped = wrap_untrusted_snapshot(escape_untrusted_delimiters(header) + capped_body)
+    return InspectResult(
+        content=wrapped,
+        raw_chars=raw_chars,
+        truncated=truncated,
+        match_count=None,
+    )
+
+
+def collect_captured_xhr_grounding_text(
+    reader: SnapshotReader,
+    *,
+    doc_index: int = 0,
+    max_chars: int = MAX_INITIAL_DOM_CHARS,
+) -> tuple[str, tuple[str, ...]]:
+    """Collect bounded plain text and valid HTTP URLs from ``captured_xhr`` for Canary grounding."""
+    docs = reader.bundle.documents
+    if doc_index < 0 or doc_index >= len(docs):
+        return "", ()
+    xhrs = docs[doc_index].captured_xhr
+    if not xhrs:
+        return "", ()
+
+    text_parts: list[str] = []
+    urls: list[str] = []
+    seen_urls: set[str] = set()
+    budget = max_chars
+    for xhr in xhrs:
+        if budget <= 0:
+            break
+        try:
+            raw = reader.read_bytes(xhr)
+            decoded = decode_snapshot_bytes(raw, content_type=xhr.content_type)
+        except OSError:
+            continue
+        snippet = decoded[:budget]
+        json_grounding: tuple[str, tuple[str, ...]] | None = None
+        if _is_json_content_type(xhr.content_type) or decoded.lstrip()[:1] in {"{", "["}:
+            json_grounding = _extract_json_grounding(
+                decoded,
+                base_url=xhr.url or docs[doc_index].url,
+                max_text_chars=budget,
+            )
+        if json_grounding is not None:
+            json_text, json_urls = json_grounding
+            for candidate in json_urls:
+                if candidate not in seen_urls:
+                    seen_urls.add(candidate)
+                    urls.append(candidate)
+            combined_norm = " ".join(f"{json_text} {snippet}".split())
+            if combined_norm:
+                piece = combined_norm[:budget]
+                text_parts.append(piece)
+                budget -= len(piece) + 1
+        else:
+            normalized = " ".join(snippet.split())
+            if normalized:
+                text_parts.append(normalized)
+                budget -= len(normalized) + 1
+        for match in _URL_IN_TEXT_RE.finditer(snippet):
+            candidate = match.group(0).rstrip(".,;:")
+            if candidate not in seen_urls and is_valid_http_url(candidate):
+                seen_urls.add(candidate)
+                urls.append(candidate)
+
+    return " ".join(text_parts)[:max_chars], tuple(urls)
 
 
 __all__ = [
@@ -970,9 +1308,13 @@ __all__ = [
     "DomParseCache",
     "InspectResult",
     "clean_html_for_agent",
+    "collect_captured_xhr_grounding_text",
     "decode_snapshot_bytes",
     "escape_untrusted_delimiters",
+    "format_captured_xhr_summary",
+    "inspect_captured_xhr",
     "inspect_snapshot",
+    "is_pdf_document",
     "load_and_clean_primary_document",
     "select_primary_content_subtree",
     "wrap_untrusted_snapshot",

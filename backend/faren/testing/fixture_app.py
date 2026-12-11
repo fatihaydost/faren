@@ -15,14 +15,14 @@ import asyncio
 import html
 import math
 import socket
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from typing import Literal, cast, get_args
 
 import uvicorn
-from fastapi import FastAPI, Response
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict
 
 FixtureMode = Literal[
@@ -33,6 +33,7 @@ FixtureMode = Literal[
     "v3_redesign",
     "v3_empty",
     "v3_keydrift",
+    "v3_spa_migration",
     "bulk_rotation",
     "fetch_error_403",
     "fetch_error_429",
@@ -50,6 +51,7 @@ HTML_FIXTURE_MODES: frozenset[str] = frozenset(
         "v3_redesign",
         "v3_empty",
         "v3_keydrift",
+        "v3_spa_migration",
         "bulk_rotation",
     }
 )
@@ -87,6 +89,16 @@ class FixtureServerHandle:
     host: str
     port: int
     base_url: str
+
+
+@dataclass(frozen=True, slots=True)
+class SSRFTrapHandle:
+    """Connection metadata and recorded request paths for a standalone SSRF trap server."""
+
+    host: str
+    port: int
+    base_url: str
+    hits: list[str]
 
 
 _V1_ANNOUNCEMENTS: tuple[FixtureAnnouncement, ...] = (
@@ -250,6 +262,7 @@ _ANNOUNCEMENTS_BY_MODE: dict[str, tuple[FixtureAnnouncement, ...]] = {
     "v3_redesign": _V1_ANNOUNCEMENTS,
     "v3_empty": (),
     "v3_keydrift": _V3_KEYDRIFT_ANNOUNCEMENTS,
+    "v3_spa_migration": _V1_ANNOUNCEMENTS,
     "bulk_rotation": _BULK_ROTATION_ANNOUNCEMENTS,
 }
 
@@ -328,6 +341,133 @@ def _render_redesign_row_html(item: FixtureAnnouncement) -> str:
     )
 
 
+def render_spa_fixture_html(*, api_path: str = "/api/spa-announcements") -> str:
+    """Render a client-side JavaScript SPA shell that loads announcements via XHR/fetch."""
+    escaped_api = html.escape(api_path, quote=True)
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n'
+        "  <head>\n"
+        '    <meta charset="utf-8">\n'
+        "    <title>Scholarship Announcements SPA</title>\n"
+        "  </head>\n"
+        "  <body>\n"
+        "    <main>\n"
+        "      <h1>Scholarship Announcements</h1>\n"
+        f'      <section id="spa-root" data-api="{escaped_api}">\n'
+        '        <p class="spa-loading">'
+        "Loading scholarship announcements (JavaScript required)...</p>\n"
+        "      </section>\n"
+        "    </main>\n"
+        "    <script>\n"
+        "      (async function () {\n"
+        '        const root = document.getElementById("spa-root");\n'
+        '        const apiPath = root.getAttribute("data-api") || "/api/spa-announcements";\n'
+        "        const resp = await fetch(apiPath);\n"
+        "        const data = await resp.json();\n"
+        '        root.innerHTML = "";\n'
+        "        for (const item of data.items || []) {\n"
+        '          const article = document.createElement("article");\n'
+        '          article.className = "announcement-card";\n'
+        '          article.setAttribute("data-id", item.id);\n'
+        '          const h3 = document.createElement("h3");\n'
+        '          h3.className = "announcement-title";\n'
+        '          const a = document.createElement("a");\n'
+        '          a.className = "announcement-link";\n'
+        '          a.setAttribute("href", item.url);\n'
+        "          a.textContent = item.title;\n"
+        "          h3.appendChild(a);\n"
+        '          const dl = document.createElement("span");\n'
+        '          dl.className = "announcement-deadline";\n'
+        "          dl.textContent = item.deadline;\n"
+        '          const st = document.createElement("span");\n'
+        '          st.className = "announcement-stipend";\n'
+        "          st.textContent = String(item.stipend);\n"
+        '          const vw = document.createElement("span");\n'
+        '          vw.className = "announcement-views";\n'
+        "          vw.textContent = item.views_text;\n"
+        "          article.append(h3, dl, st, vw);\n"
+        "          root.appendChild(article);\n"
+        "        }\n"
+        '        root.setAttribute("data-loaded", "true");\n'
+        "      })();\n"
+        "    </script>\n"
+        "  </body>\n"
+        "</html>\n"
+    )
+
+
+def _escape_pdf_text(text: str) -> str:
+    ascii_text = text.encode("ascii", errors="replace").decode("ascii")
+    return ascii_text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _build_minimal_pdf(lines: Sequence[str]) -> bytes:
+    """Build a minimal valid single-page PDF 1.4 document with pure Python (zero PDF libs)."""
+    stream_lines = ["BT", "/F1 10 Tf", "36 756 Td", "16 TL"]
+    for idx, line in enumerate(lines):
+        escaped = _escape_pdf_text(line)
+        if idx == 0:
+            stream_lines.append(f"({escaped}) Tj")
+        else:
+            stream_lines.append(f"T* ({escaped}) Tj")
+    stream_lines.append("ET")
+    stream_bytes = ("\n".join(stream_lines) + "\n").encode("ascii")
+
+    objects: list[bytes] = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        (
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n"
+        ),
+        b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        (
+            f"5 0 obj\n<< /Length {len(stream_bytes)} >>\nstream\n".encode("ascii")
+            + stream_bytes
+            + b"endstream\nendobj\n"
+        ),
+    ]
+
+    buf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets: list[int] = [0]
+    for obj in objects:
+        offsets.append(len(buf))
+        buf.extend(obj)
+
+    xref_offset = len(buf)
+    buf.extend(f"xref\n0 {len(offsets)}\n".encode("ascii"))
+    buf.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(
+        (
+            f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n"
+        ).encode("ascii")
+    )
+    return bytes(buf)
+
+
+def render_fixture_pdf(mode: FixtureMode) -> bytes:
+    """Render deterministic scholarship bulletin PDF bytes using pure Python (m2)."""
+    validated_mode = _validate_fixture_mode(mode)
+    if validated_mode not in HTML_FIXTURE_MODES:
+        raise ValueError(
+            f"Fixture mode {validated_mode!r} does not render PDF announcements; "
+            f"expected one of: {', '.join(sorted(HTML_FIXTURE_MODES))}"
+        )
+    items = _ANNOUNCEMENTS_BY_MODE.get(validated_mode, ())
+    lines = [
+        "Scholarship Announcements Bulletin",
+        "ID | Title | Deadline | Stipend | Views",
+    ]
+    for item in items:
+        lines.append(
+            f"{item.id} | {item.title} | {item.deadline} | {item.stipend} | {item.views_text}"
+        )
+    return _build_minimal_pdf(lines)
+
+
 def render_fixture_html(mode: FixtureMode) -> str:
     """Render deterministic HTML for any HTML-producing fixture mode without sockets."""
     validated_mode = _validate_fixture_mode(mode)
@@ -336,6 +476,9 @@ def render_fixture_html(mode: FixtureMode) -> str:
             f"Fixture mode {validated_mode!r} does not render HTML announcements; "
             f"expected one of: {', '.join(sorted(HTML_FIXTURE_MODES))}"
         )
+
+    if validated_mode == "v3_spa_migration":
+        return render_spa_fixture_html(api_path="/api/spa-announcements")
 
     if validated_mode == "v3_redesign":
         rendered_rows = "\n".join(
@@ -492,6 +635,66 @@ def create_fixture_app(
         app.state.fixture_mode = payload.mode
         return FixtureModeState(mode=payload.mode)
 
+    @app.get("/announcements.pdf")
+    async def get_announcements_pdf() -> Response:
+        current_mode = cast(FixtureMode, app.state.fixture_mode)
+        error_response = await _build_error_or_redirect_response(
+            current_mode,
+            delay_s=cast(float, app.state.timeout_delay_s),
+            shutdown_event=cast(asyncio.Event | None, app.state.shutdown_event),
+        )
+        if error_response is not None:
+            return error_response
+        return Response(
+            content=render_fixture_pdf(current_mode),
+            status_code=200,
+            media_type="application/pdf",
+        )
+
+    @app.get("/spa-announcements")
+    async def get_spa_announcements() -> Response:
+        current_mode = cast(FixtureMode, app.state.fixture_mode)
+        error_response = await _build_error_or_redirect_response(
+            current_mode,
+            delay_s=cast(float, app.state.timeout_delay_s),
+            shutdown_event=cast(asyncio.Event | None, app.state.shutdown_event),
+        )
+        if error_response is not None:
+            return error_response
+        return HTMLResponse(
+            content=render_spa_fixture_html(api_path="/api/spa-announcements"),
+            status_code=200,
+        )
+
+    @app.get("/api/spa-announcements")
+    async def get_api_spa_announcements() -> Response:
+        current_mode = cast(FixtureMode, app.state.fixture_mode)
+        error_response = await _build_error_or_redirect_response(
+            current_mode,
+            delay_s=cast(float, app.state.timeout_delay_s),
+            shutdown_event=cast(asyncio.Event | None, app.state.shutdown_event),
+        )
+        if error_response is not None:
+            return error_response
+        items = _ANNOUNCEMENTS_BY_MODE.get(current_mode, ())
+        return JSONResponse(
+            content={
+                "mode": current_mode,
+                "items": [
+                    {
+                        "id": item.id,
+                        "title": item.title,
+                        "deadline": item.deadline,
+                        "stipend": item.stipend,
+                        "views_text": item.views_text,
+                        "url": f"/announcements/{item.id}",
+                    }
+                    for item in items
+                ],
+            },
+            status_code=200,
+        )
+
     @app.get("/announcements")
     async def get_announcements() -> Response:
         current_mode = cast(FixtureMode, app.state.fixture_mode)
@@ -617,6 +820,76 @@ async def start_fixture_server(
             sock.close()
 
 
+@asynccontextmanager
+async def start_ssrf_trap_server(
+    host: str = "127.0.0.1",
+    port: int = 0,
+) -> AsyncIterator[SSRFTrapHandle]:
+    """Run a standalone loopback SSRF trap server on a separate port recording every hit."""
+    normalized_host = _validate_loopback_host(host)
+    validated_port = _validate_bind_port(port)
+    hits: list[str] = []
+
+    trap_app = FastAPI(title="Faren SSRF Trap", docs_url=None, redoc_url=None)
+
+    @trap_app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "DELETE", "HEAD"])
+    async def trap_any(full_path: str, request: Request) -> Response:
+        hits.append(f"{request.method} /{full_path}")
+        return PlainTextResponse("SSRF_TRAP_HIT", status_code=200)
+
+    sock, bind_ip, actual_port = _bind_loopback_socket(normalized_host, validated_port)
+    base_url = (
+        f"http://[::1]:{actual_port}"
+        if normalized_host == "::1"
+        else f"http://{normalized_host}:{actual_port}"
+    )
+
+    config = uvicorn.Config(
+        app=trap_app,
+        host=bind_ip,
+        port=actual_port,
+        log_level="error",
+        access_log=False,
+        lifespan="on",
+        timeout_graceful_shutdown=1,
+    )
+    server = _NoSignalUvicornServer(config)
+    serve_task = asyncio.create_task(server.serve(sockets=[sock]))
+
+    try:
+        deadline = asyncio.get_running_loop().time() + _STARTUP_TIMEOUT_S
+        while not server.started:
+            if serve_task.done():
+                serve_task.result()
+                raise RuntimeError("SSRF trap server exited before starting")
+            if asyncio.get_running_loop().time() > deadline:
+                raise TimeoutError(f"Timed out waiting for SSRF trap server on {base_url}")
+            await asyncio.sleep(0.01)
+
+        yield SSRFTrapHandle(
+            host=normalized_host,
+            port=actual_port,
+            base_url=base_url,
+            hits=hits,
+        )
+    finally:
+        server.should_exit = True
+        try:
+            if not serve_task.done():
+                try:
+                    await asyncio.wait_for(serve_task, timeout=_SHUTDOWN_TIMEOUT_S)
+                except TimeoutError:
+                    server.force_exit = True
+                    serve_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await serve_task
+            else:
+                with suppress(Exception):
+                    serve_task.result()
+        finally:
+            sock.close()
+
+
 __all__ = [
     "DEFAULT_TIMEOUT_DELAY_S",
     "FIXTURE_LOOPBACK_HOSTS",
@@ -625,9 +898,13 @@ __all__ = [
     "FixtureModeState",
     "FixtureServerHandle",
     "HTML_FIXTURE_MODES",
+    "SSRFTrapHandle",
     "SSRF_REDIRECT_TARGET",
     "VALID_FIXTURE_MODES",
     "create_fixture_app",
     "render_fixture_html",
+    "render_fixture_pdf",
+    "render_spa_fixture_html",
     "start_fixture_server",
+    "start_ssrf_trap_server",
 ]
