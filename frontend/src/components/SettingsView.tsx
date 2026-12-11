@@ -33,12 +33,20 @@ import {
   AlertTriangleIcon,
   CheckCircleIcon,
   KeyIcon,
+  PlugIcon,
   PlusIcon,
   ShieldCheckIcon,
   SlidersIcon,
 } from "./Icons";
+import { McpServersTab } from "./McpServersTab";
 
-type SettingsTab = "secrets" | "models";
+type SettingsTab = "secrets" | "models" | "mcp";
+
+const SETTINGS_TAB_ORDER: readonly SettingsTab[] = [
+  "secrets",
+  "models",
+  "mcp",
+];
 
 export interface SettingsViewProps {
   readonly now?: Date;
@@ -65,13 +73,14 @@ function getRoleLabel(role: RoleName, locale: Locale): string {
 }
 
 function getSecretKindLabel(kind: SecretKind, locale: Locale): string {
-  return kind === "cookie"
-    ? locale === "en"
-      ? "Cookie"
-      : "Çerez (Cookie)"
-    : locale === "en"
-      ? "HTTP Header"
-      : "HTTP Başlığı";
+  switch (kind) {
+    case "cookie":
+      return locale === "en" ? "Cookie" : "Çerez (Cookie)";
+    case "mcp_token":
+      return locale === "en" ? "MCP Token" : "MCP Belirteci";
+    case "header":
+      return locale === "en" ? "HTTP Header" : "HTTP Başlığı";
+  }
 }
 
 function parseDomainsInput(raw: string): string[] {
@@ -93,6 +102,7 @@ export function SettingsView({ now }: SettingsViewProps) {
   const roleSelectId = useId();
   const tabSecretsRef = useRef<HTMLButtonElement | null>(null);
   const tabModelsRef = useRef<HTMLButtonElement | null>(null);
+  const tabMcpRef = useRef<HTMLButtonElement | null>(null);
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("secrets");
 
@@ -429,18 +439,23 @@ export function SettingsView({ now }: SettingsViewProps) {
       event.key === "End"
     ) {
       event.preventDefault();
+      const currentIdx = SETTINGS_TAB_ORDER.indexOf(activeTab);
       const next: SettingsTab =
         event.key === "Home"
           ? "secrets"
           : event.key === "End"
-            ? "models"
-            : activeTab === "secrets"
-              ? "models"
-              : "secrets";
+            ? "mcp"
+            : event.key === "ArrowRight"
+              ? SETTINGS_TAB_ORDER[(currentIdx + 1) % SETTINGS_TAB_ORDER.length]!
+              : SETTINGS_TAB_ORDER[
+                  (currentIdx - 1 + SETTINGS_TAB_ORDER.length) %
+                    SETTINGS_TAB_ORDER.length
+                ]!;
       setActiveTab(next);
       const refMap: Record<SettingsTab, RefObject<HTMLButtonElement | null>> = {
         secrets: tabSecretsRef,
         models: tabModelsRef,
+        mcp: tabMcpRef,
       };
       refMap[next].current?.focus();
     }
@@ -457,8 +472,8 @@ export function SettingsView({ now }: SettingsViewProps) {
           <h1 id={headingId}>{tx("Ayarlar", "Settings")}</h1>
           <p className="settings-subtitle">
             {tx(
-              "Şifreli kaynak kimlik bilgileri, model sırası ve çalışma alanı token kullanımı.",
-              "Encrypted source credentials, model failover order, and workspace token usage.",
+              "Şifreli kimlik bilgileri, model sırası, MCP sunucuları ve çalışma alanı token kullanımı.",
+              "Encrypted credentials, model failover order, MCP servers, and workspace token usage.",
             )}
           </p>
         </div>
@@ -499,6 +514,22 @@ export function SettingsView({ now }: SettingsViewProps) {
         >
           <SlidersIcon />
           <span>{tx("Modeller", "Models")}</span>
+        </button>
+
+        <button
+          ref={tabMcpRef}
+          id="settings-tab-mcp"
+          type="button"
+          role="tab"
+          className="tab"
+          aria-selected={activeTab === "mcp"}
+          aria-controls="settings-panel-mcp"
+          tabIndex={activeTab === "mcp" ? 0 : -1}
+          onClick={() => setActiveTab("mcp")}
+          onKeyDown={handleTabKeyDown}
+        >
+          <PlugIcon />
+          <span>{tx("MCP Sunucuları", "MCP Servers")}</span>
         </button>
       </div>
 
@@ -587,6 +618,9 @@ export function SettingsView({ now }: SettingsViewProps) {
                     </option>
                     <option value="cookie">
                       {getSecretKindLabel("cookie", locale)}
+                    </option>
+                    <option value="mcp_token">
+                      {getSecretKindLabel("mcp_token", locale)}
                     </option>
                   </select>
                 </div>
@@ -684,6 +718,18 @@ export function SettingsView({ now }: SettingsViewProps) {
                                 `${formatCount(item.referenced_by_source_ids?.length ?? 0, locale)} ${(item.referenced_by_source_ids?.length ?? 0) === 1 ? "source" : "sources"}`,
                               )}
                             </span>
+                            {(item.referenced_by_mcp_server_ids?.length ?? 0) >
+                            0 ? (
+                              <span
+                                className="xray-chip num"
+                                data-secret-mcp-refs={item.name}
+                              >
+                                {tx(
+                                  `${formatCount(item.referenced_by_mcp_server_ids?.length ?? 0, locale)} MCP`,
+                                  `${formatCount(item.referenced_by_mcp_server_ids?.length ?? 0, locale)} MCP`,
+                                )}
+                              </span>
+                            ) : null}
                           </div>
                           <time
                             className="xray-time num"
@@ -1184,6 +1230,23 @@ export function SettingsView({ now }: SettingsViewProps) {
               )}
             </section>
           </div>
+        ) : null}
+      </div>
+
+      <div
+        id="settings-panel-mcp"
+        role="tabpanel"
+        aria-labelledby="settings-tab-mcp"
+        tabIndex={activeTab === "mcp" ? 0 : -1}
+        className="tabpanel"
+        hidden={activeTab !== "mcp"}
+      >
+        {activeTab === "mcp" ? (
+          <McpServersTab
+            secrets={secrets}
+            onSecretsMutated={loadSecrets}
+            now={now}
+          />
         ) : null}
       </div>
     </section>

@@ -879,14 +879,22 @@ export function SpecHistoryPanel({
                 <button
                   type="button"
                   className="btn quiet"
-                  disabled={fetchTier === "browser" || secrets.length === 0}
+                  disabled={
+                    fetchTier === "browser" ||
+                    secrets.filter(
+                      (sec) => sec.kind === "header" || sec.kind === "cookie",
+                    ).length === 0
+                  }
                   onClick={() => {
+                    const tier1Secrets = secrets.filter(
+                      (sec) => sec.kind === "header" || sec.kind === "cookie",
+                    );
                     setBindings((prev) => [
                       ...prev,
                       {
                         id: nextBindingId,
                         headerName: "Authorization",
-                        secretName: secrets[0]?.name ?? "",
+                        secretName: tier1Secrets[0]?.name ?? "",
                       },
                     ]);
                     setNextBindingId((n) => n + 1);
@@ -907,7 +915,9 @@ export function SpecHistoryPanel({
                 </p>
               ) : bindings.length === 0 ? (
                 <p className="xray-helper-text">
-                  {secrets.length === 0
+                  {secrets.filter(
+                    (sec) => sec.kind === "header" || sec.kind === "cookie",
+                  ).length === 0
                     ? tx(
                         "Henüz kayıtlı gizli anahtar yok (Ayarlar → Gizli Anahtarlar).",
                         "No secrets configured yet (add one under Settings → Secrets).",
@@ -958,11 +968,16 @@ export function SpecHistoryPanel({
                         <option value="">
                           {tx("Anahtar seçin", "Select secret")}
                         </option>
-                        {secrets.map((sec) => (
-                          <option key={sec.name} value={sec.name}>
-                            {sec.name} ({sec.allowed_domains.join(", ")})
-                          </option>
-                        ))}
+                        {secrets
+                          .filter(
+                            (sec) =>
+                              sec.kind === "header" || sec.kind === "cookie",
+                          )
+                          .map((sec) => (
+                            <option key={sec.name} value={sec.name}>
+                              {sec.name} ({sec.allowed_domains.join(", ")})
+                            </option>
+                          ))}
                       </select>
                       <button
                         type="button"
