@@ -1200,7 +1200,7 @@ describe("StateBanner", () => {
     );
     expect(confirmRegion).not.toBeNull();
     expect(confirmRegion).toHaveTextContent(
-      "Eski kayıtlar arşivlenir ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez.",
+      "Eski kayıtlar arşivlenir (Kalkanlar filtresi altında görünmeye devam eder) ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez.",
     );
 
     // Cancel closes confirmation panel without invoking onRebaseline

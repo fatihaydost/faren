@@ -105,6 +105,7 @@ EXPECTED_SSE_EVENT_TYPES: tuple[str, ...] = (
     "repair.started",
     "repair.completed",
     "analyst.completed",
+    "spec.updated",
     "run.finished",
 )
 
@@ -764,7 +765,7 @@ def test_sse_event_rejects_unknown_type_wrong_version_and_invalid_ulid() -> None
     union_schema = TypeAdapter(SSEEvent).json_schema(mode="serialization")
     assert union_schema["discriminator"]["propertyName"] == "type"
     assert set(union_schema["discriminator"]["mapping"].keys()) == set(EXPECTED_SSE_EVENT_TYPES)
-    assert len(union_schema["oneOf"]) == 12
+    assert len(union_schema["oneOf"]) == len(EXPECTED_SSE_EVENT_TYPES)
 
 
 def test_m1_api_dtos_freeze_and_validate_contracts() -> None:

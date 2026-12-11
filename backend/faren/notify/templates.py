@@ -1,4 +1,4 @@
-"""Host-templated Turkish brief fallback, URL sanitization, and Web alert rendering (C5, D1, n4)."""
+"""Host-templated TR/EN brief fallback, URL sanitization, and Web alert rendering (C5, D1, I4)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote
 
 from faren.llm.redaction import redact_secrets
@@ -21,6 +21,8 @@ from faren.radar.models import (
 from faren.records.models import KEY_SEPARATOR, RecordSchema
 from faren.time import validate_utc_datetime
 from faren.urls import is_safe_clickable_http_url
+
+Locale = Literal["tr", "en"]
 
 MAX_RECORD_DISPLAY_TITLE_LENGTH: int = 140
 MAX_ALERT_LINKS: int = 10
@@ -47,6 +49,21 @@ _URL_LIKE_RE: re.Pattern[str] = re.compile(
     r"|(?<![A-Za-z0-9_-])www\.\S++"
     r")"
 )
+
+
+def _validate_locale(locale: str) -> Locale:
+    if locale == "tr":
+        return "tr"
+    if locale == "en":
+        return "en"
+    raise ValueError(f"Unsupported locale {locale!r}; expected 'tr' or 'en'")
+
+
+def _format_overflow_phrase(overflow_count: int, *, locale: Locale = "tr") -> str:
+    if locale == "en":
+        unit = "change" if overflow_count == 1 else "changes"
+        return f"+{overflow_count} more {unit}"
+    return f"+{overflow_count} değişiklik daha"
 
 
 def _strip_invisible_and_control_chars(text: str) -> str:
@@ -136,8 +153,11 @@ def extract_record_display_title(
     data: Mapping[str, Any],
     record_key: str,
     schema: RecordSchema | None = None,
+    *,
+    locale: Locale = "tr",
 ) -> str:
     """Resolve a calm, single-line (<= 140 chars), URL-free display title for a record."""
+    resolved_locale = _validate_locale(locale)
     for key in _TITLE_KEYS:
         candidate = data.get(key)
         if isinstance(candidate, str):
@@ -174,7 +194,7 @@ def extract_record_display_title(
     cleaned_key = strip_url_like_text(formatted_key)
     if cleaned_key:
         return _truncate(cleaned_key, MAX_RECORD_DISPLAY_TITLE_LENGTH)
-    return "Kayıt"
+    return "Record" if resolved_locale == "en" else "Kayıt"
 
 
 def _extract_non_negative_int(mapping: Mapping[str, Any], *keys: str) -> int | None:
@@ -203,6 +223,7 @@ def _build_changed_reason(
     *,
     schema: RecordSchema | None,
     secrets: Sequence[str],
+    locale: Locale = "tr",
 ) -> str:
     field_map = schema.field_map() if schema is not None else {}
     labels: list[str] = []
@@ -215,14 +236,35 @@ def _build_changed_reason(
         if cleaned and cleaned not in labels:
             labels.append(cleaned)
     if not labels:
-        return "Alan güncellendi"
+        return "Field updated" if locale == "en" else "Alan güncellendi"
     shown = labels[:5]
     suffix = f" (+{len(labels) - len(shown)})" if len(labels) > len(shown) else ""
+    if locale == "en":
+        prefix = "Field updated" if len(labels) == 1 else "Fields updated"
+        return f"{prefix}: {', '.join(shown)}{suffix}"
     return f"Alan güncellendi: {', '.join(shown)}{suffix}"
 
 
-def _format_record_count_phrase(new_count: int, changed_count: int, gone_count: int) -> str:
+def _format_record_count_phrase(
+    new_count: int,
+    changed_count: int,
+    gone_count: int,
+    *,
+    locale: Locale = "tr",
+) -> str:
     parts: list[str] = []
+    if locale == "en":
+        if new_count > 0:
+            unit = "new record" if new_count == 1 else "new records"
+            parts.append(f"{new_count} {unit}")
+        if changed_count > 0:
+            unit = "updated record" if changed_count == 1 else "updated records"
+            parts.append(f"{changed_count} {unit}")
+        if gone_count > 0:
+            unit = "removed record" if gone_count == 1 else "removed records"
+            parts.append(f"{gone_count} {unit}")
+        return ", ".join(parts)
+
     if new_count > 0:
         parts.append(f"{new_count} yeni kayıt")
     if changed_count > 0:
@@ -240,8 +282,11 @@ def build_fallback_host_brief(
     schemas: Mapping[str, RecordSchema] | None = None,
     radar_name: str | None = None,
     secrets: Sequence[str] = (),
+    locale: Locale = "tr",
 ) -> tuple[str, str, list[ItemScore]]:
-    """Build a deterministic calm Turkish brief and verified item list without an LLM (C5, D1)."""
+    """Build a deterministic calm brief (TR/EN) and verified item list without an LLM (C5, D1)."""
+    resolved_locale = _validate_locale(locale)
+    is_en = resolved_locale == "en"
     clean_radar = _clean_text(radar_name, secrets=secrets, max_length=120) if radar_name else ""
 
     def _source_label(source_id: str) -> str:
@@ -250,22 +295,30 @@ def build_fallback_host_brief(
         if cleaned:
             return cleaned
         fallback = _clean_text(source_id, secrets=secrets, max_length=80)
-        return fallback or "Kaynak"
+        return fallback or ("Source" if is_en else "Kaynak")
 
     actionable = [
         event for event in events if not event.quarantined and event.kind in _ACTIONABLE_KINDS
     ]
     if not actionable:
+        default_multi_scope = "Sources" if is_en else "Kaynaklar"
         scope = clean_radar or (
-            _source_label(next(iter(source_names))) if len(source_names) == 1 else "Kaynaklar"
+            _source_label(next(iter(source_names)))
+            if len(source_names) == 1
+            else default_multi_scope
         )
+        no_changes_label = "No changes detected" if is_en else "Değişiklik bulunamadı"
         headline = _clean_text(
-            f"{scope}: Değişiklik bulunamadı",
+            f"{scope}: {no_changes_label}",
             secrets=secrets,
             max_length=MAX_HEADLINE_LENGTH,
         )
-        summary = "İzlenen kaynaklarda doğrulanmış bir değişiklik tespit edilmedi."
-        return headline or "Değişiklik bulunamadı", summary, []
+        summary = (
+            "No confirmed changes were detected across monitored sources."
+            if is_en
+            else "İzlenen kaynaklarda doğrulanmış bir değişiklik tespit edilmedi."
+        )
+        return headline or no_changes_label, summary, []
 
     contributing_source_ids: list[str] = []
     seen_sources: set[str] = set()
@@ -288,20 +341,20 @@ def build_fallback_host_brief(
         raw_record_events,
         key=lambda evt: _EVENT_SORT_RANK.get(evt.kind, 9),
     )
-    deduped_record_events: list[ChangeEvent] = []
+    deduped_record_events: list[tuple[ChangeEvent, str]] = []
     seen_record_keys: set[tuple[str, str]] = set()
     for event in ordered_record_events:
-        assert event.record_key is not None
-        pair = (event.source_id, event.record_key)
+        record_key = event.record_key
+        if record_key is None:
+            continue
+        pair = (event.source_id, record_key)
         if pair in seen_record_keys:
             continue
         seen_record_keys.add(pair)
-        deduped_record_events.append(event)
+        deduped_record_events.append((event, record_key))
 
     items: list[ItemScore] = []
-    for event in deduped_record_events[:MAX_ANALYST_ITEMS_FOR_LLM]:
-        assert event.record_key is not None
-        record_key = event.record_key
+    for event, record_key in deduped_record_events[:MAX_ANALYST_ITEMS_FOR_LLM]:
         schema = schemas.get(event.source_id) if schemas is not None else None
         record_data = record_lookup.get((event.source_id, record_key))
         if record_data is None:
@@ -312,7 +365,12 @@ def build_fallback_host_brief(
             else:
                 record_data = {}
 
-        raw_title = extract_record_display_title(record_data, record_key, schema=schema)
+        raw_title = extract_record_display_title(
+            record_data,
+            record_key,
+            schema=schema,
+            locale=resolved_locale,
+        )
         title = _clean_text(raw_title, secrets=secrets, max_length=MAX_RECORD_DISPLAY_TITLE_LENGTH)
         if not title:
             fallback_key = _clean_text(
@@ -320,7 +378,7 @@ def build_fallback_host_brief(
                 secrets=secrets,
                 max_length=MAX_RECORD_DISPLAY_TITLE_LENGTH,
             )
-            title = fallback_key or "Kayıt"
+            title = fallback_key or ("Record" if is_en else "Kayıt")
 
         verified_url = extract_verified_record_url(record_data, schema=schema)
         if verified_url is not None and not _is_secret_free_url(verified_url, secrets):
@@ -331,18 +389,23 @@ def build_fallback_host_brief(
         if event.kind == "new":
             priority = "medium"
             score = 0.65
-            reason = "Yeni kayıt eklendi"
+            reason = "New record added" if is_en else "Yeni kayıt eklendi"
         elif event.kind == "changed":
             priority = "medium"
             score = 0.65
-            reason = _build_changed_reason(event.changed_fields, schema=schema, secrets=secrets)
+            reason = _build_changed_reason(
+                event.changed_fields,
+                schema=schema,
+                secrets=secrets,
+                locale=resolved_locale,
+            )
         else:
             priority = "low"
             score = 0.4
-            reason = "Kayıt listeden kalktı"
+            reason = "Record removed from listing" if is_en else "Kayıt listeden kalktı"
 
         clean_reason = _clean_text(reason, secrets=secrets, max_length=240) or (
-            "Değişiklik tespit edildi"
+            "Change detected" if is_en else "Değişiklik tespit edildi"
         )
         items.append(
             ItemScore(
@@ -358,10 +421,15 @@ def build_fallback_host_brief(
         )
 
     overflow_count = max(0, len(deduped_record_events) - len(items))
-    new_count = sum(1 for evt in deduped_record_events if evt.kind == "new")
-    changed_count = sum(1 for evt in deduped_record_events if evt.kind == "changed")
-    gone_count = sum(1 for evt in deduped_record_events if evt.kind == "gone")
-    record_phrase = _format_record_count_phrase(new_count, changed_count, gone_count)
+    new_count = sum(1 for evt, _ in deduped_record_events if evt.kind == "new")
+    changed_count = sum(1 for evt, _ in deduped_record_events if evt.kind == "changed")
+    gone_count = sum(1 for evt, _ in deduped_record_events if evt.kind == "gone")
+    record_phrase = _format_record_count_phrase(
+        new_count,
+        changed_count,
+        gone_count,
+        locale=resolved_locale,
+    )
 
     # Aggregate bulk_summary details.
     any_bulk_counts = False
@@ -377,20 +445,37 @@ def build_fallback_host_brief(
             bulk_new_total += b_new
             bulk_changed_total += b_changed
             bulk_gone_total += b_gone
-            bulk_sentences.append(
-                f"{src_name} kaynağında toplu liste güncellendi "
-                f"({b_new} yeni, {b_changed} değişti, {b_gone} kalktı)."
-            )
+            if is_en:
+                bulk_sentences.append(
+                    f"Bulk list update on {src_name} "
+                    f"({b_new} new, {b_changed} changed, {b_gone} removed)."
+                )
+            else:
+                bulk_sentences.append(
+                    f"{src_name} kaynağında toplu liste güncellendi "
+                    f"({b_new} yeni, {b_changed} değişti, {b_gone} kalktı)."
+                )
         else:
-            bulk_sentences.append(f"{src_name} kaynağında toplu liste güncellendi.")
+            if is_en:
+                bulk_sentences.append(f"Bulk list update on {src_name}.")
+            else:
+                bulk_sentences.append(f"{src_name} kaynağında toplu liste güncellendi.")
 
     if bulk_events:
-        bulk_headline_part = (
-            f"Toplu liste güncellendi: {bulk_new_total} yeni, "
-            f"{bulk_changed_total} değişti, {bulk_gone_total} kalktı"
-            if any_bulk_counts
-            else "Toplu liste güncellendi"
-        )
+        if is_en:
+            bulk_headline_part = (
+                f"Bulk list updated: {bulk_new_total} new, "
+                f"{bulk_changed_total} changed, {bulk_gone_total} removed"
+                if any_bulk_counts
+                else "Bulk list updated"
+            )
+        else:
+            bulk_headline_part = (
+                f"Toplu liste güncellendi: {bulk_new_total} yeni, "
+                f"{bulk_changed_total} değişti, {bulk_gone_total} kalktı"
+                if any_bulk_counts
+                else "Toplu liste güncellendi"
+            )
     else:
         bulk_headline_part = ""
 
@@ -408,7 +493,10 @@ def build_fallback_host_brief(
         )
     elif deduped_record_events and not bulk_events:
         if is_multi_source:
-            body_part = f"{len(contributing_source_ids)} kaynakta {record_phrase}"
+            if is_en:
+                body_part = f"{record_phrase} across {len(contributing_source_ids)} sources"
+            else:
+                body_part = f"{len(contributing_source_ids)} kaynakta {record_phrase}"
             raw_headline = f"{scope_prefix}: {body_part}" if scope_prefix else body_part
         else:
             raw_headline = f"{scope_prefix}: {record_phrase}"
@@ -419,14 +507,17 @@ def build_fallback_host_brief(
     summary_sentences: list[str] = []
     if bulk_sentences:
         if clean_radar:
-            summary_sentences.append(f"{clean_radar} kapsamında " + " ".join(bulk_sentences))
+            if is_en:
+                summary_sentences.append(f"In {clean_radar}: " + " ".join(bulk_sentences))
+            else:
+                summary_sentences.append(f"{clean_radar} kapsamında " + " ".join(bulk_sentences))
         else:
             summary_sentences.extend(bulk_sentences)
 
     if deduped_record_events:
         record_source_ids: list[str] = []
         seen_record_sources: set[str] = set()
-        for evt in deduped_record_events:
+        for evt, _ in deduped_record_events:
             if evt.source_id not in seen_record_sources:
                 seen_record_sources.add(evt.source_id)
                 record_source_ids.append(evt.source_id)
@@ -434,46 +525,78 @@ def build_fallback_host_brief(
 
         if len(record_source_ids) > 1:
             names_joined = ", ".join(record_source_labels[:6])
-            extra_sources = (
-                f" ve {len(record_source_labels) - 6} kaynak daha"
-                if len(record_source_labels) > 6
-                else ""
-            )
-            if clean_radar:
-                summary_sentences.append(
-                    f"{clean_radar} kapsamındaki {len(record_source_ids)} kaynakta "
-                    f"({names_joined}{extra_sources}) {record_phrase} tespit edildi."
+            extra_count = len(record_source_labels) - 6
+            if is_en:
+                extra_sources = (
+                    f" and {extra_count} more {'source' if extra_count == 1 else 'sources'}"
+                    if extra_count > 0
+                    else ""
                 )
+                if clean_radar:
+                    summary_sentences.append(
+                        f"Detected {record_phrase} across {len(record_source_ids)} sources "
+                        f"in {clean_radar} ({names_joined}{extra_sources})."
+                    )
+                else:
+                    summary_sentences.append(
+                        f"Detected {record_phrase} across {len(record_source_ids)} sources "
+                        f"({names_joined}{extra_sources})."
+                    )
             else:
-                summary_sentences.append(
-                    f"{len(record_source_ids)} kaynakta ({names_joined}{extra_sources}) "
-                    f"{record_phrase} tespit edildi."
-                )
+                extra_sources = f" ve {extra_count} kaynak daha" if extra_count > 0 else ""
+                if clean_radar:
+                    summary_sentences.append(
+                        f"{clean_radar} kapsamındaki {len(record_source_ids)} kaynakta "
+                        f"({names_joined}{extra_sources}) {record_phrase} tespit edildi."
+                    )
+                else:
+                    summary_sentences.append(
+                        f"{len(record_source_ids)} kaynakta ({names_joined}{extra_sources}) "
+                        f"{record_phrase} tespit edildi."
+                    )
         else:
             src_name = record_source_labels[0]
-            if clean_radar:
-                summary_sentences.append(
-                    f"{clean_radar} kapsamındaki {src_name} kaynağında {record_phrase} "
-                    "tespit edildi."
-                )
+            if is_en:
+                if clean_radar:
+                    summary_sentences.append(
+                        f"Detected {record_phrase} on {src_name} in {clean_radar}."
+                    )
+                else:
+                    summary_sentences.append(f"Detected {record_phrase} on {src_name}.")
             else:
-                summary_sentences.append(f"{src_name} kaynağında {record_phrase} tespit edildi.")
+                if clean_radar:
+                    summary_sentences.append(
+                        f"{clean_radar} kapsamındaki {src_name} kaynağında {record_phrase} "
+                        "tespit edildi."
+                    )
+                else:
+                    summary_sentences.append(
+                        f"{src_name} kaynağında {record_phrase} tespit edildi."
+                    )
 
         sample_titles = [item.title for item in items[:3]]
         if sample_titles:
-            summary_sentences.append(f"Öne çıkanlar: {', '.join(sample_titles)}.")
+            if is_en:
+                summary_sentences.append(f"Highlights: {', '.join(sample_titles)}.")
+            else:
+                summary_sentences.append(f"Öne çıkanlar: {', '.join(sample_titles)}.")
 
     if overflow_count > 0:
-        summary_sentences.append(f"+{overflow_count} değişiklik daha.")
+        summary_sentences.append(
+            f"{_format_overflow_phrase(overflow_count, locale=resolved_locale)}."
+        )
 
+    default_headline = "Change summary" if is_en else "Değişiklik özeti"
+    default_summary = (
+        "Confirmed changes were detected across monitored sources."
+        if is_en
+        else "İzlenen kaynaklarda doğrulanmış değişiklik tespit edildi."
+    )
     headline = (
         _clean_text(raw_headline, secrets=secrets, max_length=MAX_HEADLINE_LENGTH)
-        or "Değişiklik özeti"
+        or default_headline
     )
-    summary = (
-        _clean_text(" ".join(summary_sentences), secrets=secrets)
-        or "İzlenen kaynaklarda doğrulanmış değişiklik tespit edildi."
-    )
+    summary = _clean_text(" ".join(summary_sentences), secrets=secrets) or default_summary
     return headline, summary, items
 
 
@@ -492,8 +615,11 @@ def render_web_alert_from_brief(
     probation_badge: str | None = None,
     created_at: datetime | None = None,
     secrets: Sequence[str] = (),
+    locale: Locale = "tr",
 ) -> WebAlert:
     """Render a host-templated ``WebAlert`` with verified links and secret/URL scrubbing."""
+    resolved_locale = _validate_locale(locale)
+    is_en = resolved_locale == "en"
     resolved_created_at = (
         validate_utc_datetime(created_at) if created_at is not None else datetime.now(UTC)
     )
@@ -510,15 +636,25 @@ def render_web_alert_from_brief(
 
     title = _clean_text(headline, secrets=secrets, max_length=MAX_HEADLINE_LENGTH)
     if not title:
-        title = f"{scope_label}: Değişiklik özeti" if scope_label else "Değişiklik özeti"
+        if is_en:
+            title = f"{scope_label}: Change summary" if scope_label else "Change summary"
+        else:
+            title = f"{scope_label}: Değişiklik özeti" if scope_label else "Değişiklik özeti"
 
     body = _clean_text(summary, secrets=secrets)
     if not body:
-        body = (
-            f"{scope_label} için doğrulanmış değişiklikler kaydedildi."
-            if scope_label
-            else "İzlenen kaynaklarda doğrulanmış değişiklik tespit edildi."
-        )
+        if is_en:
+            body = (
+                f"Confirmed changes were recorded for {scope_label}."
+                if scope_label
+                else "Confirmed changes were detected across monitored sources."
+            )
+        else:
+            body = (
+                f"{scope_label} için doğrulanmış değişiklikler kaydedildi."
+                if scope_label
+                else "İzlenen kaynaklarda doğrulanmış değişiklik tespit edildi."
+            )
 
     links: list[AlertLink] = []
     seen_links: set[tuple[str, str, str]] = set()
@@ -546,7 +682,7 @@ def render_web_alert_from_brief(
                 secrets=secrets,
                 max_length=MAX_ALERT_LINK_LABEL_LENGTH,
             )
-            label = fallback_label or "Kaydı aç"
+            label = fallback_label or ("Open record" if is_en else "Kaydı aç")
 
         links.append(
             AlertLink(
@@ -583,6 +719,7 @@ __all__ = [
     "MAX_ALERT_LINKS",
     "MAX_HEADLINE_LENGTH",
     "MAX_RECORD_DISPLAY_TITLE_LENGTH",
+    "Locale",
     "build_fallback_host_brief",
     "extract_record_display_title",
     "extract_verified_record_url",

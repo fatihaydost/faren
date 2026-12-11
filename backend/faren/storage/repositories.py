@@ -22,6 +22,7 @@ from typing import Any, Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
+from faren.ids import new_ulid
 from faren.radar.models import (
     ChangeEvent,
     ChangeKind,
@@ -62,6 +63,15 @@ RadarStatus = Literal["active", "paused"]
 BriefStatus = Literal["pending", "ok", "fallback_host"]
 AlertSeverity = Literal["high", "medium", "low"]
 FeedbackVote = Literal["up", "down"]
+AuditActor = Literal["user", "agent", "system"]
+AppLocale = Literal["tr", "en"]
+
+UI_LOCALE_SETTING_KEY: str = "ui_locale"
+DEFAULT_UI_LOCALE: AppLocale = "tr"
+RUN_EVENT_PAYLOAD_MAX_BYTES: int = 16_384
+AUDIT_LOG_DETAIL_MAX_BYTES: int = 8_192
+RUN_EVENTS_RETENTION_DAYS: int = 90
+AUDIT_LOG_RETENTION_DAYS: int = 90
 
 DEFAULT_STALE_RUN_ERROR_MESSAGE: str = (
     "Run interrupted by unexpected process termination before completion"
@@ -74,6 +84,7 @@ _CHANGE_EVENT_CURSOR_VERSION: int = 1
 _RECORD_CURSOR_VERSION: int = 2
 _RADAR_BRIEF_CURSOR_VERSION: int = 1
 _ALERT_CURSOR_VERSION: int = 1
+_RUN_EVENT_CURSOR_VERSION: int = 1
 _MAX_CURSOR_LENGTH: int = 8192
 _MAX_PAGE_LIMIT: int = 200
 _MAX_RADAR_NAME_LENGTH: int = 120
@@ -351,6 +362,129 @@ def decode_alert_cursor(cursor: str) -> tuple[datetime, str]:
     if format_sqlite_utc(parsed_dt) != created_raw:
         raise InvalidCursorError("Alerts cursor timestamp must be canonical UTC")
     return parsed_dt, alert_id
+
+
+def encode_run_event_cursor(*, event_id: str) -> str:
+    """Encode an opaque base64url cursor for ``RunEventRepository.list_for_source``."""
+    _require_non_blank(event_id, "event_id")
+    return _encode_cursor_payload(
+        {
+            "v": _RUN_EVENT_CURSOR_VERSION,
+            "t": "run_events",
+            "e": event_id,
+        }
+    )
+
+
+def decode_run_event_cursor(cursor: str) -> str:
+    """Decode and validate an opaque ``run_events`` cursor into ``event_id``."""
+    payload = _decode_cursor_payload(cursor, expected_version=_RUN_EVENT_CURSOR_VERSION)
+    if set(payload.keys()) != {"v", "t", "e"} or payload.get("t") != "run_events":
+        raise InvalidCursorError("Cursor is not a valid run_events pagination cursor")
+    event_id = payload.get("e")
+    if not isinstance(event_id, str) or not event_id.strip():
+        raise InvalidCursorError("Run events cursor event_id must be a non-blank string")
+    return event_id
+
+
+def _redact_json_value(value: Any, secrets: Sequence[str]) -> Any:
+    from faren.llm.redaction import redact_secrets
+
+    if isinstance(value, str):
+        return redact_secrets(value, secrets)
+    if isinstance(value, dict):
+        return {
+            redact_secrets(str(key), secrets): _redact_json_value(item, secrets)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_json_value(item, secrets) for item in value]
+    if isinstance(value, tuple):
+        return [_redact_json_value(item, secrets) for item in value]
+    return value
+
+
+def redact_and_cap_json_payload(
+    payload: dict[str, Any],
+    *,
+    max_bytes: int,
+    secrets: Sequence[str] = (),
+) -> tuple[str, dict[str, Any]]:
+    """Redact secrets BEFORE truncating a JSON object to ``<= max_bytes`` UTF-8 bytes (M5 C3)."""
+    from faren.llm.redaction import redact_secrets
+
+    redacted_obj = cast(dict[str, Any], _redact_json_value(payload, secrets))
+    raw_json = json.dumps(
+        redacted_obj,
+        separators=(",", ":"),
+        sort_keys=True,
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    # Second pass over serialized JSON catches header/value patterns spanning dict keys & values
+    # (e.g., {"Cookie": "..."} or {"Authorization": "..."}).
+    scrubbed_json = redact_secrets(raw_json, secrets)
+    try:
+        parsed_after = json.loads(scrubbed_json)
+        if isinstance(parsed_after, dict):
+            canonical_obj: dict[str, Any] = cast(dict[str, Any], parsed_after)
+            canonical_json = json.dumps(
+                canonical_obj,
+                separators=(",", ":"),
+                sort_keys=True,
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        else:
+            canonical_obj = redacted_obj
+            canonical_json = raw_json
+    except json.JSONDecodeError:
+        canonical_obj = redacted_obj
+        canonical_json = raw_json
+
+    encoded = canonical_json.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return canonical_json, canonical_obj
+
+    original_bytes = len(encoded)
+    low = 0
+    high = min(len(canonical_json), max_bytes)
+    best_json = ""
+    best_obj: dict[str, Any] = {"_truncated": True, "_original_bytes": original_bytes}
+
+    while low <= high:
+        mid = (low + high) // 2
+        candidate_obj: dict[str, Any] = {
+            "_truncated": True,
+            "_original_bytes": original_bytes,
+            "preview": canonical_json[:mid],
+        }
+        candidate_json = json.dumps(
+            candidate_obj,
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        if len(candidate_json.encode("utf-8")) <= max_bytes:
+            best_json = candidate_json
+            best_obj = candidate_obj
+            low = mid + 1
+        else:
+            high = mid - 1
+
+    if not best_json:
+        minimal_obj: dict[str, Any] = {"_truncated": True, "_original_bytes": original_bytes}
+        minimal_json = json.dumps(
+            minimal_obj,
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        return minimal_json, minimal_obj
+
+    return best_json, best_obj
 
 
 def _dumps_json(value: Any) -> str:
@@ -2463,6 +2597,16 @@ class RunRepository:
         return [_row_to_run(row) for row in rows]
 
     @staticmethod
+    def has_running_for_source(conn: sqlite3.Connection, source_id: str) -> bool:
+        """Return True iff ``source_id`` has an active ``status='running'`` row in ``runs``."""
+        _require_non_blank(source_id, "source_id")
+        row = conn.execute(
+            "SELECT 1 FROM runs WHERE source_id = ? AND status = 'running' LIMIT 1",
+            (source_id,),
+        ).fetchone()
+        return row is not None
+
+    @staticmethod
     def latest_for_source(conn: sqlite3.Connection, source_id: str) -> RunRow | None:
         """Return the most recent ``RunRow`` for ``source_id``, or ``None`` if no runs exist."""
         row = conn.execute(
@@ -4168,6 +4312,11 @@ class RepairAttemptRepository:
         return _row_to_repair_attempt(row) if row is not None else None
 
     @staticmethod
+    def has_running(conn: sqlite3.Connection, source_id: str) -> bool:
+        """Return True iff ``source_id`` has an active ``status='running'`` repair attempt."""
+        return RepairAttemptRepository.get_running_for_source(conn, source_id) is not None
+
+    @staticmethod
     def latest_for_source(
         conn: sqlite3.Connection,
         source_id: str,
@@ -4382,12 +4531,456 @@ class HealthCanaryCheckRepository:
         return _row_to_health_canary_check(row) if row is not None else None
 
 
+class RunEventRow(BaseModel):
+    """Persisted, redacted X-Ray event row written atomically inside committing txns (M5 S5)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    event_id: str
+    source_id: str | None = None
+    radar_id: str | None = None
+    run_id: str | None = None
+    event_type: str
+    payload: dict[str, Any]
+    created_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_target_scope(self) -> RunEventRow:
+        _require_non_blank(self.event_id, "event_id")
+        _require_non_blank(self.event_type, "event_type")
+        if self.source_id is None and self.radar_id is None:
+            raise ValueError("RunEventRow requires at least one of source_id or radar_id")
+        if self.source_id is not None:
+            _require_non_blank(self.source_id, "source_id")
+        if self.radar_id is not None:
+            _require_non_blank(self.radar_id, "radar_id")
+        if self.run_id is not None:
+            _require_non_blank(self.run_id, "run_id")
+        return self
+
+
+class RunEventPage(BaseModel):
+    """Cursor-paginated slice of ``run_events``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[RunEventRow]
+    next_cursor: str | None = None
+
+
+def _row_to_run_event(row: sqlite3.Row) -> RunEventRow:
+    parsed_payload = json.loads(str(row["payload_json"]))
+    payload_dict: dict[str, Any] = (
+        cast(dict[str, Any], parsed_payload) if isinstance(parsed_payload, dict) else {}
+    )
+    return RunEventRow(
+        event_id=str(row["event_id"]),
+        source_id=str(row["source_id"]) if row["source_id"] is not None else None,
+        radar_id=str(row["radar_id"]) if row["radar_id"] is not None else None,
+        run_id=str(row["run_id"]) if row["run_id"] is not None else None,
+        event_type=str(row["event_type"]),
+        payload=payload_dict,
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+    )
+
+
+class RunEventRepository:
+    """Transactional CRUD and retention repository for ``run_events`` (M5 S5/C6)."""
+
+    @staticmethod
+    def insert(
+        conn: sqlite3.Connection,
+        *,
+        event_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        created_at: datetime,
+        source_id: str | None = None,
+        radar_id: str | None = None,
+        run_id: str | None = None,
+        secrets: Sequence[str] = (),
+    ) -> RunEventRow:
+        """Persist a redacted, UTF-8 byte-capped X-Ray event inside the active transaction."""
+        created_utc = validate_utc_datetime(created_at)
+        capped_json, capped_dict = redact_and_cap_json_payload(
+            payload,
+            max_bytes=RUN_EVENT_PAYLOAD_MAX_BYTES,
+            secrets=secrets,
+        )
+        row_model = RunEventRow(
+            event_id=event_id,
+            source_id=source_id,
+            radar_id=radar_id,
+            run_id=run_id,
+            event_type=event_type,
+            payload=capped_dict,
+            created_at=created_utc,
+        )
+        conn.execute(
+            """
+            INSERT INTO run_events (
+                event_id,
+                source_id,
+                radar_id,
+                run_id,
+                event_type,
+                payload_json,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row_model.event_id,
+                row_model.source_id,
+                row_model.radar_id,
+                row_model.run_id,
+                row_model.event_type,
+                capped_json,
+                format_sqlite_utc(row_model.created_at),
+            ),
+        )
+        return row_model
+
+    @staticmethod
+    def list_for_source(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        limit: int = 50,
+        cursor: str | None = None,
+        after_event_id: str | None = None,
+        event_type: str | None = None,
+    ) -> RunEventPage:
+        """List ``run_events`` for ``source_id`` newest-first with cursor or ``after_event_id``."""
+        _require_non_blank(source_id, "source_id")
+        validated_limit = _validate_positive_limit(limit)
+        if cursor is not None and after_event_id is not None:
+            raise InvalidCursorError("Cannot combine 'cursor' and 'after_event_id' parameters")
+
+        clauses: list[str] = ["source_id = ?"]
+        params: list[Any] = [source_id]
+        if event_type is not None:
+            _require_non_blank(event_type, "event_type")
+            clauses.append("event_type = ?")
+            params.append(event_type)
+
+        if after_event_id is not None:
+            _require_non_blank(after_event_id, "after_event_id")
+            clauses.append("event_id > ?")
+            params.append(after_event_id)
+            where_sql = " AND ".join(clauses)
+            rows = conn.execute(
+                f"""
+                SELECT event_id, source_id, radar_id, run_id, event_type, payload_json, created_at
+                FROM run_events
+                WHERE {where_sql}
+                ORDER BY event_id DESC
+                LIMIT ?
+                """,
+                (*params, validated_limit),
+            ).fetchall()
+            return RunEventPage(items=[_row_to_run_event(row) for row in rows], next_cursor=None)
+
+        if cursor is not None:
+            cursor_event_id = decode_run_event_cursor(cursor)
+            clauses.append("event_id < ?")
+            params.append(cursor_event_id)
+
+        where_sql = " AND ".join(clauses)
+        rows = conn.execute(
+            f"""
+            SELECT event_id, source_id, radar_id, run_id, event_type, payload_json, created_at
+            FROM run_events
+            WHERE {where_sql}
+            ORDER BY event_id DESC
+            LIMIT ?
+            """,
+            (*params, validated_limit + 1),
+        ).fetchall()
+        has_more = len(rows) > validated_limit
+        page_rows = rows[:validated_limit]
+        items = [_row_to_run_event(row) for row in page_rows]
+        next_cursor = (
+            encode_run_event_cursor(event_id=items[-1].event_id) if has_more and items else None
+        )
+        return RunEventPage(items=items, next_cursor=next_cursor)
+
+    @staticmethod
+    def list_for_run(
+        conn: sqlite3.Connection,
+        run_id: str,
+        *,
+        limit: int = 200,
+    ) -> list[RunEventRow]:
+        """Return persisted events for ``run_id`` ordered chronologically (``event_id ASC``)."""
+        _require_non_blank(run_id, "run_id")
+        validated_limit = _validate_positive_limit(limit)
+        rows = conn.execute(
+            """
+            SELECT event_id, source_id, radar_id, run_id, event_type, payload_json, created_at
+            FROM run_events
+            WHERE run_id = ?
+            ORDER BY event_id ASC
+            LIMIT ?
+            """,
+            (run_id, validated_limit),
+        ).fetchall()
+        return [_row_to_run_event(row) for row in rows]
+
+    @staticmethod
+    def list_for_radar(
+        conn: sqlite3.Connection,
+        radar_id: str,
+        *,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> RunEventPage:
+        """Return persisted events for ``radar_id`` ordered newest-first."""
+        _require_non_blank(radar_id, "radar_id")
+        validated_limit = _validate_positive_limit(limit)
+        clauses: list[str] = ["radar_id = ?"]
+        params: list[Any] = [radar_id]
+        if cursor is not None:
+            clauses.append("event_id < ?")
+            params.append(decode_run_event_cursor(cursor))
+        where_sql = " AND ".join(clauses)
+        rows = conn.execute(
+            f"""
+            SELECT event_id, source_id, radar_id, run_id, event_type, payload_json, created_at
+            FROM run_events
+            WHERE {where_sql}
+            ORDER BY event_id DESC
+            LIMIT ?
+            """,
+            (*params, validated_limit + 1),
+        ).fetchall()
+        has_more = len(rows) > validated_limit
+        items = [_row_to_run_event(row) for row in rows[:validated_limit]]
+        next_cursor = (
+            encode_run_event_cursor(event_id=items[-1].event_id) if has_more and items else None
+        )
+        return RunEventPage(items=items, next_cursor=next_cursor)
+
+    @staticmethod
+    def prune_older_than(conn: sqlite3.Connection, *, cutoff: datetime) -> int:
+        """Delete ``run_events`` older than ``cutoff`` UTC (90-day startup retention)."""
+        cutoff_iso = format_sqlite_utc(validate_utc_datetime(cutoff))
+        cursor = conn.execute("DELETE FROM run_events WHERE created_at < ?", (cutoff_iso,))
+        return int(cursor.rowcount)
+
+
+class AuditLogRow(BaseModel):
+    """Redacted mutation audit entry preserved across resource deletion (M5 S5/m3)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    audit_id: str
+    actor: AuditActor
+    action: str
+    resource_type: str
+    resource_id: str
+    detail: dict[str, Any]
+    created_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_required_fields(self) -> AuditLogRow:
+        _require_non_blank(self.audit_id, "audit_id")
+        _require_non_blank(self.action, "action")
+        _require_non_blank(self.resource_type, "resource_type")
+        _require_non_blank(self.resource_id, "resource_id")
+        return self
+
+
+def _row_to_audit_log(row: sqlite3.Row) -> AuditLogRow:
+    parsed_detail = json.loads(str(row["detail_json"]))
+    detail_dict: dict[str, Any] = (
+        cast(dict[str, Any], parsed_detail) if isinstance(parsed_detail, dict) else {}
+    )
+    raw_actor = str(row["actor"])
+    actor: AuditActor = (
+        "user" if raw_actor == "user" else ("agent" if raw_actor == "agent" else "system")
+    )
+    return AuditLogRow(
+        audit_id=str(row["audit_id"]),
+        actor=actor,
+        action=str(row["action"]),
+        resource_type=str(row["resource_type"]),
+        resource_id=str(row["resource_id"]),
+        detail=detail_dict,
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+    )
+
+
+class AuditLogRepository:
+    """Transactional repository for redacted ``audit_log`` entries (M5 S5/m3)."""
+
+    @staticmethod
+    def insert(
+        conn: sqlite3.Connection,
+        *,
+        actor: AuditActor,
+        action: str,
+        resource_type: str,
+        resource_id: str,
+        detail: dict[str, Any],
+        audit_id: str | None = None,
+        created_at: datetime | None = None,
+        secrets: Sequence[str] = (),
+    ) -> AuditLogRow:
+        """Persist a redacted, UTF-8 byte-capped audit entry inside the active transaction."""
+        ts = validate_utc_datetime(created_at if created_at is not None else datetime.now(UTC))
+        resolved_audit_id = (
+            audit_id if audit_id is not None else f"aud_{new_ulid(int(ts.timestamp() * 1000))}"
+        )
+        capped_json, capped_dict = redact_and_cap_json_payload(
+            detail,
+            max_bytes=AUDIT_LOG_DETAIL_MAX_BYTES,
+            secrets=secrets,
+        )
+        row_model = AuditLogRow(
+            audit_id=resolved_audit_id,
+            actor=actor,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            detail=capped_dict,
+            created_at=ts,
+        )
+        conn.execute(
+            """
+            INSERT INTO audit_log (
+                audit_id,
+                actor,
+                action,
+                resource_type,
+                resource_id,
+                detail_json,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row_model.audit_id,
+                row_model.actor,
+                row_model.action,
+                row_model.resource_type,
+                row_model.resource_id,
+                capped_json,
+                format_sqlite_utc(row_model.created_at),
+            ),
+        )
+        return row_model
+
+    @staticmethod
+    def list_recent(
+        conn: sqlite3.Connection,
+        *,
+        limit: int = 50,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+    ) -> list[AuditLogRow]:
+        """List recent audit entries ordered newest-first."""
+        validated_limit = _validate_positive_limit(limit)
+        clauses: list[str] = []
+        params: list[Any] = []
+        if resource_type is not None:
+            _require_non_blank(resource_type, "resource_type")
+            clauses.append("resource_type = ?")
+            params.append(resource_type)
+        if resource_id is not None:
+            _require_non_blank(resource_id, "resource_id")
+            clauses.append("resource_id = ?")
+            params.append(resource_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(
+            f"""
+            SELECT audit_id, actor, action, resource_type, resource_id, detail_json, created_at
+            FROM audit_log
+            {where_sql}
+            ORDER BY created_at DESC, audit_id DESC
+            LIMIT ?
+            """,
+            (*params, validated_limit),
+        ).fetchall()
+        return [_row_to_audit_log(row) for row in rows]
+
+    @staticmethod
+    def prune_older_than(conn: sqlite3.Connection, *, cutoff: datetime) -> int:
+        """Delete ``audit_log`` rows older than ``cutoff`` UTC (90-day startup retention)."""
+        cutoff_iso = format_sqlite_utc(validate_utc_datetime(cutoff))
+        cursor = conn.execute("DELETE FROM audit_log WHERE created_at < ?", (cutoff_iso,))
+        return int(cursor.rowcount)
+
+
+class AppSettingsRepository:
+    """Transactional key/value repository for ``app_settings`` (M5 S8 ``ui_locale``)."""
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, key: str) -> str | None:
+        """Return stored string value for ``key``, or ``None`` if absent."""
+        _require_non_blank(key, "key")
+        row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row is not None else None
+
+    @staticmethod
+    def set(
+        conn: sqlite3.Connection,
+        key: str,
+        value: str,
+        *,
+        updated_at: datetime | None = None,
+    ) -> None:
+        """Insert or update ``key`` in ``app_settings``."""
+        _require_non_blank(key, "key")
+        ts = validate_utc_datetime(updated_at if updated_at is not None else datetime.now(UTC))
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (key, value, format_sqlite_utc(ts)),
+        )
+
+    @staticmethod
+    def get_ui_locale(conn: sqlite3.Connection) -> AppLocale:
+        """Return persisted UI/Analyst locale (``'tr'`` or ``'en'``; defaults to ``'tr'``)."""
+        raw = AppSettingsRepository.get(conn, UI_LOCALE_SETTING_KEY)
+        if raw == "en":
+            return "en"
+        return DEFAULT_UI_LOCALE
+
+    @staticmethod
+    def set_ui_locale(
+        conn: sqlite3.Connection,
+        locale: AppLocale,
+        *,
+        updated_at: datetime | None = None,
+    ) -> AppLocale:
+        """Persist strictly validated ``'tr'`` or ``'en'`` UI/Analyst locale."""
+        if locale not in ("tr", "en"):
+            raise ValueError(f"Unsupported ui_locale {locale!r}; expected 'tr' or 'en'")
+        AppSettingsRepository.set(conn, UI_LOCALE_SETTING_KEY, locale, updated_at=updated_at)
+        return locale
+
+
 __all__ = [
+    "AUDIT_LOG_DETAIL_MAX_BYTES",
+    "AUDIT_LOG_RETENTION_DAYS",
     "DEFAULT_STALE_EXPLORE_FAILURE_REASON",
     "DEFAULT_STALE_RUN_ERROR_MESSAGE",
+    "DEFAULT_UI_LOCALE",
+    "RUN_EVENTS_RETENTION_DAYS",
+    "RUN_EVENT_PAYLOAD_MAX_BYTES",
+    "UI_LOCALE_SETTING_KEY",
     "AlertRepository",
     "AlertRow",
     "AlertSeverity",
+    "AppLocale",
+    "AppSettingsRepository",
+    "AuditActor",
+    "AuditLogRepository",
+    "AuditLogRow",
     "BriefStatus",
     "ChangeEventPage",
     "ChangeEventRepository",
@@ -4418,6 +5011,9 @@ __all__ = [
     "RepairAttemptRow",
     "RepairAttemptStatus",
     "RepairTriggerReason",
+    "RunEventPage",
+    "RunEventRepository",
+    "RunEventRow",
     "RunRepository",
     "RunRow",
     "RunRowStatus",
@@ -4431,8 +5027,11 @@ __all__ = [
     "decode_change_event_cursor",
     "decode_radar_brief_cursor",
     "decode_record_cursor",
+    "decode_run_event_cursor",
     "encode_alert_cursor",
     "encode_change_event_cursor",
     "encode_radar_brief_cursor",
     "encode_record_cursor",
+    "encode_run_event_cursor",
+    "redact_and_cap_json_payload",
 ]

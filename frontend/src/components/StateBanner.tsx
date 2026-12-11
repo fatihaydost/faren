@@ -1,14 +1,17 @@
 import { useState, type ReactNode } from "react";
 
 import { useLocale, type Locale } from "../i18n";
+import { sanitizeSingleLine } from "../lib/format";
 import {
   canShowManualRepairButton,
   getHealthLabelTr,
   getInvalidPdfContentTypeMessage,
   getRepairAttemptNumber,
+  getSecretBindingErrorMessage,
   isBrowserUnavailableMessage,
   isInvalidPdfContentTypeMessage,
   isRepairExhausted,
+  isSecretBindingErrorMessage,
   MAX_REPAIR_ATTEMPTS_PER_INCIDENT,
   type SourceDetailDTO,
   type SourceOperationalState,
@@ -63,26 +66,7 @@ const MAX_ERROR_DETAIL_LENGTH = 240;
 function sanitizeSingleLineMessage(
   message: string | null | undefined,
 ): string | null {
-  if (typeof message !== "string") {
-    return null;
-  }
-
-  const normalized = message
-    .replace(/[\r\n\t\u000B\u000C\u0085\u2028\u2029]+/g, " ")
-    .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (normalized.length === 0) {
-    return null;
-  }
-
-  const codePoints = Array.from(normalized);
-  if (codePoints.length <= MAX_ERROR_DETAIL_LENGTH) {
-    return normalized;
-  }
-
-  return `${codePoints.slice(0, MAX_ERROR_DETAIL_LENGTH - 1).join("")}…`;
+  return sanitizeSingleLine(message, MAX_ERROR_DETAIL_LENGTH);
 }
 
 function renderManualRepairButton(
@@ -163,8 +147,8 @@ function renderOperationalHealthBanner(
                 >
                   <p className="state-banner-confirm-copy">
                     {locale === "en"
-                      ? "Previous records will be archived and the site's current list will be saved as the new baseline. Feedback on archived records is cleared; this action sends no alerts and makes no language model calls."
-                      : "Eski kayıtlar arşivlenir ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez."}
+                      ? "Previous records will be archived (and remain visible under Removed) while the site's current list is saved as the new baseline. Feedback on archived records is cleared; this action sends no alerts and makes no language model calls."
+                      : "Eski kayıtlar arşivlenir (Kalkanlar filtresi altında görünmeye devam eder) ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez."}
                   </p>
                   <div className="state-banner-confirm-actions">
                     <button
@@ -849,6 +833,9 @@ export function StateBanner({
     const isInvalidPdf =
       failureStatus === "fetch_error" &&
       isInvalidPdfContentTypeMessage(failureDetail);
+    const isSecretBinding =
+      failureStatus === "fetch_error" &&
+      isSecretBindingErrorMessage(failureDetail);
     const bannerAttr =
       failureStatus === "fetch_error"
         ? "fetch-error"
@@ -874,6 +861,14 @@ export function StateBanner({
                 {tx(
                   "Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz. Sonraki kontrolde yeniden denenir.",
                   "Records were not modified and this is not treated as a site change. It will retry on the next check.",
+                )}
+              </p>
+            ) : isSecretBinding ? (
+              <p>
+                <strong>{getSecretBindingErrorMessage(locale)}</strong>{" "}
+                {tx(
+                  "Kayıtlar değişmedi ve bu bir site değişikliği sayılmaz.",
+                  "Records were not modified and this is not treated as a site change.",
                 )}
               </p>
             ) : (
@@ -932,7 +927,10 @@ export function StateBanner({
               )}
             </p>
           )}
-          {failureDetail !== null && !isBrowserUnavailable && !isInvalidPdf ? (
+          {failureDetail !== null &&
+          !isBrowserUnavailable &&
+          !isInvalidPdf &&
+          !isSecretBinding ? (
             <code className="state-banner-detail">{failureDetail}</code>
           ) : null}
         </div>

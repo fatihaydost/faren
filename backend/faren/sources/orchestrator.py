@@ -41,6 +41,7 @@ from faren.events import (
     make_health_changed_event,
     make_run_finished_event,
     make_run_started_event,
+    persist_sse_event_in_tx,
 )
 from faren.fetch.http_fetcher import FetchedDocument, FetchError
 from faren.ids import new_ulid
@@ -68,7 +69,7 @@ from faren.sources.health import (
     compute_next_health,
 )
 from faren.sources.locks import SourceLockRegistry
-from faren.sources.models import FetchPlan, SnapshotBundle, SourceSpec
+from faren.sources.models import FetchPlan, FetchTier, SnapshotBundle, SourceSpec
 from faren.sources.probation import (
     ReplayVerificationResult,
     SnapshotNotFoundError,
@@ -333,6 +334,7 @@ class HealthCanaryProtocol(Protocol):
         expectations: Expectations,
         extracted_count: int,
         budget_key: str | None = None,
+        fetch_tier: FetchTier | None = None,
     ) -> HealthCanaryResult:
         """Triage a low/zero-record anomaly on a baseline-established code extractor."""
         ...
@@ -368,6 +370,7 @@ class _ExtractErrorCommit:
     final_run: RunRow
     transition: HealthTransition
     should_enqueue_repair: bool = False
+    events: tuple[SSEEvent, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,6 +390,7 @@ class _Stage5Commit:
     should_enqueue_repair: bool = False
     repair_trigger_reason: RepairTriggerReason | None = None
     repair_error_detail: str = ""
+    events: tuple[SSEEvent, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,6 +399,7 @@ class _ReplayCommit:
     graduation_changed: bool
     previous_graduation_state: GraduationState
     graduation_reason: str | None
+    events: tuple[SSEEvent, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,6 +408,7 @@ class _RebaselineCommit:
     previous_health_state: HealthState
     archived_count: int
     new_baseline_count: int
+    events: tuple[SSEEvent, ...] = ()
 
 
 def _remove_empty_source_snapshot_dir(base_dir: Path, source_id: str) -> None:
@@ -762,6 +768,7 @@ class SourceRunOrchestrator:
         repair_service: RepairerService | None = None,
         lock_registry: SourceLockRegistry | None = None,
         secrets: Sequence[str] = (),
+        secrets_provider: Callable[[], Sequence[str]] | None = None,
         clock: Callable[[], datetime] | None = None,
         suspect_escalation_threshold: int = DEFAULT_SUSPECT_ESCALATION_THRESHOLD,
         max_daily_inconclusive_canary_retries: int = (
@@ -799,7 +806,8 @@ class SourceRunOrchestrator:
         self._analyst_service = analyst_service
         self._health_canary = health_canary
         self._repair_service = repair_service
-        self._secrets: tuple[str, ...] = _collect_llm_secrets(llm, secrets)
+        self._static_secrets: tuple[str, ...] = _collect_llm_secrets(llm, secrets)
+        self._secrets_provider = secrets_provider
         self._custom_clock = clock is not None
         self._clock: Callable[[], datetime] = (
             clock if clock is not None else lambda: datetime.now(UTC)
@@ -834,6 +842,22 @@ class SourceRunOrchestrator:
         if self._custom_clock:
             return new_ulid(_datetime_to_epoch_ms(ts))
         return new_ulid()
+
+    @property
+    def _secrets(self) -> tuple[str, ...]:
+        if self._secrets_provider is None:
+            return self._static_secrets
+        try:
+            dynamic = tuple(self._secrets_provider())
+        except Exception:
+            return self._static_secrets
+        if not dynamic:
+            return self._static_secrets
+        return tuple(dict.fromkeys((*self._static_secrets, *dynamic)))
+
+    def _persist_event_in_tx(self, conn: sqlite3.Connection, event: SSEEvent) -> SSEEvent:
+        persist_sse_event_in_tx(conn, event, secrets=self._secrets)
+        return event
 
     def _safe_publish(self, event: SSEEvent) -> None:
         """Publish an SSE event defensively so publisher errors never corrupt committed runs."""
@@ -1261,11 +1285,47 @@ class SourceRunOrchestrator:
                 )
                 SourceRepository.update(conn, updated_source)
 
+                rebaseline_events: list[SSEEvent] = []
+                if current_source.health_state != "healthy":
+                    rebaseline_events.append(
+                        self._persist_event_in_tx(
+                            conn,
+                            make_health_changed_event(
+                                updated_source.source_id,
+                                run_id,
+                                previous_state=current_source.health_state,
+                                new_state="healthy",
+                                reason="manual_rebaseline",
+                                consecutive_suspect_runs=0,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        )
+                    )
+                rebaseline_events.append(
+                    self._persist_event_in_tx(
+                        conn,
+                        make_run_finished_event(
+                            updated_source.source_id,
+                            run_id,
+                            status="ok",
+                            records_extracted=record_count,
+                            changes_detected=0,
+                            health_state="healthy",
+                            is_stale=False,
+                            duration_ms=duration_ms,
+                            radar_id=updated_source.radar_id,
+                            now=finished_at,
+                        ),
+                    )
+                )
+
                 return _RebaselineCommit(
                     updated_source=updated_source,
                     previous_health_state=current_source.health_state,
                     archived_count=len(archived_keys),
                     new_baseline_count=record_count,
+                    events=tuple(rebaseline_events),
                 )
 
             commit_dispatched = True
@@ -1320,34 +1380,8 @@ class SourceRunOrchestrator:
             raise
 
         # Post-commit SSE strictly after SQLite transaction commits (never wakes AnalystService).
-        committed_radar_id = commit.updated_source.radar_id
-        if commit.previous_health_state != "healthy":
-            self._safe_publish(
-                make_health_changed_event(
-                    commit.updated_source.source_id,
-                    run_id,
-                    previous_state=commit.previous_health_state,
-                    new_state="healthy",
-                    reason="manual_rebaseline",
-                    consecutive_suspect_runs=0,
-                    radar_id=committed_radar_id,
-                    now=finished_at,
-                )
-            )
-        self._safe_publish(
-            make_run_finished_event(
-                commit.updated_source.source_id,
-                run_id,
-                status="ok",
-                records_extracted=commit.new_baseline_count,
-                changes_detected=0,
-                health_state="healthy",
-                is_stale=False,
-                duration_ms=duration_ms,
-                radar_id=committed_radar_id,
-                now=finished_at,
-            )
-        )
+        for evt in commit.events:
+            self._safe_publish(evt)
 
         # Best-effort snapshot retention prune preserving last_healthy_bundle_id.
         await self._best_effort_prune(
@@ -1714,29 +1748,37 @@ class SourceRunOrchestrator:
             if graduation_changed and graduation_reason is None:
                 graduation_reason = "probation_updated"
 
+            replay_events: list[SSEEvent] = []
+            if graduation_changed:
+                replay_events.append(
+                    self._persist_event_in_tx(
+                        conn,
+                        make_graduation_changed_event(
+                            source.source_id,
+                            previous_state=latest_source.graduation_state,
+                            new_state=updated_source.graduation_state,
+                            probation_verified_runs=updated_source.probation_verified_runs,
+                            probation_required_runs=updated_source.probation_required_runs,
+                            reason=graduation_reason or "probation_updated",
+                            run_id=None,
+                            radar_id=updated_source.radar_id,
+                            now=finished_at,
+                        ),
+                    )
+                )
+
             return _ReplayCommit(
                 updated_source=updated_source,
                 graduation_changed=graduation_changed,
                 previous_graduation_state=latest_source.graduation_state,
                 graduation_reason=graduation_reason,
+                events=tuple(replay_events),
             )
 
         replay_commit = await self._db.run(_commit_replay)
 
-        if replay_commit.graduation_changed:
-            self._safe_publish(
-                make_graduation_changed_event(
-                    source.source_id,
-                    previous_state=replay_commit.previous_graduation_state,
-                    new_state=replay_commit.updated_source.graduation_state,
-                    probation_verified_runs=replay_commit.updated_source.probation_verified_runs,
-                    probation_required_runs=replay_commit.updated_source.probation_required_runs,
-                    reason=replay_commit.graduation_reason or "probation_updated",
-                    run_id=None,
-                    radar_id=replay_commit.updated_source.radar_id,
-                    now=finished_at,
-                )
-            )
+        for evt in replay_commit.events:
+            self._safe_publish(evt)
 
         return ReplayVerificationResult(
             source_id=replay_commit.updated_source.source_id,
@@ -1768,7 +1810,7 @@ class SourceRunOrchestrator:
 
             def _prepare_manual_repair(
                 conn: sqlite3.Connection,
-            ) -> tuple[SourceRow, HealthState, int, str, int, str | None, int, str]:
+            ) -> tuple[SourceRow, HealthState, int, str, int, str | None, int, str, SSEEvent]:
                 source = SourceRepository.get(conn, source_id)
                 if source is None:
                     raise SourceNotFoundError(source_id)
@@ -1840,6 +1882,19 @@ class SourceRunOrchestrator:
                     }
                 )
                 SourceRepository.update(conn, updated_source)
+                queued_event = self._persist_event_in_tx(
+                    conn,
+                    make_health_changed_event(
+                        updated_source.source_id,
+                        None,
+                        previous_state=prev_health,
+                        new_state="confirmed_drift",
+                        reason="manual_repair_queued",
+                        consecutive_suspect_runs=updated_source.consecutive_suspect_runs,
+                        radar_id=updated_source.radar_id,
+                        now=queued_at,
+                    ),
+                )
                 return (
                     updated_source,
                     prev_health,
@@ -1849,6 +1904,7 @@ class SourceRunOrchestrator:
                     latest_run_id,
                     broken_count,
                     broken_detail,
+                    queued_event,
                 )
 
             (
@@ -1860,6 +1916,7 @@ class SourceRunOrchestrator:
                 latest_run_id,
                 broken_count,
                 broken_detail,
+                queued_event,
             ) = await self._db.run(_prepare_manual_repair)
 
             enqueued = self._repair_service.enqueue_repair(
@@ -1886,6 +1943,10 @@ class SourceRunOrchestrator:
                                 }
                             ),
                         )
+                    conn.execute(
+                        "DELETE FROM run_events WHERE event_id = ?",
+                        (queued_event.event_id,),
+                    )
 
                 await self._db.run(_revert)
                 raise RepairConflictError(
@@ -1893,18 +1954,7 @@ class SourceRunOrchestrator:
                     f"Repair service could not queue repair for source {source_id!r}",
                 )
 
-            self._safe_publish(
-                make_health_changed_event(
-                    updated_source.source_id,
-                    None,
-                    previous_state=prev_health,
-                    new_state="confirmed_drift",
-                    reason="manual_repair_queued",
-                    consecutive_suspect_runs=updated_source.consecutive_suspect_runs,
-                    radar_id=updated_source.radar_id,
-                    now=queued_at,
-                )
-            )
+            self._safe_publish(queued_event)
             return ManualRepairStartResult(
                 source_id=updated_source.source_id,
                 health_state="confirmed_drift",
@@ -1927,10 +1977,10 @@ class SourceRunOrchestrator:
     ) -> tuple[SourceRow | None, RunRow, HealthTransition]:
         """Fallback when automatic enqueue_repair returns False (e.g. shutting down; I1/W2)."""
 
-        def _tx(conn: sqlite3.Connection) -> tuple[SourceRow | None, RunRow]:
+        def _tx(conn: sqlite3.Connection) -> tuple[SourceRow | None, RunRow, SSEEvent | None]:
             cur = SourceRepository.get(conn, source_id)
             if cur is None or cur.health_state != "confirmed_drift":
-                return cur, final_run
+                return cur, final_run, None
             updated_source = cur.model_copy(
                 update={
                     "health_state": "needs_attention",
@@ -1967,9 +2017,24 @@ class SourceRunOrchestrator:
                 created_at=finished_at,
             )
             ChangeEventRepository.insert_many(conn, [incident])
-            return updated_source, updated_run
+            declined_event = self._persist_event_in_tx(
+                conn,
+                make_health_changed_event(
+                    source_id,
+                    run_id,
+                    previous_state="confirmed_drift",
+                    new_state="needs_attention",
+                    reason="repair_enqueue_declined",
+                    consecutive_suspect_runs=updated_source.consecutive_suspect_runs,
+                    radar_id=updated_source.radar_id,
+                    now=finished_at,
+                ),
+            )
+            return updated_source, updated_run, declined_event
 
-        updated_source, updated_run = await self._db.run(_tx)
+        updated_source, updated_run, declined_event = await self._db.run(_tx)
+        if declined_event is not None:
+            self._safe_publish(declined_event)
         if updated_source is None or updated_source.health_state != "needs_attention":
             return updated_source, updated_run, previous_transition
         settled_transition = HealthTransition(
@@ -2057,6 +2122,7 @@ class SourceRunOrchestrator:
             expectations=spec.expectations,
             extracted_count=len(validated_records),
             budget_key=f"source:{current_source.source_id}",
+            fetch_tier=spec.fetch_plan.tier,
         )
 
     async def _evaluate_probation_outside_tx(
@@ -2209,7 +2275,7 @@ class SourceRunOrchestrator:
         run_id = self._new_id(started_at)
 
         # Stage 1: Load source + active spec, insert initial runs(status="running") -> COMMIT.
-        def _start_run(conn: sqlite3.Connection) -> tuple[SourceRow, SourceSpec]:
+        def _start_run(conn: sqlite3.Connection) -> tuple[SourceRow, SourceSpec, SSEEvent]:
             source_row = SourceRepository.get(conn, source_id)
             if source_row is None:
                 raise SourceNotFoundError(source_id)
@@ -2240,23 +2306,25 @@ class SourceRunOrchestrator:
                 started_at=started_at,
             )
             RunRepository.insert(conn, initial_run)
-            return source_row, active_spec
+            started_event = self._persist_event_in_tx(
+                conn,
+                make_run_started_event(
+                    source_row.source_id,
+                    run_id,
+                    spec_version=active_spec.version,
+                    trigger=trigger,
+                    radar_id=source_row.radar_id,
+                    now=started_at,
+                ),
+            )
+            return source_row, active_spec, started_event
 
-        source, spec = await self._db.run(_start_run)
+        source, spec, started_event = await self._db.run(_start_run)
 
         run_finalized = False
         try:
             # Post-commit SSE: run.started
-            self._safe_publish(
-                make_run_started_event(
-                    source.source_id,
-                    run_id,
-                    spec_version=spec.version,
-                    trigger=trigger,
-                    radar_id=source.radar_id,
-                    now=started_at,
-                )
-            )
+            self._safe_publish(started_event)
 
             # Stage 2: Fetch via FetcherProtocol; on FetchError commit & exit without health drift.
             try:
@@ -2302,25 +2370,26 @@ class SourceRunOrchestrator:
                 fetched_at=fetched_at,
             )
 
-            def _commit_snapshot(conn: sqlite3.Connection) -> str | None:
+            def _commit_snapshot(conn: sqlite3.Connection) -> SSEEvent:
                 SnapshotRepository.insert(conn, bundle)
                 latest_source = SourceRepository.get(conn, source.source_id)
-                return latest_source.radar_id if latest_source is not None else source.radar_id
-
-            stage3_radar_id = await self._db.run(_commit_snapshot)
-
-            self._safe_publish(
-                make_fetch_completed_event(
-                    source.source_id,
-                    run_id,
-                    status="ok",
-                    document_count=len(bundle.documents),
-                    bundle_id=bundle.bundle_id,
-                    error_code=None,
-                    radar_id=stage3_radar_id,
-                    now=fetched_at,
+                radar_id = latest_source.radar_id if latest_source is not None else source.radar_id
+                return self._persist_event_in_tx(
+                    conn,
+                    make_fetch_completed_event(
+                        source.source_id,
+                        run_id,
+                        status="ok",
+                        document_count=len(bundle.documents),
+                        bundle_id=bundle.bundle_id,
+                        error_code=None,
+                        radar_id=radar_id,
+                        now=fetched_at,
+                    ),
                 )
-            )
+
+            fetch_completed_event = await self._db.run(_commit_snapshot)
+            self._safe_publish(fetch_completed_event)
 
             # Stage 4: Execute SandboxRunner + schema validation.
             sandbox_request = SandboxRequest(
@@ -2528,11 +2597,59 @@ class SourceRunOrchestrator:
                         error_message=extract_error_detail,
                     )
                     RunRepository.update(conn, final_run)
+                    err_events: list[SSEEvent] = [
+                        self._persist_event_in_tx(
+                            conn,
+                            make_extract_completed_event(
+                                source.source_id,
+                                run_id,
+                                status=extract_failure_status,
+                                record_count=extract_record_count,
+                                fill_rate=fill_rate,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        )
+                    ]
+                    if transition.state_changed:
+                        err_events.append(
+                            self._persist_event_in_tx(
+                                conn,
+                                make_health_changed_event(
+                                    source.source_id,
+                                    run_id,
+                                    previous_state=transition.previous_state,
+                                    new_state=transition.next_state,
+                                    reason=transition.reason,
+                                    consecutive_suspect_runs=transition.next_consecutive_suspect,
+                                    radar_id=updated_source.radar_id,
+                                    now=finished_at,
+                                ),
+                            )
+                        )
+                    err_events.append(
+                        self._persist_event_in_tx(
+                            conn,
+                            make_run_finished_event(
+                                source.source_id,
+                                run_id,
+                                status=final_run.to_run_result().status,
+                                records_extracted=0,
+                                changes_detected=0,
+                                health_state=transition.next_state,
+                                is_stale=transition.is_stale,
+                                duration_ms=duration_ms,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        )
+                    )
                     return _ExtractErrorCommit(
                         updated_source=updated_source,
                         final_run=final_run,
                         transition=transition,
                         should_enqueue_repair=should_enqueue_repair,
+                        events=tuple(err_events),
                     )
 
                 err_commit = await self._db.run(_commit_extract_error)
@@ -2542,6 +2659,7 @@ class SourceRunOrchestrator:
                 err_updated_source = err_commit.updated_source
                 err_final_run = err_commit.final_run
                 err_transition = err_commit.transition
+                declined_auto_repair = False
                 if err_commit.should_enqueue_repair and self._repair_service is not None:
                     enqueued = self._repair_service.enqueue_repair(
                         source_id=source.source_id,
@@ -2556,6 +2674,7 @@ class SourceRunOrchestrator:
                     if not enqueued and not self._repair_service.is_source_queued_or_repairing(
                         source.source_id
                     ):
+                        declined_auto_repair = True
                         (
                             settled_src,
                             err_final_run,
@@ -2571,47 +2690,29 @@ class SourceRunOrchestrator:
                         if settled_src is not None:
                             err_updated_source = settled_src
 
-                # Post-commit SSE: extract.completed, optional health.changed, run.finished
-                err_radar_id = err_updated_source.radar_id
-                self._safe_publish(
-                    make_extract_completed_event(
-                        source.source_id,
-                        run_id,
-                        status=extract_failure_status,
-                        record_count=extract_record_count,
-                        fill_rate=fill_rate,
-                        radar_id=err_radar_id,
-                        now=finished_at,
-                    )
-                )
-                if err_transition.state_changed:
+                # Post-commit SSE: publish exact committed events (or updated run.finished).
+                err_run_result = err_final_run.to_run_result()
+                if not declined_auto_repair:
+                    for evt in err_commit.events:
+                        self._safe_publish(evt)
+                else:
+                    for evt in err_commit.events:
+                        if evt.type == "extract.completed":
+                            self._safe_publish(evt)
                     self._safe_publish(
-                        make_health_changed_event(
+                        make_run_finished_event(
                             source.source_id,
                             run_id,
-                            previous_state=err_transition.previous_state,
-                            new_state=err_transition.next_state,
-                            reason=err_transition.reason,
-                            consecutive_suspect_runs=err_transition.next_consecutive_suspect,
-                            radar_id=err_radar_id,
+                            status=err_run_result.status,
+                            records_extracted=0,
+                            changes_detected=0,
+                            health_state=err_transition.next_state,
+                            is_stale=err_transition.is_stale,
+                            duration_ms=duration_ms,
+                            radar_id=err_updated_source.radar_id,
                             now=finished_at,
                         )
                     )
-                err_run_result = err_final_run.to_run_result()
-                self._safe_publish(
-                    make_run_finished_event(
-                        source.source_id,
-                        run_id,
-                        status=err_run_result.status,
-                        records_extracted=0,
-                        changes_detected=0,
-                        health_state=err_transition.next_state,
-                        is_stale=err_transition.is_stale,
-                        duration_ms=duration_ms,
-                        radar_id=err_radar_id,
-                        now=finished_at,
-                    )
-                )
                 await self._best_effort_prune(
                     source.source_id,
                     now=finished_at,
@@ -2766,6 +2867,64 @@ class SourceRunOrchestrator:
                         error_message=failure_detail,
                     )
                     RunRepository.update(conn, final_run)
+                    quarantine_events: list[SSEEvent] = [
+                        self._persist_event_in_tx(
+                            conn,
+                            make_extract_completed_event(
+                                source.source_id,
+                                run_id,
+                                status="ok",
+                                record_count=len(validated_records),
+                                fill_rate=fill_rate,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        ),
+                        self._persist_event_in_tx(
+                            conn,
+                            make_diff_computed_event(
+                                source.source_id,
+                                run_id,
+                                baseline=diff.is_baseline,
+                                new_count=len(diff.new_keys),
+                                changed_count=len(diff.changed_keys),
+                                gone_count=len(diff.gone_keys),
+                                bulk_summary=False,
+                                quarantined=True,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        ),
+                        self._persist_event_in_tx(
+                            conn,
+                            make_graduation_changed_event(
+                                source.source_id,
+                                previous_state=current_source.graduation_state,
+                                new_state=updated_source.graduation_state,
+                                probation_verified_runs=updated_source.probation_verified_runs,
+                                probation_required_runs=updated_source.probation_required_runs,
+                                reason=failure_detail,
+                                run_id=run_id,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        ),
+                        self._persist_event_in_tx(
+                            conn,
+                            make_run_finished_event(
+                                source.source_id,
+                                run_id,
+                                status="quarantined",
+                                records_extracted=len(validated_records),
+                                changes_detected=0,
+                                health_state=preserved_transition.next_state,
+                                is_stale=preserved_transition.is_stale,
+                                duration_ms=duration_ms,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        ),
+                    ]
                     return _Stage5Commit(
                         updated_source=updated_source,
                         final_run=final_run,
@@ -2779,6 +2938,7 @@ class SourceRunOrchestrator:
                         previous_graduation_state=current_source.graduation_state,
                         graduation_reason=failure_detail,
                         pending_brief_id=None,
+                        events=tuple(quarantine_events),
                     )
 
                 decision = evaluate_run_anomaly(
@@ -3140,6 +3300,86 @@ class SourceRunOrchestrator:
                     if pending_brief is not None:
                         pending_brief_id = pending_brief.brief_id
 
+                stage5_events: list[SSEEvent] = [
+                    self._persist_event_in_tx(
+                        conn,
+                        make_extract_completed_event(
+                            source.source_id,
+                            run_id,
+                            status="ok",
+                            record_count=len(validated_records),
+                            fill_rate=fill_rate,
+                            radar_id=updated_source.radar_id,
+                            now=finished_at,
+                        ),
+                    ),
+                    self._persist_event_in_tx(
+                        conn,
+                        make_diff_computed_event(
+                            source.source_id,
+                            run_id,
+                            baseline=diff.is_baseline,
+                            new_count=len(diff.new_keys),
+                            changed_count=len(diff.changed_keys),
+                            gone_count=len(diff.gone_keys),
+                            bulk_summary=(decision.kind == "bulk_rotation"),
+                            quarantined=not effective_apply_diff,
+                            radar_id=updated_source.radar_id,
+                            now=finished_at,
+                        ),
+                    ),
+                ]
+                if transition.state_changed:
+                    stage5_events.append(
+                        self._persist_event_in_tx(
+                            conn,
+                            make_health_changed_event(
+                                source.source_id,
+                                run_id,
+                                previous_state=transition.previous_state,
+                                new_state=transition.next_state,
+                                reason=transition.reason,
+                                consecutive_suspect_runs=transition.next_consecutive_suspect,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        )
+                    )
+                if graduation_changed:
+                    stage5_events.append(
+                        self._persist_event_in_tx(
+                            conn,
+                            make_graduation_changed_event(
+                                source.source_id,
+                                previous_state=current_source.graduation_state,
+                                new_state=updated_source.graduation_state,
+                                probation_verified_runs=updated_source.probation_verified_runs,
+                                probation_required_runs=updated_source.probation_required_runs,
+                                reason=graduation_reason or "probation_updated",
+                                run_id=run_id,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        )
+                    )
+                stage5_events.append(
+                    self._persist_event_in_tx(
+                        conn,
+                        make_run_finished_event(
+                            source.source_id,
+                            run_id,
+                            status=run_status,
+                            records_extracted=len(validated_records),
+                            changes_detected=changes_detected,
+                            health_state=transition.next_state,
+                            is_stale=transition.is_stale,
+                            duration_ms=duration_ms,
+                            radar_id=updated_source.radar_id,
+                            now=finished_at,
+                        ),
+                    )
+                )
+
                 return _Stage5Commit(
                     updated_source=updated_source,
                     final_run=final_run,
@@ -3156,6 +3396,7 @@ class SourceRunOrchestrator:
                     should_enqueue_repair=should_enqueue_repair,
                     repair_trigger_reason=repair_trigger_reason,
                     repair_error_detail=repair_error_detail,
+                    events=tuple(stage5_events),
                 )
 
             stage5 = await self._db.run(_commit_stage5)
@@ -3166,6 +3407,7 @@ class SourceRunOrchestrator:
             stage5_final_run = stage5.final_run
             stage5_transition = stage5.transition
             stage5_run_status = stage5.run_status
+            declined_auto_repair = False
             if (
                 stage5.should_enqueue_repair
                 and stage5.repair_trigger_reason is not None
@@ -3184,6 +3426,7 @@ class SourceRunOrchestrator:
                 if not enqueued and not self._repair_service.is_source_queued_or_repairing(
                     source.source_id
                 ):
+                    declined_auto_repair = True
                     (
                         settled_src,
                         stage5_final_run,
@@ -3201,75 +3444,28 @@ class SourceRunOrchestrator:
                         if settled_src.health_state == "needs_attention":
                             stage5_run_status = "needs_attention"
 
-            # Post-commit SSE: extract.completed, diff.computed,
-            # optional health.changed, optional graduation.changed, and run.finished.
-            stage5_radar_id = stage5_updated_source.radar_id
-            self._safe_publish(
-                make_extract_completed_event(
-                    source.source_id,
-                    run_id,
-                    status="ok",
-                    record_count=len(validated_records),
-                    fill_rate=fill_rate,
-                    radar_id=stage5_radar_id,
-                    now=finished_at,
-                )
-            )
-            self._safe_publish(
-                make_diff_computed_event(
-                    source.source_id,
-                    run_id,
-                    baseline=stage5.diff.is_baseline,
-                    new_count=len(stage5.diff.new_keys),
-                    changed_count=len(stage5.diff.changed_keys),
-                    gone_count=len(stage5.diff.gone_keys),
-                    bulk_summary=stage5.diff_bulk_summary,
-                    quarantined=stage5.diff_quarantined,
-                    radar_id=stage5_radar_id,
-                    now=finished_at,
-                )
-            )
-            if stage5_transition.state_changed:
+            # Post-commit SSE: publish exact committed events (or updated run.finished on decline).
+            if not declined_auto_repair:
+                for evt in stage5.events:
+                    self._safe_publish(evt)
+            else:
+                for evt in stage5.events:
+                    if evt.type in ("extract.completed", "diff.computed", "graduation.changed"):
+                        self._safe_publish(evt)
                 self._safe_publish(
-                    make_health_changed_event(
+                    make_run_finished_event(
                         source.source_id,
                         run_id,
-                        previous_state=stage5_transition.previous_state,
-                        new_state=stage5_transition.next_state,
-                        reason=stage5_transition.reason,
-                        consecutive_suspect_runs=stage5_transition.next_consecutive_suspect,
-                        radar_id=stage5_radar_id,
+                        status=stage5_run_status,
+                        records_extracted=len(validated_records),
+                        changes_detected=stage5.changes_detected,
+                        health_state=stage5_transition.next_state,
+                        is_stale=stage5_transition.is_stale,
+                        duration_ms=duration_ms,
+                        radar_id=stage5_updated_source.radar_id,
                         now=finished_at,
                     )
                 )
-            if stage5.graduation_changed:
-                self._safe_publish(
-                    make_graduation_changed_event(
-                        source.source_id,
-                        previous_state=stage5.previous_graduation_state,
-                        new_state=stage5_updated_source.graduation_state,
-                        probation_verified_runs=stage5_updated_source.probation_verified_runs,
-                        probation_required_runs=stage5_updated_source.probation_required_runs,
-                        reason=stage5.graduation_reason or "probation_updated",
-                        run_id=run_id,
-                        radar_id=stage5_radar_id,
-                        now=finished_at,
-                    )
-                )
-            self._safe_publish(
-                make_run_finished_event(
-                    source.source_id,
-                    run_id,
-                    status=stage5_run_status,
-                    records_extracted=len(validated_records),
-                    changes_detected=stage5.changes_detected,
-                    health_state=stage5_transition.next_state,
-                    is_stale=stage5_transition.is_stale,
-                    duration_ms=duration_ms,
-                    radar_id=stage5_radar_id,
-                    now=finished_at,
-                )
-            )
 
             # Stage 6: Best-effort post-commit snapshot pruning (never fails committed run).
             await self._best_effort_prune(
@@ -3305,7 +3501,9 @@ class SourceRunOrchestrator:
         finished_at = self._effective_finished_at(started_at)
         duration_ms = self._duration_ms(started_at, finished_at)
 
-        def _commit_tx(conn: sqlite3.Connection) -> tuple[SourceRow, RunRow]:
+        def _commit_tx(
+            conn: sqlite3.Connection,
+        ) -> tuple[SourceRow, RunRow, tuple[SSEEvent, ...]]:
             current_source = SourceRepository.get(conn, source_id)
             if current_source is None:
                 raise SourceNotFoundError(source_id)
@@ -3354,38 +3552,47 @@ class SourceRunOrchestrator:
                 error_message=error_message,
             )
             RunRepository.update(conn, final_run)
-            return updated_source, final_run
-
-        updated_source, final_run = await self._db.run(_commit_tx)
-
-        # Post-commit SSE: optional fetch.completed(fetch_error) + terminal run.finished.
-        if fetch_error_code is not None:
-            self._safe_publish(
-                make_fetch_completed_event(
-                    source_id,
-                    run_id,
-                    status="fetch_error",
-                    document_count=0,
-                    bundle_id=None,
-                    error_code=fetch_error_code,
-                    radar_id=updated_source.radar_id,
-                    now=finished_at,
+            no_drift_events: list[SSEEvent] = []
+            if fetch_error_code is not None:
+                no_drift_events.append(
+                    self._persist_event_in_tx(
+                        conn,
+                        make_fetch_completed_event(
+                            source_id,
+                            run_id,
+                            status="fetch_error",
+                            document_count=0,
+                            bundle_id=None,
+                            error_code=fetch_error_code,
+                            radar_id=updated_source.radar_id,
+                            now=finished_at,
+                        ),
+                    )
+                )
+            no_drift_events.append(
+                self._persist_event_in_tx(
+                    conn,
+                    make_run_finished_event(
+                        source_id,
+                        run_id,
+                        status=status,
+                        records_extracted=0,
+                        changes_detected=0,
+                        health_state=updated_source.health_state,
+                        is_stale=updated_source.is_stale,
+                        duration_ms=duration_ms,
+                        radar_id=updated_source.radar_id,
+                        now=finished_at,
+                    ),
                 )
             )
-        self._safe_publish(
-            make_run_finished_event(
-                source_id,
-                run_id,
-                status=status,
-                records_extracted=0,
-                changes_detected=0,
-                health_state=updated_source.health_state,
-                is_stale=updated_source.is_stale,
-                duration_ms=duration_ms,
-                radar_id=updated_source.radar_id,
-                now=finished_at,
-            )
-        )
+            return updated_source, final_run, tuple(no_drift_events)
+
+        updated_source, final_run, no_drift_events = await self._db.run(_commit_tx)
+
+        # Post-commit SSE: optional fetch.completed(fetch_error) + terminal run.finished.
+        for evt in no_drift_events:
+            self._safe_publish(evt)
         return updated_source, final_run, finished_at
 
     async def _finalize_interrupted_run(
@@ -3401,7 +3608,7 @@ class SourceRunOrchestrator:
         duration_ms = self._duration_ms(started_at, finished_at)
         error_message = _format_exception_message(exc, secrets=self._secrets)
 
-        def _commit_interrupted(conn: sqlite3.Connection) -> SourceRow:
+        def _commit_interrupted(conn: sqlite3.Connection) -> tuple[SourceRow, SSEEvent]:
             interrupted_run = RunRow(
                 run_id=run_id,
                 source_id=source.source_id,
@@ -3420,7 +3627,19 @@ class SourceRunOrchestrator:
             RunRepository.update(conn, interrupted_run)
             current_source = SourceRepository.get(conn, source.source_id)
             if current_source is None:
-                return source
+                evt = make_run_finished_event(
+                    source.source_id,
+                    run_id,
+                    status="interrupted",
+                    records_extracted=0,
+                    changes_detected=0,
+                    health_state=source.health_state,
+                    is_stale=source.is_stale,
+                    duration_ms=duration_ms,
+                    radar_id=source.radar_id,
+                    now=finished_at,
+                )
+                return source, evt
             next_fetch_errors, next_run_at = _compute_post_run_schedule_outcome(
                 current_source,
                 run_status="interrupted",
@@ -3438,16 +3657,32 @@ class SourceRunOrchestrator:
                 next_run_at=next_run_at,
                 updated_at=updated_at,
             )
-            return current_source.model_copy(
+            updated_source = current_source.model_copy(
                 update={
                     "consecutive_fetch_errors": next_fetch_errors,
                     "next_run_at": next_run_at,
                     "updated_at": updated_at,
                 }
             )
+            interrupted_event = self._persist_event_in_tx(
+                conn,
+                make_run_finished_event(
+                    source.source_id,
+                    run_id,
+                    status="interrupted",
+                    records_extracted=0,
+                    changes_detected=0,
+                    health_state=updated_source.health_state,
+                    is_stale=updated_source.is_stale,
+                    duration_ms=duration_ms,
+                    radar_id=updated_source.radar_id,
+                    now=finished_at,
+                ),
+            )
+            return updated_source, interrupted_event
 
         try:
-            current_source = await self._db.run(_commit_interrupted)
+            _current_source, interrupted_event = await self._db.run(_commit_interrupted)
         except AssertionError:
             raise
         except Exception:
@@ -3459,20 +3694,7 @@ class SourceRunOrchestrator:
             return
 
         # Publish strictly AFTER interrupted status is committed in SQLite.
-        self._safe_publish(
-            make_run_finished_event(
-                source.source_id,
-                run_id,
-                status="interrupted",
-                records_extracted=0,
-                changes_detected=0,
-                health_state=current_source.health_state,
-                is_stale=current_source.is_stale,
-                duration_ms=duration_ms,
-                radar_id=current_source.radar_id,
-                now=finished_at,
-            )
-        )
+        self._safe_publish(interrupted_event)
 
     async def _best_effort_prune(
         self,

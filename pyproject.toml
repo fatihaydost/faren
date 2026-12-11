@@ -15,6 +15,7 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "lxml>=5.3",
     "openai>=3.0.0,<4",
+    "cryptography>=44.0",
 ]
 
 [project.scripts]

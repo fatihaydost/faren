@@ -1956,7 +1956,10 @@ class CanaryVerifier:
 
         active_result, active_grounded, early_result = await self._ground_with_retry(state)
         if early_result is not None or active_result is None:
-            assert early_result is not None
+            if early_result is None:
+                raise RuntimeError(
+                    "Canary grounding returned neither active result nor early result"
+                )
             return early_result
 
         passed, overlap, raw_diff_table = compare_canary_against_extractor(

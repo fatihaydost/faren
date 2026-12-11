@@ -165,9 +165,13 @@ jobs:
           asyncio.run(probe())
           "; then
             echo "Runner supports Chromium sandboxed mode (default minimal seccomp)."
+            echo "### Browser Sandbox Mode: \`sandboxed\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "Strict custom seccomp profile + Chromium sandbox active on runner." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::notice::Runner blocks unprivileged Chromium userns; enabling explicit FAREN_BROWSER_ALLOW_NO_SANDBOX=1 fallback (Docker default seccomp)."
+            echo "::warning::Runner blocks unprivileged Chromium userns; enabling explicit FAREN_BROWSER_ALLOW_NO_SANDBOX=1 fallback (Docker default seccomp)."
             echo "FAREN_BROWSER_ALLOW_NO_SANDBOX=1" >> "$GITHUB_ENV"
+            echo "### Browser Sandbox Mode: \`no_sandbox_fallback\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "Runner blocked unprivileged Chromium userns; fell back to explicit \`FAREN_BROWSER_ALLOW_NO_SANDBOX=1\` with Docker default seccomp." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Run L3 real-Docker security tests (zero-skip gate)

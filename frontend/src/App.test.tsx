@@ -4106,7 +4106,7 @@ describe("App M4a Slice 1 manual rebaseline integration (C9, m8)", () => {
     expect(
       container.querySelector('[data-rebaseline-confirm="true"]'),
     ).toHaveTextContent(
-      "Eski kayıtlar arşivlenir ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez.",
+      "Eski kayıtlar arşivlenir (Kalkanlar filtresi altında görünmeye devam eder) ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez.",
     );
 
     // Switch to src_other_drift -> confirmation MUST reset synchronously (no leak)

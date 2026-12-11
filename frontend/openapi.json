@@ -599,6 +599,80 @@
         "title": "BriefsListResponse",
         "type": "object"
       },
+      "BrowserAction": {
+        "additionalProperties": false,
+        "description": "Declarative bounded interaction executed by the isolated browser tier.",
+        "properties": {
+          "action": {
+            "enum": [
+              "wait_for",
+              "click",
+              "scroll",
+              "fill"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "selector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selector"
+          },
+          "timeout_ms": {
+            "default": 5000,
+            "maximum": 60000.0,
+            "minimum": 1.0,
+            "title": "Timeout Ms",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "BrowserAction",
+        "type": "object"
+      },
+      "BuiltinExtractorRef": {
+        "additionalProperties": false,
+        "description": "Reference to a statically registered built-in Python extractor (spec §3.1).",
+        "properties": {
+          "builtin_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+            "title": "Builtin Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "builtin",
+            "default": "builtin",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "builtin_id"
+        ],
+        "title": "BuiltinExtractorRef",
+        "type": "object"
+      },
       "CanaryDiffRowDTO": {
         "additionalProperties": false,
         "description": "Single field-level comparison row emitted by the independent Canary verifier.",
@@ -770,6 +844,35 @@
         "title": "ChangeEventsListResponse",
         "type": "object"
       },
+      "DailyTokenUsagePointDTO": {
+        "additionalProperties": false,
+        "description": "Single UTC-day token and LLM call aggregation bucket.",
+        "properties": {
+          "day_utc": {
+            "maxLength": 10,
+            "minLength": 10,
+            "title": "Day Utc",
+            "type": "string"
+          },
+          "llm_calls": {
+            "minimum": 0.0,
+            "title": "Llm Calls",
+            "type": "integer"
+          },
+          "tokens": {
+            "minimum": 0.0,
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "day_utc",
+          "tokens",
+          "llm_calls"
+        ],
+        "title": "DailyTokenUsagePointDTO",
+        "type": "object"
+      },
       "DiffComputedEvent": {
         "additionalProperties": false,
         "description": "Typed ``diff.computed`` SSE event envelope.",
@@ -875,6 +978,64 @@
           "quarantined"
         ],
         "title": "DiffComputedPayload",
+        "type": "object"
+      },
+      "DryRunResultDTO": {
+        "additionalProperties": false,
+        "description": "Sandbox dry-run execution outcome for manual spec edits.",
+        "properties": {
+          "bundle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bundle Id"
+          },
+          "duration_ms": {
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "type": "number"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "preview_records": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Preview Records",
+            "type": "array"
+          },
+          "records_extracted": {
+            "minimum": 0.0,
+            "title": "Records Extracted",
+            "type": "integer"
+          },
+          "stderr_tail": {
+            "default": "",
+            "title": "Stderr Tail",
+            "type": "string"
+          },
+          "validation_errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Validation Errors",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ok",
+          "records_extracted",
+          "duration_ms"
+        ],
+        "title": "DryRunResultDTO",
         "type": "object"
       },
       "Expectations": {
@@ -1532,6 +1693,28 @@
         "title": "ExtractCompletedPayload",
         "type": "object"
       },
+      "ExtractorCode": {
+        "additionalProperties": false,
+        "description": "Stateless Python extractor source executed inside an isolated sandbox (spec §3.1).",
+        "properties": {
+          "kind": {
+            "const": "code",
+            "default": "code",
+            "title": "Kind",
+            "type": "string"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "ExtractorCode",
+        "type": "object"
+      },
       "FeedbackCreateRequest": {
         "additionalProperties": false,
         "description": "Request payload for ``POST /api/feedback`` (upsert on ``(source_id, record_key)``).",
@@ -1808,6 +1991,94 @@
           "status"
         ],
         "title": "FetchCompletedPayload",
+        "type": "object"
+      },
+      "FetchPlan": {
+        "additionalProperties": false,
+        "description": "Declarative host-executed fetch specification for a monitored source (spec §3.1).",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserAction"
+            },
+            "maxItems": 12,
+            "title": "Actions",
+            "type": "array"
+          },
+          "detail_link_selector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail Link Selector"
+          },
+          "max_pages": {
+            "default": 1,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Max Pages",
+            "type": "integer"
+          },
+          "pagination": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "next_link": "#/components/schemas/NextLinkPagination",
+                    "url_template": "#/components/schemas/UrlTemplatePagination"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/NextLinkPagination"
+                  },
+                  {
+                    "$ref": "#/components/schemas/UrlTemplatePagination"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pagination"
+          },
+          "secret_header_refs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Secret Header Refs",
+            "type": "object"
+          },
+          "seed_urls": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Seed Urls",
+            "type": "array"
+          },
+          "tier": {
+            "default": "static_http",
+            "enum": [
+              "static_http",
+              "feed",
+              "pdf",
+              "browser"
+            ],
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seed_urls"
+        ],
+        "title": "FetchPlan",
         "type": "object"
       },
       "FieldDef": {
@@ -2240,6 +2511,459 @@
           "total_events"
         ],
         "title": "LatestRunSummaryDTO",
+        "type": "object"
+      },
+      "Learning": {
+        "additionalProperties": false,
+        "description": "Concise technical note attached to a ``SourceSpec`` by Explorer or Repairer.",
+        "properties": {
+          "active": {
+            "default": true,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "category": {
+            "default": "dom",
+            "enum": [
+              "dom",
+              "fetch",
+              "parsing",
+              "quirk"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Note",
+            "type": "string"
+          },
+          "retired_reason": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retired Reason"
+          }
+        },
+        "required": [
+          "id",
+          "note"
+        ],
+        "title": "Learning",
+        "type": "object"
+      },
+      "ManualSpecEditPayloadDTO": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/sources/{source_id}/specs/manual``.",
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "expectations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Expectations"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "extractor": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "builtin": "#/components/schemas/BuiltinExtractorRef",
+                    "code": "#/components/schemas/ExtractorCode"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/BuiltinExtractorRef"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ExtractorCode"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extractor"
+          },
+          "fetch_plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FetchPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "learnings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Learning"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learnings"
+          },
+          "record_key": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Key"
+          },
+          "record_schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordSchema"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snapshot_bundle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Bundle Id"
+          },
+          "summary": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary"
+        ],
+        "title": "ManualSpecEditPayloadDTO",
+        "type": "object"
+      },
+      "ManualSpecEditResponse": {
+        "additionalProperties": false,
+        "description": "Response payload for ``POST /api/sources/{source_id}/specs/manual``.",
+        "properties": {
+          "dry_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DryRunResultDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dry_run_only": {
+            "title": "Dry Run Only",
+            "type": "boolean"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceDetailDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceSpecDetailDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "dry_run_only"
+        ],
+        "title": "ManualSpecEditResponse",
+        "type": "object"
+      },
+      "ModelConfigRoleUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``PUT /api/model-configs/{role}``.",
+        "properties": {
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/ModelTargetDTO"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "targets"
+        ],
+        "title": "ModelConfigRoleUpdateRequest",
+        "type": "object"
+      },
+      "ModelConfigRoleUpdateResponse": {
+        "additionalProperties": false,
+        "description": "Response payload for ``PUT /api/model-configs/{role}``.",
+        "properties": {
+          "reloaded": {
+            "title": "Reloaded",
+            "type": "boolean"
+          },
+          "role": {
+            "enum": [
+              "explorer",
+              "repairer",
+              "analyst",
+              "canary"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "database",
+              "default"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/ModelTargetDTO"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "role",
+          "source",
+          "targets",
+          "reloaded"
+        ],
+        "title": "ModelConfigRoleUpdateResponse",
+        "type": "object"
+      },
+      "ModelConfigsListResponse": {
+        "additionalProperties": false,
+        "description": "All role model configurations and active billing guard flag.",
+        "properties": {
+          "llm_configured": {
+            "title": "Llm Configured",
+            "type": "boolean"
+          },
+          "paid_models_allowed": {
+            "title": "Paid Models Allowed",
+            "type": "boolean"
+          },
+          "roles": {
+            "items": {
+              "$ref": "#/components/schemas/RoleModelConfigDTO"
+            },
+            "title": "Roles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "paid_models_allowed",
+          "llm_configured",
+          "roles"
+        ],
+        "title": "ModelConfigsListResponse",
+        "type": "object"
+      },
+      "ModelTargetDTO": {
+        "additionalProperties": false,
+        "description": "Editable model target preserving ``extra_body`` and structured-output settings (M5 C1).",
+        "properties": {
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "extra_body": {
+            "additionalProperties": true,
+            "title": "Extra Body",
+            "type": "object"
+          },
+          "max_tokens": {
+            "default": 4096,
+            "maximum": 65536.0,
+            "minimum": 64.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "priority": {
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "provider": {
+            "enum": [
+              "openrouter",
+              "openai_compat"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "response_format_mode": {
+            "default": "json_object",
+            "enum": [
+              "json_object",
+              "json_schema",
+              "prompt_fenced"
+            ],
+            "title": "Response Format Mode",
+            "type": "string"
+          },
+          "supports_structured_output": {
+            "default": true,
+            "title": "Supports Structured Output",
+            "type": "boolean"
+          },
+          "target_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Target Name",
+            "type": "string"
+          },
+          "timeout_s": {
+            "default": 30.0,
+            "exclusiveMinimum": 0.0,
+            "maximum": 300.0,
+            "title": "Timeout S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "target_name",
+          "priority",
+          "provider",
+          "model"
+        ],
+        "title": "ModelTargetDTO",
+        "type": "object"
+      },
+      "NextLinkPagination": {
+        "additionalProperties": false,
+        "description": "Pagination strategy that follows a CSS selector to the next page link.",
+        "properties": {
+          "kind": {
+            "const": "next_link",
+            "default": "next_link",
+            "title": "Kind",
+            "type": "string"
+          },
+          "selector": {
+            "minLength": 1,
+            "title": "Selector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "title": "NextLinkPagination",
+        "type": "object"
+      },
+      "PreferencesDTO": {
+        "additionalProperties": false,
+        "description": "Workspace preferences returned by ``GET /api/preferences``.",
+        "properties": {
+          "ui_locale": {
+            "enum": [
+              "tr",
+              "en"
+            ],
+            "title": "Ui Locale",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ui_locale"
+        ],
+        "title": "PreferencesDTO",
+        "type": "object"
+      },
+      "PreferencesUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``PUT /api/preferences``.",
+        "properties": {
+          "ui_locale": {
+            "enum": [
+              "tr",
+              "en"
+            ],
+            "title": "Ui Locale",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ui_locale"
+        ],
+        "title": "PreferencesUpdateRequest",
         "type": "object"
       },
       "ProbationStatusResponse": {
@@ -3535,6 +4259,110 @@
         "title": "ReplayVerificationResponse",
         "type": "object"
       },
+      "RoleModelConfigDTO": {
+        "additionalProperties": false,
+        "description": "Ordered failover chain for one agent role.",
+        "properties": {
+          "role": {
+            "enum": [
+              "explorer",
+              "repairer",
+              "analyst",
+              "canary"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "database",
+              "default"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/ModelTargetDTO"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "role",
+          "source",
+          "targets"
+        ],
+        "title": "RoleModelConfigDTO",
+        "type": "object"
+      },
+      "RunEventDTO": {
+        "additionalProperties": false,
+        "description": "Single persisted redacted X-Ray event row.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "event_type": {
+            "minLength": 1,
+            "title": "Event Type",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          }
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "created_at"
+        ],
+        "title": "RunEventDTO",
+        "type": "object"
+      },
       "RunFinishedEvent": {
         "additionalProperties": false,
         "description": "Typed ``run.finished`` SSE event envelope.",
@@ -3841,6 +4669,7 @@
             "repair.started": "#/components/schemas/RepairStartedEvent",
             "run.finished": "#/components/schemas/RunFinishedEvent",
             "run.started": "#/components/schemas/RunStartedEvent",
+            "spec.updated": "#/components/schemas/SpecUpdatedEvent",
             "system.heartbeat": "#/components/schemas/SystemHeartbeatEvent"
           },
           "propertyName": "type"
@@ -3880,10 +4709,405 @@
             "$ref": "#/components/schemas/AnalystCompletedEvent"
           },
           {
+            "$ref": "#/components/schemas/SpecUpdatedEvent"
+          },
+          {
             "$ref": "#/components/schemas/RunFinishedEvent"
           }
         ],
         "title": "SSEEvent"
+      },
+      "SecretCreateRequest": {
+        "additionalProperties": false,
+        "description": "Write-only creation payload for ``POST /api/secrets``.",
+        "properties": {
+          "allowed_domains": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Allowed Domains",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "header",
+              "cookie"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "value": {
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "value",
+          "allowed_domains"
+        ],
+        "title": "SecretCreateRequest",
+        "type": "object"
+      },
+      "SecretDeleteResponse": {
+        "additionalProperties": false,
+        "description": "Response payload for ``DELETE /api/secrets/{name}``.",
+        "properties": {
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "name"
+        ],
+        "title": "SecretDeleteResponse",
+        "type": "object"
+      },
+      "SecretMetadataDTO": {
+        "additionalProperties": false,
+        "description": "Write-only public secret metadata (NEVER includes plaintext or ciphertext).",
+        "properties": {
+          "allowed_domains": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Domains",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "header",
+              "cookie"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "referenced_by_source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Referenced By Source Ids",
+            "type": "array"
+          },
+          "secret_id": {
+            "minLength": 1,
+            "title": "Secret Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret_id",
+          "name",
+          "kind",
+          "allowed_domains",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SecretMetadataDTO",
+        "type": "object"
+      },
+      "SecretUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Write-only update/rotation payload for ``PUT /api/secrets/{name}``.",
+        "properties": {
+          "allowed_domains": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Domains"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "header",
+                  "cookie"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "title": "SecretUpdateRequest",
+        "type": "object"
+      },
+      "SecretsListResponse": {
+        "additionalProperties": false,
+        "description": "Collection payload returned by ``GET /api/secrets``.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SecretMetadataDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "SecretsListResponse",
+        "type": "object"
+      },
+      "SnapshotBundleSummaryDTO": {
+        "additionalProperties": false,
+        "description": "Snapshot bundle summary returned by ``GET /api/sources/{source_id}/snapshots``.",
+        "properties": {
+          "bundle_id": {
+            "minLength": 1,
+            "title": "Bundle Id",
+            "type": "string"
+          },
+          "document_count": {
+            "minimum": 0.0,
+            "title": "Document Count",
+            "type": "integer"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/SnapshotDocMetaDTO"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
+          "fetched_at": {
+            "format": "date-time",
+            "title": "Fetched At",
+            "type": "string"
+          },
+          "is_last_healthy": {
+            "title": "Is Last Healthy",
+            "type": "boolean"
+          },
+          "pinned": {
+            "title": "Pinned",
+            "type": "boolean"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bundle_id",
+          "source_id",
+          "fetched_at",
+          "document_count",
+          "size_bytes",
+          "pinned",
+          "is_last_healthy"
+        ],
+        "title": "SnapshotBundleSummaryDTO",
+        "type": "object"
+      },
+      "SnapshotDocMetaDTO": {
+        "additionalProperties": false,
+        "description": "Compact document metadata inside a persisted snapshot bundle.",
+        "properties": {
+          "content_type": {
+            "title": "Content Type",
+            "type": "string"
+          },
+          "doc_index": {
+            "minimum": 0.0,
+            "title": "Doc Index",
+            "type": "integer"
+          },
+          "is_pdf": {
+            "title": "Is Pdf",
+            "type": "boolean"
+          },
+          "status_code": {
+            "maximum": 599.0,
+            "minimum": 100.0,
+            "title": "Status Code",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "xhr_count": {
+            "minimum": 0.0,
+            "title": "Xhr Count",
+            "type": "integer"
+          },
+          "xhr_urls": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Xhr Urls",
+            "type": "array"
+          }
+        },
+        "required": [
+          "doc_index",
+          "url",
+          "content_type",
+          "status_code",
+          "is_pdf",
+          "xhr_count"
+        ],
+        "title": "SnapshotDocMetaDTO",
+        "type": "object"
+      },
+      "SnapshotPreviewResponse": {
+        "additionalProperties": false,
+        "description": "Bounded redacted snapshot document or XHR preview (max 32 KiB UTF-8).",
+        "properties": {
+          "bundle_id": {
+            "minLength": 1,
+            "title": "Bundle Id",
+            "type": "string"
+          },
+          "content_type": {
+            "title": "Content Type",
+            "type": "string"
+          },
+          "doc_index": {
+            "minimum": 0.0,
+            "title": "Doc Index",
+            "type": "integer"
+          },
+          "is_pdf": {
+            "title": "Is Pdf",
+            "type": "boolean"
+          },
+          "preview_text": {
+            "title": "Preview Text",
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "xhr_index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Xhr Index"
+          }
+        },
+        "required": [
+          "bundle_id",
+          "source_id",
+          "doc_index",
+          "url",
+          "content_type",
+          "size_bytes",
+          "is_pdf",
+          "truncated",
+          "preview_text"
+        ],
+        "title": "SnapshotPreviewResponse",
+        "type": "object"
+      },
+      "SnapshotsListResponse": {
+        "additionalProperties": false,
+        "description": "Collection payload returned by ``GET /api/sources/{source_id}/snapshots``.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SnapshotBundleSummaryDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "items"
+        ],
+        "title": "SnapshotsListResponse",
+        "type": "object"
       },
       "SourceDetailDTO": {
         "additionalProperties": false,
@@ -4361,6 +5585,294 @@
         "title": "SourceScheduleUpdateRequest",
         "type": "object"
       },
+      "SourceSpec": {
+        "additionalProperties": false,
+        "description": "Immutable versioned specification defining how a source is fetched and extracted.",
+        "properties": {
+          "author": {
+            "default": "explore",
+            "enum": [
+              "explore",
+              "repair",
+              "manual",
+              "rollback"
+            ],
+            "title": "Author",
+            "type": "string"
+          },
+          "expectations": {
+            "$ref": "#/components/schemas/Expectations"
+          },
+          "extractor": {
+            "discriminator": {
+              "mapping": {
+                "builtin": "#/components/schemas/BuiltinExtractorRef",
+                "code": "#/components/schemas/ExtractorCode"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BuiltinExtractorRef"
+              },
+              {
+                "$ref": "#/components/schemas/ExtractorCode"
+              }
+            ],
+            "title": "Extractor"
+          },
+          "fetch_plan": {
+            "$ref": "#/components/schemas/FetchPlan"
+          },
+          "learnings": {
+            "items": {
+              "$ref": "#/components/schemas/Learning"
+            },
+            "title": "Learnings",
+            "type": "array"
+          },
+          "record_key": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Record Key",
+            "type": "array"
+          },
+          "record_schema": {
+            "$ref": "#/components/schemas/RecordSchema"
+          },
+          "summary": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Summary",
+            "type": "string"
+          },
+          "version": {
+            "default": 1,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fetch_plan",
+          "record_schema",
+          "record_key",
+          "extractor"
+        ],
+        "title": "SourceSpec",
+        "type": "object"
+      },
+      "SourceSpecDetailDTO": {
+        "additionalProperties": false,
+        "description": "Full immutable ``SourceSpec`` version detail.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "is_active": {
+            "title": "Is Active",
+            "type": "boolean"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/SourceSpec"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "version",
+          "is_active",
+          "created_at",
+          "spec"
+        ],
+        "title": "SourceSpecDetailDTO",
+        "type": "object"
+      },
+      "SourceSpecDiffResponse": {
+        "additionalProperties": false,
+        "description": "Unified extractor diff and structured plan/expectations changes between two versions.",
+        "properties": {
+          "expectations_changed": {
+            "title": "Expectations Changed",
+            "type": "boolean"
+          },
+          "expectations_diff": {
+            "additionalProperties": true,
+            "title": "Expectations Diff",
+            "type": "object"
+          },
+          "extractor_unified_diff": {
+            "title": "Extractor Unified Diff",
+            "type": "string"
+          },
+          "fetch_plan_changed": {
+            "title": "Fetch Plan Changed",
+            "type": "boolean"
+          },
+          "fetch_plan_diff": {
+            "additionalProperties": true,
+            "title": "Fetch Plan Diff",
+            "type": "object"
+          },
+          "from_version": {
+            "minimum": 1.0,
+            "title": "From Version",
+            "type": "integer"
+          },
+          "learnings_changed": {
+            "title": "Learnings Changed",
+            "type": "boolean"
+          },
+          "schema_changed": {
+            "title": "Schema Changed",
+            "type": "boolean"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "to_version": {
+            "minimum": 1.0,
+            "title": "To Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "from_version",
+          "to_version",
+          "extractor_unified_diff",
+          "fetch_plan_changed",
+          "expectations_changed",
+          "schema_changed",
+          "learnings_changed"
+        ],
+        "title": "SourceSpecDiffResponse",
+        "type": "object"
+      },
+      "SourceSpecListResponse": {
+        "additionalProperties": false,
+        "description": "Immutable spec version history list for a source.",
+        "properties": {
+          "active_spec_version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Spec Version"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SourceSpecVersionSummaryDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "schema_locked": {
+            "title": "Schema Locked",
+            "type": "boolean"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "schema_locked",
+          "items"
+        ],
+        "title": "SourceSpecListResponse",
+        "type": "object"
+      },
+      "SourceSpecVersionSummaryDTO": {
+        "additionalProperties": false,
+        "description": "Compact immutable ``SourceSpec`` version metadata for ``GET /api/sources/{id}/specs``.",
+        "properties": {
+          "author": {
+            "enum": [
+              "explore",
+              "repair",
+              "manual",
+              "rollback"
+            ],
+            "title": "Author",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "extractor_kind": {
+            "enum": [
+              "builtin",
+              "code"
+            ],
+            "title": "Extractor Kind",
+            "type": "string"
+          },
+          "fetch_tier": {
+            "enum": [
+              "static_http",
+              "feed",
+              "pdf",
+              "browser"
+            ],
+            "title": "Fetch Tier",
+            "type": "string"
+          },
+          "is_active": {
+            "title": "Is Active",
+            "type": "boolean"
+          },
+          "schema_compatible_with_active": {
+            "title": "Schema Compatible With Active",
+            "type": "boolean"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "is_active",
+          "author",
+          "summary",
+          "fetch_tier",
+          "extractor_kind",
+          "schema_compatible_with_active",
+          "created_at"
+        ],
+        "title": "SourceSpecVersionSummaryDTO",
+        "type": "object"
+      },
       "SourceSummaryDTO": {
         "additionalProperties": false,
         "description": "Summary projection of a monitored source returned by ``GET /api/sources``.",
@@ -4599,6 +6111,346 @@
         "title": "SourceSummaryDTO",
         "type": "object"
       },
+      "SourceUsageSummaryDTO": {
+        "additionalProperties": false,
+        "description": "Per-source 7-day UTC token usage and $0 steady-state run breakdown.",
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DailyTokenUsagePointDTO"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "llm_runs_7d": {
+            "minimum": 0.0,
+            "title": "Llm Runs 7D",
+            "type": "integer"
+          },
+          "total_llm_calls_7d": {
+            "minimum": 0.0,
+            "title": "Total Llm Calls 7D",
+            "type": "integer"
+          },
+          "total_tokens_7d": {
+            "minimum": 0.0,
+            "title": "Total Tokens 7D",
+            "type": "integer"
+          },
+          "zero_llm_runs_7d": {
+            "minimum": 0.0,
+            "title": "Zero Llm Runs 7D",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "days",
+          "total_tokens_7d",
+          "total_llm_calls_7d",
+          "zero_llm_runs_7d",
+          "llm_runs_7d"
+        ],
+        "title": "SourceUsageSummaryDTO",
+        "type": "object"
+      },
+      "SourceXRayResponse": {
+        "additionalProperties": false,
+        "description": "Agent X-Ray state, daily budgets, 7-day token strip, and persisted timeline.",
+        "properties": {
+          "active_spec_version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Spec Version"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/RunEventDTO"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "graduation_state": {
+            "enum": [
+              "exploring",
+              "probation",
+              "scripted"
+            ],
+            "title": "Graduation State",
+            "type": "string"
+          },
+          "health_canary_calls_today": {
+            "minimum": 0.0,
+            "title": "Health Canary Calls Today",
+            "type": "integer"
+          },
+          "health_state": {
+            "enum": [
+              "healthy",
+              "suspect",
+              "confirmed_drift",
+              "repairing",
+              "probation",
+              "needs_attention"
+            ],
+            "title": "Health State",
+            "type": "string"
+          },
+          "max_daily_health_canary_calls": {
+            "minimum": 1.0,
+            "title": "Max Daily Health Canary Calls",
+            "type": "integer"
+          },
+          "max_daily_repair_attempts": {
+            "minimum": 1.0,
+            "title": "Max Daily Repair Attempts",
+            "type": "integer"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "probation_required_runs": {
+            "minimum": 1.0,
+            "title": "Probation Required Runs",
+            "type": "integer"
+          },
+          "probation_verified_runs": {
+            "minimum": 0.0,
+            "title": "Probation Verified Runs",
+            "type": "integer"
+          },
+          "repair_attempts_today": {
+            "minimum": 0.0,
+            "title": "Repair Attempts Today",
+            "type": "integer"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "usage_7d": {
+            "$ref": "#/components/schemas/SourceUsageSummaryDTO"
+          }
+        },
+        "required": [
+          "source_id",
+          "graduation_state",
+          "health_state",
+          "probation_verified_runs",
+          "probation_required_runs",
+          "health_canary_calls_today",
+          "max_daily_health_canary_calls",
+          "repair_attempts_today",
+          "max_daily_repair_attempts",
+          "usage_7d",
+          "events"
+        ],
+        "title": "SourceXRayResponse",
+        "type": "object"
+      },
+      "SpecRollbackRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/sources/{source_id}/specs/rollback``.",
+        "properties": {
+          "summary": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "target_version": {
+            "minimum": 1.0,
+            "title": "Target Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target_version"
+        ],
+        "title": "SpecRollbackRequest",
+        "type": "object"
+      },
+      "SpecRollbackResponse": {
+        "additionalProperties": false,
+        "description": "Response payload for ``POST /api/sources/{source_id}/specs/rollback``.",
+        "properties": {
+          "rolled_back_to_version": {
+            "minimum": 1.0,
+            "title": "Rolled Back To Version",
+            "type": "integer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceDetailDTO"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/SourceSpecDetailDTO"
+          }
+        },
+        "required": [
+          "source",
+          "spec",
+          "rolled_back_to_version"
+        ],
+        "title": "SpecRollbackResponse",
+        "type": "object"
+      },
+      "SpecUpdatedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``spec.updated`` SSE event envelope (manual edit or rollback).",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/SpecUpdatedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "spec.updated",
+            "default": "spec.updated",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "source_id",
+          "payload"
+        ],
+        "title": "SpecUpdatedEvent",
+        "type": "object"
+      },
+      "SpecUpdatedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``spec.updated`` SSE events (manual edit / rollback, M5 S4/r1).",
+        "properties": {
+          "author": {
+            "enum": [
+              "explore",
+              "repair",
+              "manual",
+              "rollback"
+            ],
+            "title": "Author",
+            "type": "string"
+          },
+          "from_version": {
+            "minimum": 1,
+            "title": "From Version",
+            "type": "integer"
+          },
+          "health_state": {
+            "enum": [
+              "healthy",
+              "suspect",
+              "confirmed_drift",
+              "repairing",
+              "probation",
+              "needs_attention"
+            ],
+            "title": "Health State",
+            "type": "string"
+          },
+          "rolled_back_to_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rolled Back To Version"
+          },
+          "summary": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "to_version": {
+            "minimum": 2,
+            "title": "To Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_version",
+          "to_version",
+          "author",
+          "summary",
+          "health_state"
+        ],
+        "title": "SpecUpdatedPayload",
+        "type": "object"
+      },
       "SystemHeartbeatEvent": {
         "additionalProperties": false,
         "description": "Typed ``system.heartbeat`` SSE event envelope.",
@@ -4654,6 +6506,40 @@
         "title": "SystemHeartbeatEvent",
         "type": "object"
       },
+      "UrlTemplatePagination": {
+        "additionalProperties": false,
+        "description": "Pagination strategy expanding an absolute URL template with ``{page}``.",
+        "properties": {
+          "end_page": {
+            "default": 5,
+            "minimum": 0.0,
+            "title": "End Page",
+            "type": "integer"
+          },
+          "kind": {
+            "const": "url_template",
+            "default": "url_template",
+            "title": "Kind",
+            "type": "string"
+          },
+          "start_page": {
+            "default": 1,
+            "minimum": 0.0,
+            "title": "Start Page",
+            "type": "integer"
+          },
+          "template": {
+            "minLength": 1,
+            "title": "Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "title": "UrlTemplatePagination",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -4692,6 +6578,67 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "WorkspaceUsageResponse": {
+        "additionalProperties": false,
+        "description": "Workspace-wide 7d/30d token usage returned by ``GET /api/usage``.",
+        "properties": {
+          "days_7d": {
+            "items": {
+              "$ref": "#/components/schemas/DailyTokenUsagePointDTO"
+            },
+            "title": "Days 7D",
+            "type": "array"
+          },
+          "steady_state_zero_cost_ratio": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Steady State Zero Cost Ratio",
+            "type": "number"
+          },
+          "total_llm_calls_30d": {
+            "minimum": 0.0,
+            "title": "Total Llm Calls 30D",
+            "type": "integer"
+          },
+          "total_llm_calls_7d": {
+            "minimum": 0.0,
+            "title": "Total Llm Calls 7D",
+            "type": "integer"
+          },
+          "total_runs_30d": {
+            "minimum": 0.0,
+            "title": "Total Runs 30D",
+            "type": "integer"
+          },
+          "total_tokens_30d": {
+            "minimum": 0.0,
+            "title": "Total Tokens 30D",
+            "type": "integer"
+          },
+          "total_tokens_7d": {
+            "minimum": 0.0,
+            "title": "Total Tokens 7D",
+            "type": "integer"
+          },
+          "zero_llm_runs_30d": {
+            "minimum": 0.0,
+            "title": "Zero Llm Runs 30D",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "days_7d",
+          "total_tokens_7d",
+          "total_tokens_30d",
+          "total_llm_calls_7d",
+          "total_llm_calls_30d",
+          "zero_llm_runs_30d",
+          "total_runs_30d",
+          "steady_state_zero_cost_ratio"
+        ],
+        "title": "WorkspaceUsageResponse",
         "type": "object"
       }
     }
@@ -5430,6 +7377,145 @@
         ]
       }
     },
+    "/api/model-configs": {
+      "get": {
+        "operationId": "list_model_configs_api_model_configs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelConfigsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Model Configs",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/model-configs/{role}": {
+      "put": {
+        "operationId": "update_role_model_configs_api_model_configs__role__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "enum": [
+                "explorer",
+                "repairer",
+                "analyst",
+                "canary"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelConfigRoleUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelConfigRoleUpdateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Role Model Configs",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/preferences": {
+      "get": {
+        "operationId": "get_preferences_api_preferences_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Preferences",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "update_preferences_api_preferences_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferencesUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Preferences",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/radars": {
       "get": {
         "operationId": "list_radars_api_radars_get",
@@ -5691,6 +7777,158 @@
         "summary": "Trigger Radar Batch Run",
         "tags": [
           "radars"
+        ]
+      }
+    },
+    "/api/secrets": {
+      "get": {
+        "operationId": "list_secrets_api_secrets_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Secrets",
+        "tags": [
+          "settings"
+        ]
+      },
+      "post": {
+        "operationId": "create_secret_api_secrets_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecretCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretMetadataDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Secret",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/secrets/{name}": {
+      "delete": {
+        "operationId": "delete_secret_api_secrets__name__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretDeleteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Secret",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "update_secret_api_secrets__name__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecretUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretMetadataDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Secret",
+        "tags": [
+          "settings"
         ]
       }
     },
@@ -6446,6 +8684,537 @@
         "summary": "Update Source Schedule",
         "tags": [
           "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/snapshots": {
+      "get": {
+        "operationId": "list_source_snapshots_api_sources__source_id__snapshots_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Source Snapshots",
+        "tags": [
+          "xray"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/snapshots/{bundle_id}/preview": {
+      "get": {
+        "operationId": "preview_source_snapshot_api_sources__source_id__snapshots__bundle_id__preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "bundle_id",
+            "required": true,
+            "schema": {
+              "title": "Bundle Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "doc_index",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Doc Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "xhr_index",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Xhr Index"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotPreviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Source Snapshot",
+        "tags": [
+          "xray"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/specs": {
+      "get": {
+        "operationId": "list_source_specs_api_sources__source_id__specs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceSpecListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Source Specs",
+        "tags": [
+          "xray"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/specs/diff": {
+      "get": {
+        "operationId": "diff_source_specs_api_sources__source_id__specs_diff_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from_version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "From Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to_version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "To Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceSpecDiffResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Diff Source Specs",
+        "tags": [
+          "xray"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/specs/manual": {
+      "post": {
+        "operationId": "manual_edit_source_spec_api_sources__source_id__specs_manual_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualSpecEditPayloadDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManualSpecEditResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Manual Edit Source Spec",
+        "tags": [
+          "xray"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/specs/rollback": {
+      "post": {
+        "operationId": "rollback_source_spec_api_sources__source_id__specs_rollback_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpecRollbackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpecRollbackResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rollback Source Spec",
+        "tags": [
+          "xray"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/specs/{version}": {
+      "get": {
+        "operationId": "get_source_spec_detail_api_sources__source_id__specs__version__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceSpecDetailDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Source Spec Detail",
+        "tags": [
+          "xray"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/xray": {
+      "get": {
+        "operationId": "get_source_xray_api_sources__source_id__xray_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_event_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After Event Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "event_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Event Type"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last-Event-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceXRayResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Source Xray",
+        "tags": [
+          "xray"
+        ]
+      }
+    },
+    "/api/usage": {
+      "get": {
+        "operationId": "get_workspace_usage_endpoint_api_usage_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceUsageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Workspace Usage Endpoint",
+        "tags": [
+          "settings"
         ]
       }
     }

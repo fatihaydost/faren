@@ -6,7 +6,12 @@ import type {
 } from "../api/sourcesClient";
 import { makeFeedbackKey } from "../hooks/useRadarsAndAlerts";
 import { tx, useLocale, type Locale } from "../i18n";
-import { formatCount, formatFieldValue, formatTimestampTr } from "../lib/format";
+import {
+  formatCount,
+  formatFieldValue,
+  formatTimestampTr,
+  sanitizeSingleLine,
+} from "../lib/format";
 import {
   DEFAULT_SUSPECT_ESCALATION_THRESHOLD,
   deriveTableColumns,
@@ -87,26 +92,7 @@ function formatRunHeadingTimestamp(
 }
 
 function sanitizeSingleLineDetail(value: unknown): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-
-  const normalized = value
-    .replace(/[\r\n\t\u000B\u000C\u0085\u2028\u2029]+/g, " ")
-    .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (normalized.length === 0) {
-    return null;
-  }
-
-  const codePoints = Array.from(normalized);
-  if (codePoints.length <= MAX_INCIDENT_DETAIL_LENGTH) {
-    return normalized;
-  }
-
-  return `${codePoints.slice(0, MAX_INCIDENT_DETAIL_LENGTH - 1).join("")}…`;
+  return sanitizeSingleLine(value, MAX_INCIDENT_DETAIL_LENGTH);
 }
 
 function getPositiveSafeInt(value: unknown): number | null {
@@ -880,14 +866,14 @@ export function ChangeFeed({
           className="feed-group"
           data-run-id={group.runId}
         >
-          <div className="feed-group-head">
+          <h3 className="feed-group-head">
             <time className="feed-group-time num" dateTime={group.createdAt}>
               {formatRunHeadingTimestamp(group.createdAt, now, locale)}
             </time>
             <span className="feed-group-meta num">
               {getGroupMetaLabel(group, locale)}
             </span>
-          </div>
+          </h3>
 
           <ul className="feed-list">
             {group.events.map((event) => {

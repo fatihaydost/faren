@@ -25,6 +25,7 @@ import {
   formatFieldValue,
   formatTimestampTr,
   isSafeHttpUrl,
+  sanitizeSingleLine,
 } from "../lib/format";
 import {
   deriveTableColumns,
@@ -93,26 +94,7 @@ function sanitizeSingleLineMessage(
   message: string | null | undefined,
   maxLength: number,
 ): string | null {
-  if (typeof message !== "string") {
-    return null;
-  }
-
-  const normalized = message
-    .replace(/[\r\n\t\u000B\u000C\u0085\u2028\u2029]+/g, " ")
-    .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (normalized.length === 0) {
-    return null;
-  }
-
-  const codePoints = Array.from(normalized);
-  if (codePoints.length <= maxLength) {
-    return normalized;
-  }
-
-  return `${codePoints.slice(0, maxLength - 1).join("")}…`;
+  return sanitizeSingleLine(message, maxLength);
 }
 
 function truncateCodePoints(text: string, maxLength: number): string {

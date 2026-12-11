@@ -23,7 +23,7 @@ import {
   localizeApiErrorDetailTr,
 } from "../lib/recordView";
 import { type Locale, tx, useLocale } from "../i18n";
-import { formatCount } from "../lib/format";
+import { formatCount, sanitizeSingleLine as sanitizeSingleLineShared } from "../lib/format";
 import { BriefCard } from "./BriefCard";
 import {
   AlertOctagonIcon,
@@ -84,22 +84,7 @@ const MAX_ERROR_MESSAGE_LENGTH = 240;
 function sanitizeSingleLine(
   message: string | null | undefined,
 ): string | null {
-  if (typeof message !== "string") {
-    return null;
-  }
-  const normalized = message
-    .replace(/[\r\n\t\u000B\u000C\u0085\u2028\u2029]+/g, " ")
-    .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (normalized.length === 0) {
-    return null;
-  }
-  const chars = Array.from(normalized);
-  if (chars.length <= MAX_ERROR_MESSAGE_LENGTH) {
-    return normalized;
-  }
-  return `${chars.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1).join("")}…`;
+  return sanitizeSingleLineShared(message, MAX_ERROR_MESSAGE_LENGTH);
 }
 
 function extractErrorMessage(

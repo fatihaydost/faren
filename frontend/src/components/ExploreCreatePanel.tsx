@@ -6,7 +6,7 @@ import {
   type FetchTier,
 } from "../api/sourcesClient";
 import { useLocale, tx as txDirect } from "../i18n";
-import { isSafeHttpUrl } from "../lib/format";
+import { isSafeHttpUrl, sanitizeSingleLine } from "../lib/format";
 import {
   getBrowserUnavailableMessage,
   getInvalidPdfContentTypeMessage,
@@ -41,26 +41,7 @@ const SEED_URL_PLACEHOLDER_EN = ["https:", "", "example.edu", "grants"].join(
 function sanitizeSingleLineMessage(
   message: string | null | undefined,
 ): string | null {
-  if (typeof message !== "string") {
-    return null;
-  }
-
-  const normalized = message
-    .replace(/[\r\n\t\u000B\u000C\u0085\u2028\u2029]+/g, " ")
-    .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (normalized.length === 0) {
-    return null;
-  }
-
-  const codePoints = Array.from(normalized);
-  if (codePoints.length <= MAX_ERROR_MESSAGE_LENGTH) {
-    return normalized;
-  }
-
-  return `${codePoints.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1).join("")}…`;
+  return sanitizeSingleLine(message, MAX_ERROR_MESSAGE_LENGTH);
 }
 
 function hasUrlUserinfo(url: string): boolean {

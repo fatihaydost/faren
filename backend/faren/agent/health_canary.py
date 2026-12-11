@@ -18,6 +18,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import unicodedata
 import uuid
 from collections.abc import Callable, Sequence
@@ -58,6 +59,7 @@ from faren.llm.models import (
 from faren.llm.redaction import redact_secrets
 from faren.records.models import Expectations, RecordSchema
 from faren.sandbox.base import SandboxRunner, SnapshotReader
+from faren.sources.models import FetchTier
 from faren.storage.db import Database
 from faren.storage.repositories import (
     HealthCanaryCheckRepository,
@@ -172,12 +174,51 @@ class HealthCanaryResult:
         )
 
 
+_SPA_MOUNT_ID_RE: re.Pattern[str] = re.compile(
+    r"""\bid\s*=\s*["'](?:root|app|__next|__nuxt|spa-root|app-root)["']""",
+    re.IGNORECASE,
+)
+_SPA_ATTR_RE: re.Pattern[str] = re.compile(
+    r"""\b(?:data-reactroot|ng-version|data-v-app|data-api)\b""",
+    re.IGNORECASE,
+)
+_SPA_LOADING_OR_JS_CUE_RE: re.Pattern[str] = re.compile(
+    r"(?:\bjavascript\s+(?:is\s+)?required\b|\benable\s+javascript\b|"
+    r"\bloading\b|\byükleniyor\b|\bjavascript\s+gerekli\b|<noscript\b[^>]*>[^<]{4,}</noscript>)",
+    re.IGNORECASE,
+)
+_EXPLICIT_EMPTY_LIST_RE: re.Pattern[str] = re.compile(
+    r"(?:\bno\s+(?:announcements?|items?|records?|results?|entries|grants?|listings?|calls?)\b|"
+    r"\b0\s+(?:results?|items?|records?|announcements?)\b|\bcurrently\s+empty\b|"
+    r"\baktif\s+(?:başvuru|duyuru|kayıt|ilan)\s+(?:yok|bulunmamaktadır|bulunmuyor)\b|"
+    r"\b(?:kayıt|duyuru|ilan|sonuç)\s+(?:yok|bulunamadı)\b|\bliste\s+boş\b)",
+    re.IGNORECASE,
+)
+_SPA_NEAR_BLANK_TEXT_MAX_CHARS: int = 40
+
+
+def _detect_structural_spa_shell(raw_html_text: str, cleaned_dom: CleanedDomResult) -> bool:
+    """Return True iff raw/cleaned HTML exhibits positive structural SPA-shell evidence (M5 I2).
+
+    Rejects genuinely empty static pages (even with incidental analytics ``<script>`` tags).
+    """
+    plain = cleaned_dom.plain_text.strip()
+    if _EXPLICIT_EMPTY_LIST_RE.search(plain):
+        return False
+    if _SPA_MOUNT_ID_RE.search(raw_html_text) or _SPA_ATTR_RE.search(raw_html_text):
+        return True
+    if _SPA_LOADING_OR_JS_CUE_RE.search(raw_html_text) or _SPA_LOADING_OR_JS_CUE_RE.search(plain):
+        return True
+    return len(plain) <= _SPA_NEAR_BLANK_TEXT_MAX_CHARS
+
+
 @dataclass(frozen=True, slots=True)
 class _CleanedSnapshot:
     cleaned_dom: CleanedDomResult
     dom_fingerprint: str
     xhr_context: str | None = None
     has_script_tags: bool = False
+    has_spa_shell_signal: bool = False
 
 
 def _merge_xhr_into_cleaned(
@@ -209,12 +250,21 @@ def _load_clean_and_fingerprint(reader: SnapshotReader) -> _CleanedSnapshot:
     cleaned = load_and_clean_primary_document(reader, max_chars=MAX_INITIAL_DOM_CHARS)
     merged, xhr_context = _merge_xhr_into_cleaned(cleaned, reader)
     raw_bytes = reader.read_bytes(reader.bundle.documents[0])
-    has_script_tags = b"<script" in raw_bytes.lower()
+    raw_lower = raw_bytes.lower()
+    has_script_tags = b"<script" in raw_lower
+    raw_text = raw_bytes.decode("utf-8", errors="replace") if has_script_tags else ""
+    has_spa_shell_signal = (
+        has_script_tags
+        and not xhr_context
+        and not merged.truncated
+        and _detect_structural_spa_shell(raw_text, merged)
+    )
     return _CleanedSnapshot(
         cleaned_dom=merged,
         dom_fingerprint=compute_dom_fingerprint(merged.plain_text),
         xhr_context=xhr_context,
         has_script_tags=has_script_tags,
+        has_spa_shell_signal=has_spa_shell_signal,
     )
 
 
@@ -359,6 +409,7 @@ class HealthCanary:
         *,
         sandbox_runner: SandboxRunner | None = None,
         secrets: Sequence[str] = (),
+        secrets_provider: Callable[[], Sequence[str]] | None = None,
         now: Callable[[], datetime] | None = None,
         max_llm_calls_per_day: int = HEALTH_CANARY_MAX_LLM_CALLS_PER_DAY,
         call_deadline_s: float = HEALTH_CANARY_CALL_DEADLINE_S,
@@ -377,15 +428,27 @@ class HealthCanary:
         self._db = db
         self._sandbox_runner: SandboxRunner | None = sandbox_runner
         self._secrets: tuple[str, ...] = tuple(secrets)
+        self._secrets_provider = secrets_provider
         self._now: Callable[[], datetime] = now if now is not None else lambda: datetime.now(UTC)
         self._max_llm_calls_per_day = _require_int_at_least(
             max_llm_calls_per_day, 0, "max_llm_calls_per_day"
         )
         self._call_deadline_s = float(call_deadline_s)
 
+    def _active_secrets(self) -> tuple[str, ...]:
+        if self._secrets_provider is None:
+            return self._secrets
+        try:
+            dynamic = tuple(self._secrets_provider())
+        except Exception:
+            return self._secrets
+        if not dynamic:
+            return self._secrets
+        return tuple(dict.fromkeys((*self._secrets, *dynamic)))
+
     def _clean_detail(self, text: str) -> str:
         return sanitize_single_line_summary(
-            text, secrets=self._secrets, max_chars=_MAX_DETAIL_CHARS
+            text, secrets=self._active_secrets(), max_chars=_MAX_DETAIL_CHARS
         )
 
     async def evaluate(
@@ -398,6 +461,7 @@ class HealthCanary:
         expectations: Expectations,
         extracted_count: int,
         budget_key: str | None = None,
+        fetch_tier: FetchTier | None = None,
     ) -> HealthCanaryResult:
         """Classify a low/zero-record anomaly as drift, genuine change, or inconclusive."""
         _require_non_blank(source_id, "source_id")
@@ -510,6 +574,7 @@ class HealthCanary:
             expectations=expectations,
             extracted=extracted,
             budget_key=resolved_budget_key,
+            fetch_tier=fetch_tier,
         )
 
     def _daily_cap_result(
@@ -564,6 +629,7 @@ class HealthCanary:
         expectations: Expectations,
         extracted: int,
         budget_key: str,
+        fetch_tier: FetchTier | None = None,
     ) -> HealthCanaryResult:
         fingerprint = snapshot.dom_fingerprint
         messages: list[dict[str, str]] = [
@@ -575,7 +641,7 @@ class HealthCanary:
                     schema=schema,
                     extracted_count=extracted,
                     cleaned_dom=snapshot.cleaned_dom,
-                    secrets=self._secrets,
+                    secrets=self._active_secrets(),
                     xhr_context=snapshot.xhr_context,
                     has_script_tags=snapshot.has_script_tags,
                 ),
@@ -610,7 +676,7 @@ class HealthCanary:
         estimated = verdict.estimated_item_count
         grounded = _count_grounded_evidence(verdict.sample_evidence, snapshot.cleaned_dom)
         reason = sanitize_single_line_summary(
-            verdict.reason, secrets=self._secrets, max_chars=_MAX_REASON_CHARS
+            verdict.reason, secrets=self._active_secrets(), max_chars=_MAX_REASON_CHARS
         )
 
         def _result(outcome: HealthCanaryOutcome, detail: str) -> HealthCanaryResult:
@@ -643,7 +709,14 @@ class HealthCanary:
                     "confirmed_drift",
                     f"Extractor returned 0 records but the page lists ~{estimated} grounded items",
                 )
-            if verdict.requires_javascript and snapshot.has_script_tags:
+            if (
+                verdict.requires_javascript
+                and snapshot.has_script_tags
+                and snapshot.has_spa_shell_signal
+                and not snapshot.xhr_context
+                and not snapshot.cleaned_dom.truncated
+                and fetch_tier != "browser"
+            ):
                 return _result(
                     "confirmed_drift",
                     "Page appears to be an unrendered JavaScript app shell requiring "

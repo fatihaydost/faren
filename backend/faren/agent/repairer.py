@@ -53,6 +53,7 @@ from faren.events import (
     make_health_changed_event,
     make_repair_completed_event,
     make_repair_started_event,
+    persist_sse_event_in_tx,
 )
 from faren.fetch.dispatcher import PlanFetcherProtocol
 from faren.fetch.http_fetcher import FetchError
@@ -1237,6 +1238,7 @@ class _ClaimDecision:
     radar_id: str | None = None
     reason: str = "repair_budget_exhausted"
     consecutive_suspect_runs: int = 0
+    events: tuple[SSEEvent, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1246,6 +1248,7 @@ class _RepairCommitResult:
     previous_health_state: str | None = None
     previous_graduation_state: str | None = None
     final_attempt: RepairAttemptRow | None = None
+    events: tuple[SSEEvent, ...] = ()
 
 
 def _new_ulid_for(ts: datetime) -> str:
@@ -1280,6 +1283,7 @@ class RepairerService:
         event_publisher: EventPublisher | None = None,
         repair_event_publisher: Callable[[str, RepairAttemptRow, str | None], None] | None = None,
         secrets: Sequence[str] = (),
+        secrets_provider: Callable[[], Sequence[str]] | None = None,
         now_fn: Callable[[], datetime] = _default_now,
         clock: Callable[[], float] = time.monotonic,
         attempt_deadline_s: float = MAX_REPAIR_ATTEMPT_DEADLINE_S,
@@ -1296,6 +1300,7 @@ class RepairerService:
         self._event_publisher = event_publisher
         self._repair_event_publisher = repair_event_publisher
         self._secrets: tuple[str, ...] = tuple(s for s in secrets if s)
+        self._secrets_provider = secrets_provider
         self._now_fn = now_fn
         self._clock = clock
         self._attempt_deadline_s = _validate_positive_finite(
@@ -1340,45 +1345,64 @@ class RepairerService:
                 exc_info=True,
             )
 
-    def _safe_publish_repair_lifecycle(
+    def _active_secrets(self) -> tuple[str, ...]:
+        if self._secrets_provider is None:
+            return self._secrets
+        try:
+            dynamic = tuple(self._secrets_provider())
+        except Exception:
+            return self._secrets
+        if not dynamic:
+            return self._secrets
+        return tuple(dict.fromkeys((*self._secrets, *dynamic)))
+
+    def _persist_event_in_tx(self, conn: sqlite3.Connection, event: SSEEvent) -> SSEEvent:
+        persist_sse_event_in_tx(conn, event, secrets=self._active_secrets())
+        return event
+
+    def _make_repair_lifecycle_event(
+        self,
+        kind: Literal["started", "completed"],
+        attempt: RepairAttemptRow,
+        radar_id: str | None,
+    ) -> SSEEvent | None:
+        if kind == "started":
+            return make_repair_started_event(
+                attempt.source_id,
+                attempt_id=attempt.attempt_id,
+                attempt_number=attempt.attempt_number,
+                from_spec_version=attempt.from_spec_version,
+                trigger_reason=attempt.trigger_reason,
+                run_id=attempt.run_id,
+                radar_id=radar_id,
+                now=attempt.started_at,
+            )
+        if attempt.status != "running":
+            completed_status: RepairCompletedStatus = attempt.status
+            return make_repair_completed_event(
+                attempt.source_id,
+                attempt_id=attempt.attempt_id,
+                attempt_number=attempt.attempt_number,
+                from_spec_version=attempt.from_spec_version,
+                to_spec_version=attempt.to_spec_version,
+                status=completed_status,
+                shadow_overlap_score=attempt.shadow_overlap_score,
+                shadow_fill_rate=attempt.shadow_fill_rate,
+                llm_calls=attempt.llm_calls,
+                total_tokens=attempt.total_tokens,
+                detail=attempt.detail or "",
+                run_id=attempt.run_id,
+                radar_id=radar_id,
+                now=attempt.finished_at or self._now(),
+            )
+        return None
+
+    def _safe_invoke_repair_callback(
         self,
         kind: Literal["started", "completed"],
         attempt: RepairAttemptRow,
         radar_id: str | None,
     ) -> None:
-        if kind == "started":
-            self._safe_publish(
-                make_repair_started_event(
-                    attempt.source_id,
-                    attempt_id=attempt.attempt_id,
-                    attempt_number=attempt.attempt_number,
-                    from_spec_version=attempt.from_spec_version,
-                    trigger_reason=attempt.trigger_reason,
-                    run_id=attempt.run_id,
-                    radar_id=radar_id,
-                    now=attempt.started_at,
-                )
-            )
-        elif attempt.status != "running":
-            completed_status: RepairCompletedStatus = attempt.status
-            self._safe_publish(
-                make_repair_completed_event(
-                    attempt.source_id,
-                    attempt_id=attempt.attempt_id,
-                    attempt_number=attempt.attempt_number,
-                    from_spec_version=attempt.from_spec_version,
-                    to_spec_version=attempt.to_spec_version,
-                    status=completed_status,
-                    shadow_overlap_score=attempt.shadow_overlap_score,
-                    shadow_fill_rate=attempt.shadow_fill_rate,
-                    llm_calls=attempt.llm_calls,
-                    total_tokens=attempt.total_tokens,
-                    detail=attempt.detail or "",
-                    run_id=attempt.run_id,
-                    radar_id=radar_id,
-                    now=attempt.finished_at or self._now(),
-                )
-            )
         if self._repair_event_publisher is not None:
             try:
                 self._repair_event_publisher(kind, attempt, radar_id)
@@ -1390,6 +1414,10 @@ class RepairerService:
                     kind,
                     exc_info=True,
                 )
+
+    def _safe_publish_events(self, events: Sequence[SSEEvent]) -> None:
+        for event in events:
+            self._safe_publish(event)
 
     def _pin_bundles(self, *bundle_ids: str | None) -> tuple[str, ...]:
         pinned: list[str] = []
@@ -1437,7 +1465,7 @@ class RepairerService:
                     run_id=run_id,
                     broken_extracted_count=broken_extracted_count,
                     broken_error_detail=sanitize_repair_detail(
-                        broken_error_detail, secrets=self._secrets
+                        broken_error_detail, secrets=self._active_secrets()
                     ),
                     pinned_bundles=pinned,
                 ),
@@ -1465,7 +1493,7 @@ class RepairerService:
                 logger.error(
                     "Repair task for source %s terminated with unexpected error: %s",
                     source_id,
-                    sanitize_repair_detail(str(exc), secrets=self._secrets),
+                    sanitize_repair_detail(str(exc), secrets=self._active_secrets()),
                 )
 
         task.add_done_callback(_on_done)
@@ -1612,12 +1640,27 @@ class RepairerService:
                         after={
                             "reason": reason,
                             "trigger_reason": trigger_reason,
-                            "detail": sanitize_repair_detail(detail_msg, secrets=self._secrets),
+                            "detail": sanitize_repair_detail(
+                                detail_msg, secrets=self._active_secrets()
+                            ),
                         },
                         quarantined=True,
                         created_at=now,
                     )
                     ChangeEventRepository.insert_many(conn, [incident])
+                settled_event = self._persist_event_in_tx(
+                    conn,
+                    make_health_changed_event(
+                        source.source_id,
+                        run_id,
+                        previous_state=prev_health,
+                        new_state="needs_attention",
+                        reason=reason,
+                        consecutive_suspect_runs=source.consecutive_suspect_runs,
+                        radar_id=source.radar_id,
+                        now=now,
+                    ),
+                )
                 return _ClaimDecision(
                     ctx=None,
                     settled_needs_attention=True,
@@ -1625,6 +1668,7 @@ class RepairerService:
                     radar_id=source.radar_id,
                     reason=reason,
                     consecutive_suspect_runs=source.consecutive_suspect_runs,
+                    events=(settled_event,),
                 )
 
             used_today = RepairAttemptRepository.count_for_day(
@@ -1681,6 +1725,28 @@ class RepairerService:
                 started_at=now,
             )
             RepairAttemptRepository.insert(conn, attempt)
+            claim_events: list[SSEEvent] = []
+            if previous_health != "repairing":
+                claim_events.append(
+                    self._persist_event_in_tx(
+                        conn,
+                        make_health_changed_event(
+                            source_id,
+                            run_id,
+                            previous_state=previous_health,
+                            new_state="repairing",
+                            reason=f"repair_attempt_{attempt.attempt_number}_started",
+                            consecutive_suspect_runs=updated_source.consecutive_suspect_runs,
+                            radar_id=updated_source.radar_id,
+                            now=attempt.started_at,
+                        ),
+                    )
+                )
+            started_evt = self._make_repair_lifecycle_event(
+                "started", attempt, updated_source.radar_id
+            )
+            if started_evt is not None:
+                claim_events.append(self._persist_event_in_tx(conn, started_evt))
             return _ClaimDecision(
                 ctx=_ClaimedRepairContext(
                     attempt=attempt,
@@ -1691,7 +1757,8 @@ class RepairerService:
                     healthy_active_keys=healthy_keys,
                     previous_health_state=previous_health,
                     used_today_after_claim=used_today + 1,
-                )
+                ),
+                events=tuple(claim_events),
             )
 
         try:
@@ -1712,7 +1779,7 @@ class RepairerService:
     ) -> None:
         """Guarantee no early return or DB/commit error leaves a source stuck in drift/repairing."""
         now = self._now()
-        sanitized = sanitize_repair_detail(detail, secrets=self._secrets)
+        sanitized = sanitize_repair_detail(detail, secrets=self._active_secrets())
 
         async with self._lock_registry.get(source_id):
 
@@ -1720,25 +1787,17 @@ class RepairerService:
                 conn: sqlite3.Connection,
             ) -> tuple[
                 SourceRow | None,
-                Literal[
-                    "healthy",
-                    "suspect",
-                    "confirmed_drift",
-                    "repairing",
-                    "probation",
-                    "needs_attention",
-                ]
-                | None,
                 RepairAttemptRow | None,
+                tuple[SSEEvent, ...],
             ]:
                 source = SourceRepository.get(conn, source_id)
                 if source is None:
-                    return None, None, None
+                    return None, None, ()
                 if (
                     source.health_state not in ("confirmed_drift", "repairing")
                     or source.active_spec_version != from_spec_version
                 ):
-                    return None, None, None
+                    return None, None, ()
 
                 running = RepairAttemptRepository.get_running_for_source(conn, source_id)
                 failed_attempt: RepairAttemptRow | None = None
@@ -1786,28 +1845,38 @@ class RepairerService:
                         created_at=now,
                     )
                     ChangeEventRepository.insert_many(conn, [incident])
-                return updated_source, prev_health, failed_attempt
+                tx_events: list[SSEEvent] = []
+                if failed_attempt is not None:
+                    comp_evt = self._make_repair_lifecycle_event(
+                        "completed", failed_attempt, updated_source.radar_id
+                    )
+                    if comp_evt is not None:
+                        tx_events.append(self._persist_event_in_tx(conn, comp_evt))
+                tx_events.append(
+                    self._persist_event_in_tx(
+                        conn,
+                        make_health_changed_event(
+                            source_id,
+                            run_id,
+                            previous_state=prev_health,
+                            new_state="needs_attention",
+                            reason=reason,
+                            consecutive_suspect_runs=updated_source.consecutive_suspect_runs,
+                            radar_id=updated_source.radar_id,
+                            now=now,
+                        ),
+                    )
+                )
+                return updated_source, failed_attempt, tuple(tx_events)
 
-            updated_source, prev_health, failed_attempt = await self._db.run(_tx)
+            updated_source, failed_attempt, tx_events = await self._db.run(_tx)
 
+        self._safe_publish_events(tx_events)
         if failed_attempt is not None:
-            self._safe_publish_repair_lifecycle(
+            self._safe_invoke_repair_callback(
                 "completed",
                 failed_attempt,
                 updated_source.radar_id if updated_source is not None else None,
-            )
-        if updated_source is not None and prev_health is not None:
-            self._safe_publish(
-                make_health_changed_event(
-                    source_id,
-                    run_id,
-                    previous_state=prev_health,
-                    new_state="needs_attention",
-                    reason=reason,
-                    consecutive_suspect_runs=updated_source.consecutive_suspect_runs,
-                    radar_id=updated_source.radar_id,
-                    now=now,
-                )
             )
 
     async def _commit_success(
@@ -1851,10 +1920,17 @@ class RepairerService:
                         }
                     )
                     RepairAttemptRepository.update(conn, aborted)
+                    aborted_events: list[SSEEvent] = []
+                    aborted_evt = self._make_repair_lifecycle_event(
+                        "completed", aborted, latest_source.radar_id
+                    )
+                    if aborted_evt is not None:
+                        aborted_events.append(self._persist_event_in_tx(conn, aborted_evt))
                     return _RepairCommitResult(
                         committed=False,
                         source_after=latest_source,
                         final_attempt=aborted,
+                        events=tuple(aborted_events),
                     )
 
                 new_version = candidate_spec.version
@@ -1901,12 +1977,50 @@ class RepairerService:
                     }
                 )
                 RepairAttemptRepository.update(conn, succeeded_attempt)
+                success_events: list[SSEEvent] = []
+                comp_evt = self._make_repair_lifecycle_event(
+                    "completed", succeeded_attempt, updated_source.radar_id
+                )
+                if comp_evt is not None:
+                    success_events.append(self._persist_event_in_tx(conn, comp_evt))
+                success_events.append(
+                    self._persist_event_in_tx(
+                        conn,
+                        make_graduation_changed_event(
+                            updated_source.source_id,
+                            previous_state=prev_grad,
+                            new_state="probation",
+                            probation_verified_runs=0,
+                            probation_required_runs=updated_source.probation_required_runs,
+                            reason=f"repair_v{updated_source.active_spec_version}",
+                            run_id=ctx.attempt.run_id,
+                            radar_id=updated_source.radar_id,
+                            now=finished_at,
+                        ),
+                    )
+                )
+                success_events.append(
+                    self._persist_event_in_tx(
+                        conn,
+                        make_health_changed_event(
+                            updated_source.source_id,
+                            ctx.attempt.run_id,
+                            previous_state="repairing",
+                            new_state="probation",
+                            reason=f"repair_v{updated_source.active_spec_version}",
+                            consecutive_suspect_runs=updated_source.consecutive_suspect_runs,
+                            radar_id=updated_source.radar_id,
+                            now=finished_at,
+                        ),
+                    )
+                )
                 return _RepairCommitResult(
                     committed=True,
                     source_after=updated_source,
                     previous_health_state=prev_health,
                     previous_graduation_state=prev_grad,
                     final_attempt=succeeded_attempt,
+                    events=tuple(success_events),
                 )
 
             return await self._db.run(_tx)
@@ -1939,7 +2053,9 @@ class RepairerService:
                         "shadow_fill_rate": outcome.shadow_fill_rate,
                         "shadow_record_count": outcome.shadow_record_count,
                         "model": outcome.model,
-                        "detail": sanitize_repair_detail(outcome.detail, secrets=self._secrets),
+                        "detail": sanitize_repair_detail(
+                            outcome.detail, secrets=self._active_secrets()
+                        ),
                         "llm_calls": outcome.llm_calls,
                         "total_tokens": outcome.total_tokens,
                         "duration_ms": outcome.duration_ms,
@@ -1947,12 +2063,19 @@ class RepairerService:
                     }
                 )
                 RepairAttemptRepository.update(conn, updated_attempt)
+                fail_events: list[SSEEvent] = []
+                comp_evt = self._make_repair_lifecycle_event(
+                    "completed", updated_attempt, latest_source.radar_id
+                )
+                if comp_evt is not None:
+                    fail_events.append(self._persist_event_in_tx(conn, comp_evt))
 
                 if not escalate_to_needs_attention:
                     return _RepairCommitResult(
                         committed=False,
                         source_after=latest_source,
                         final_attempt=updated_attempt,
+                        events=tuple(fail_events),
                     )
 
                 if (
@@ -1963,6 +2086,7 @@ class RepairerService:
                         committed=False,
                         source_after=latest_source,
                         final_attempt=updated_attempt,
+                        events=tuple(fail_events),
                     )
 
                 prev_health = latest_source.health_state
@@ -2006,11 +2130,27 @@ class RepairerService:
                         created_at=finished_at,
                     )
                     ChangeEventRepository.insert_many(conn, [incident])
+                fail_events.append(
+                    self._persist_event_in_tx(
+                        conn,
+                        make_health_changed_event(
+                            latest_source.source_id,
+                            ctx.attempt.run_id,
+                            previous_state="repairing",
+                            new_state="needs_attention",
+                            reason=f"repair_{final_status}",
+                            consecutive_suspect_runs=updated_source.consecutive_suspect_runs,
+                            radar_id=updated_source.radar_id,
+                            now=finished_at,
+                        ),
+                    )
+                )
                 return _RepairCommitResult(
                     committed=True,
                     source_after=updated_source,
                     previous_health_state=prev_health,
                     final_attempt=updated_attempt,
+                    events=tuple(fail_events),
                 )
 
             return await self._db.run(_tx)
@@ -2036,7 +2176,7 @@ class RepairerService:
             fetcher=self._fetcher,
             snapshot_store=self._snapshot_store,
             now_fn=self._now_fn,
-            secrets=self._secrets,
+            secrets=self._active_secrets(),
             clock=self._clock,
             max_turns=self._max_turns,
             max_tokens=self._max_attempt_tokens,
@@ -2079,38 +2219,11 @@ class RepairerService:
                     )
                     ctx = claim.ctx
                     if ctx is None:
-                        if (
-                            claim.settled_needs_attention
-                            and claim.previous_health_state is not None
-                        ):
-                            self._safe_publish(
-                                make_health_changed_event(
-                                    source_id,
-                                    run_id,
-                                    previous_state=claim.previous_health_state,
-                                    new_state="needs_attention",
-                                    reason=claim.reason,
-                                    consecutive_suspect_runs=claim.consecutive_suspect_runs,
-                                    radar_id=claim.radar_id,
-                                    now=self._now(),
-                                )
-                            )
+                        self._safe_publish_events(claim.events)
                         return
 
-                    if ctx.previous_health_state != "repairing":
-                        self._safe_publish(
-                            make_health_changed_event(
-                                source_id,
-                                run_id,
-                                previous_state=ctx.previous_health_state,
-                                new_state="repairing",
-                                reason=f"repair_attempt_{ctx.attempt.attempt_number}_started",
-                                consecutive_suspect_runs=ctx.source.consecutive_suspect_runs,
-                                radar_id=ctx.source.radar_id,
-                                now=ctx.attempt.started_at,
-                            )
-                        )
-                    self._safe_publish_repair_lifecycle("started", ctx.attempt, ctx.source.radar_id)
+                    self._safe_publish_events(claim.events)
+                    self._safe_invoke_repair_callback("started", ctx.attempt, ctx.source.radar_id)
 
                     broken_reader = self._snapshot_store.open_reader(ctx.broken_bundle)
                     attempt_budget_s = min(self._attempt_deadline_s, remaining_job_s)
@@ -2136,7 +2249,7 @@ class RepairerService:
                     except Exception as exc:
                         err_detail = sanitize_repair_detail(
                             f"unexpected_repair_error: {type(exc).__name__}: {exc}",
-                            secrets=self._secrets,
+                            secrets=self._active_secrets(),
                         )
                         logger.error(
                             "Repair attempt %s for source %s failed unexpectedly: %s",
@@ -2154,29 +2267,15 @@ class RepairerService:
                             final_status="failed",
                             escalate_to_needs_attention=True,
                         )
+                        self._safe_publish_events(term_res.events)
                         if term_res.final_attempt is not None:
                             radar_id = (
                                 term_res.source_after.radar_id
                                 if term_res.source_after is not None
                                 else None
                             )
-                            self._safe_publish_repair_lifecycle(
+                            self._safe_invoke_repair_callback(
                                 "completed", term_res.final_attempt, radar_id
-                            )
-                        if term_res.committed and term_res.source_after is not None:
-                            self._safe_publish(
-                                make_health_changed_event(
-                                    source_id,
-                                    run_id,
-                                    previous_state="repairing",
-                                    new_state="needs_attention",
-                                    reason="repair_failed",
-                                    consecutive_suspect_runs=(
-                                        term_res.source_after.consecutive_suspect_runs
-                                    ),
-                                    radar_id=term_res.source_after.radar_id,
-                                    now=self._now(),
-                                )
                             )
                         return
 
@@ -2225,46 +2324,19 @@ class RepairerService:
                                             shadow_bundle.bundle_id,
                                             exc_info=True,
                                         )
-                        assert commit_res is not None
+                        if commit_res is None:
+                            raise RuntimeError(
+                                "Repair commit transaction returned None unexpectedly"
+                            )
+                        self._safe_publish_events(commit_res.events)
                         if commit_res.final_attempt is not None:
                             radar_id = (
                                 commit_res.source_after.radar_id
                                 if commit_res.source_after is not None
                                 else None
                             )
-                            self._safe_publish_repair_lifecycle(
+                            self._safe_invoke_repair_callback(
                                 "completed", commit_res.final_attempt, radar_id
-                            )
-                        if commit_res.committed and commit_res.source_after is not None:
-                            now_pub = self._now()
-                            self._safe_publish(
-                                make_graduation_changed_event(
-                                    source_id,
-                                    previous_state=ctx.source.graduation_state,
-                                    new_state="probation",
-                                    probation_verified_runs=0,
-                                    probation_required_runs=(
-                                        commit_res.source_after.probation_required_runs
-                                    ),
-                                    reason=f"repair_v{commit_res.source_after.active_spec_version}",
-                                    run_id=run_id,
-                                    radar_id=commit_res.source_after.radar_id,
-                                    now=now_pub,
-                                )
-                            )
-                            self._safe_publish(
-                                make_health_changed_event(
-                                    source_id,
-                                    run_id,
-                                    previous_state="repairing",
-                                    new_state="probation",
-                                    reason=f"repair_v{commit_res.source_after.active_spec_version}",
-                                    consecutive_suspect_runs=(
-                                        commit_res.source_after.consecutive_suspect_runs
-                                    ),
-                                    radar_id=commit_res.source_after.radar_id,
-                                    now=now_pub,
-                                )
                             )
                         return
 
@@ -2284,8 +2356,9 @@ class RepairerService:
                             final_status=outcome.status,
                             escalate_to_needs_attention=False,
                         )
+                        self._safe_publish_events(fail_res.events)
                         if fail_res.final_attempt is not None:
-                            self._safe_publish_repair_lifecycle(
+                            self._safe_invoke_repair_callback(
                                 "completed", fail_res.final_attempt, ctx.source.radar_id
                             )
                         prior_feedback = outcome.detail
@@ -2308,29 +2381,15 @@ class RepairerService:
                         final_status=terminal_status,
                         escalate_to_needs_attention=True,
                     )
+                    self._safe_publish_events(term_res.events)
                     if term_res.final_attempt is not None:
                         radar_id = (
                             term_res.source_after.radar_id
                             if term_res.source_after is not None
                             else None
                         )
-                        self._safe_publish_repair_lifecycle(
+                        self._safe_invoke_repair_callback(
                             "completed", term_res.final_attempt, radar_id
-                        )
-                    if term_res.committed and term_res.source_after is not None:
-                        self._safe_publish(
-                            make_health_changed_event(
-                                source_id,
-                                run_id,
-                                previous_state="repairing",
-                                new_state="needs_attention",
-                                reason=f"repair_{terminal_status}",
-                                consecutive_suspect_runs=(
-                                    term_res.source_after.consecutive_suspect_runs
-                                ),
-                                radar_id=term_res.source_after.radar_id,
-                                now=self._now(),
-                            )
                         )
                     return
         except AssertionError:
@@ -2340,7 +2399,7 @@ class RepairerService:
         except Exception as exc:
             err_detail = sanitize_repair_detail(
                 f"unexpected_repair_job_error: {type(exc).__name__}: {exc}",
-                secrets=self._secrets,
+                secrets=self._active_secrets(),
             )
             logger.error(
                 "Repair job for source %s failed outside agent loop: %s",

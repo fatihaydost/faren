@@ -952,6 +952,27 @@ export function isInvalidPdfContentTypeMessage(
   );
 }
 
+export function isSecretBindingErrorMessage(
+  message: string | null | undefined,
+): boolean {
+  if (typeof message !== "string") {
+    return false;
+  }
+  return /\bsecret_binding_error\b|secret.*not found|allowed_domains|domain mismatch|cannot bind secret/i.test(
+    message,
+  );
+}
+
+export function getSecretBindingErrorMessage(
+  locale: Locale = getActiveLocale(),
+): string {
+  return tx(
+    "Kimlik doğrulama anahtarı bu alan adı için geçersiz veya eksik; Ayarlar → Gizli Anahtarlar bölümünden kontrol edin.",
+    "The authentication secret is missing or not permitted for this domain; review it under Settings → Secrets.",
+    locale,
+  );
+}
+
 export function getBrowserUnavailableMessage(
   locale: Locale = getActiveLocale(),
 ): string {
@@ -1678,10 +1699,12 @@ export function formatRepairErrorMessage(
 }
 
 const PROBATION_BADGE_TR_RE = /^Doğrulama\s+(\d+)\s*\/\s*(\d+)$/i;
+const PROBATION_BADGE_EN_RE = /^Verifying\s+(\d+)\s*\/\s*(\d+)$/i;
 
 /**
- * Localizes server-emitted probation badge text (e.g. "Doğrulama 1/2") into
- * the active UI locale ("Verifying 1/2" in EN) while preserving unknown values.
+ * Localizes server-emitted probation badge text bidirectionally between
+ * Turkish ("Doğrulama 1/2") and English ("Verifying 1/2") while preserving
+ * unrecognized values.
  */
 export function localizeProbationBadge(
   badge: string | null | undefined,
@@ -1695,10 +1718,166 @@ export function localizeProbationBadge(
     return null;
   }
   if (locale === "en") {
-    const match = PROBATION_BADGE_TR_RE.exec(trimmed);
-    if (match !== null) {
-      return `Verifying ${match[1]}/${match[2]}`;
+    const trMatch = PROBATION_BADGE_TR_RE.exec(trimmed);
+    if (trMatch !== null) {
+      return `Verifying ${trMatch[1]}/${trMatch[2]}`;
+    }
+    const enMatch = PROBATION_BADGE_EN_RE.exec(trimmed);
+    if (enMatch !== null) {
+      return `Verifying ${enMatch[1]}/${enMatch[2]}`;
+    }
+  } else {
+    const enMatch = PROBATION_BADGE_EN_RE.exec(trimmed);
+    if (enMatch !== null) {
+      return `Doğrulama ${enMatch[1]}/${enMatch[2]}`;
+    }
+    const trMatch = PROBATION_BADGE_TR_RE.exec(trimmed);
+    if (trMatch !== null) {
+      return `Doğrulama ${trMatch[1]}/${trMatch[2]}`;
     }
   }
   return trimmed;
+}
+
+/**
+ * Scoped error formatter for M5 X-Ray, manual spec edit, and rollback APIs.
+ */
+export function formatXRayErrorMessage(
+  status: number | null,
+  detail: string | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string {
+  const normalized = normalizeErrorDetail(detail);
+  const fallback = tx(
+    "İşlem tamamlanamadı; değişiklik kaydedilmedi.",
+    "Action could not be completed; no changes were saved.",
+    locale,
+  );
+
+  if (normalized.length > 0) {
+    if (/schema.*locked|record_schema.*immutable|record_key.*immutable|incompatible.*schema/i.test(normalized)) {
+      return tx(
+        "Şema ve kayıt anahtarı kilitli olduğu için değiştirilemez.",
+        "Schema and record key are locked and cannot be changed.",
+        locale,
+      );
+    }
+    if (/run.*in progress|repair.*in progress|busy|already running|lock/i.test(normalized)) {
+      return tx(
+        "Bu kaynak için bir işlem zaten sürüyor; tamamlandığında yeniden deneyin.",
+        "Another operation is already running for this source; try again once it finishes.",
+        locale,
+      );
+    }
+    if (/secret.*not found|allowed_domains|domain|secret_header_refs|browser.*secret/i.test(normalized)) {
+      return tx(
+        "Gizli anahtar bağlaması geçersiz veya izin verilen alan adıyla eşleşmiyor.",
+        "Secret header binding is invalid or does not match the secret's allowed domains.",
+        locale,
+      );
+    }
+    if (/ssrf|private|loopback|blocked.*url|scheme|userinfo/i.test(normalized)) {
+      return tx(
+        "Hedef adres güvenlik kuralları nedeniyle kabul edilmedi.",
+        "Target address was rejected by network safety rules.",
+        locale,
+      );
+    }
+    if (/sandbox_unavailable|docker.*unavailable/i.test(normalized)) {
+      return tx(
+        "Yalıtılmış çalıştırma ortamı şu anda erişilemiyor.",
+        "The isolated sandbox environment is currently unavailable.",
+        locale,
+      );
+    }
+    if (/no.*snapshot|snapshot.*not found/i.test(normalized)) {
+      return tx(
+        "Kuru çalıştırma için kayıtlı anlık görüntü bulunamadı; önce bir kontrol çalıştırın.",
+        "No saved snapshot is available for dry-run testing; run a check first.",
+        locale,
+      );
+    }
+    if (/ast|syntax|extract\(|import|forbidden/i.test(normalized)) {
+      return tx(
+        "Çıkarıcı kodu güvenlik veya sözdizimi denetiminden geçemedi.",
+        "Extractor code did not pass syntax or safety checks.",
+        locale,
+      );
+    }
+  }
+
+  return localizeApiErrorDetailTr(status, detail, fallback, locale);
+}
+
+/**
+ * Scoped error formatter for M5 Settings (Secrets & Model Configs) APIs.
+ */
+export function formatSettingsErrorMessage(
+  status: number | null,
+  detail: string | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string {
+  const normalized = normalizeErrorDetail(detail);
+  const fallback = tx(
+    "Ayar kaydedilemedi; lütfen girdiğiniz değerleri kontrol edin.",
+    "Could not save settings; please check the values you entered.",
+    locale,
+  );
+
+  if (normalized.length > 0) {
+    if (
+      status === 409 &&
+      /referenced|in use|active.*source|source.*uses/i.test(normalized)
+    ) {
+      return tx(
+        "Bu gizli anahtar etkin bir kaynak tarafından kullanılıyor; önce kaynağın bağlamasını kaldırın.",
+        "This secret is referenced by an active source; remove the binding from that source first.",
+        locale,
+      );
+    }
+    if (status === 409 && /already exists|duplicate/i.test(normalized)) {
+      return tx(
+        "Bu adla kayıtlı bir gizli anahtar zaten var.",
+        "A secret with this name already exists.",
+        locale,
+      );
+    }
+    if (/:free|paid model|allow_paid|b-r1|free-only/i.test(normalized)) {
+      return tx(
+        "Ücretsiz model koruması etkin: yalnızca ':free' modelleri kaydedilebilir.",
+        "Free-model guard is active: only ':free' models can be saved.",
+        locale,
+      );
+    }
+    if (/base_url|openrouter|ssrf|private|loopback|https|userinfo|self[- ]?bind/i.test(normalized)) {
+      return tx(
+        "Model uç noktası (base_url) güvenlik kuralları nedeniyle kabul edilmedi.",
+        "Model endpoint URL was rejected by safety rules.",
+        locale,
+      );
+    }
+    if (/allowed_domains|wildcard|domain|ip address/i.test(normalized)) {
+      return tx(
+        "İzin verilen alan adları geçersiz; joker karakter veya IP adresi olmadan tam alan adı girin.",
+        "Allowed domains are invalid; enter exact hostnames without wildcards or IP addresses.",
+        locale,
+      );
+    }
+    if (/secret.*name|slug|pattern/i.test(normalized)) {
+      return tx(
+        "Gizli anahtar adı yalnızca harf, rakam, nokta, tire veya alt çizgi içerebilir.",
+        "Secret name may only contain letters, digits, dots, hyphens, or underscores.",
+        locale,
+      );
+    }
+    if (/at least one.*enabled|enabled target/i.test(normalized)) {
+      return tx(
+        "Her rol için en az bir etkin model hedefi gereklidir.",
+        "At least one enabled model target is required for each role.",
+        locale,
+      );
+    }
+  }
+
+  return localizeApiErrorDetailTr(status, detail, fallback, locale);
 }

@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from faren.browser.config import BrowserSandboxMode
+from faren.llm.models import MIN_MAX_TOKENS, ResponseFormatMode, RoleName
 from faren.radar.models import (
     MAX_SCHEDULE_INTERVAL_S,
     MIN_SCHEDULE_INTERVAL_S,
@@ -26,14 +27,24 @@ from faren.records.models import (
     RecordSchema,
     RecordStatus,
 )
-from faren.sources.models import MAX_SUMMARY_LENGTH, FetchTier
+from faren.sources.models import (
+    MAX_SUMMARY_LENGTH,
+    ExtractorSpec,
+    FetchPlan,
+    FetchTier,
+    Learning,
+    SourceSpec,
+    SpecAuthor,
+)
 from faren.storage.repositories import (
+    AppLocale,
     ExploreSessionState,
     ProbationOutcome,
     RadarStatus,
     RepairAttemptStatus,
     RepairTriggerReason,
 )
+from faren.storage.secrets import SecretKind
 from faren.time import UtcDatetime
 from faren.urls import is_valid_http_url
 
@@ -50,6 +61,8 @@ RunRowStatus = Literal[
 SandboxImagePinSource = Literal["env", "file", "none"]
 ExtractorKind = Literal["builtin", "code"]
 CanaryDiffStatus = Literal["matched", "mismatch", "missing"]
+EditableProviderKind = Literal["openrouter", "openai_compat"]
+ModelConfigSourceKind = Literal["database", "default"]
 
 
 def _require_non_blank(value: str, field_name: str) -> str:
@@ -1286,6 +1299,451 @@ class FeedbackListResponse(BaseModel):
     items: list[FeedbackDTO]
 
 
+# ---------------------------------------------------------------------------
+# M5 DTOs: X-Ray, Specs, Manual Edit, Rollback, Snapshots, Usage, Secrets,
+# Model Configs & Preferences
+# ---------------------------------------------------------------------------
+
+
+class DailyTokenUsagePointDTO(BaseModel):
+    """Single UTC-day token and LLM call aggregation bucket."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    day_utc: str = Field(..., min_length=10, max_length=10)
+    tokens: int = Field(..., ge=0)
+    llm_calls: int = Field(..., ge=0)
+
+    @field_validator("tokens", "llm_calls", mode="before")
+    @classmethod
+    def _validate_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class SourceUsageSummaryDTO(BaseModel):
+    """Per-source 7-day UTC token usage and $0 steady-state run breakdown."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    days: list[DailyTokenUsagePointDTO]
+    total_tokens_7d: int = Field(..., ge=0)
+    total_llm_calls_7d: int = Field(..., ge=0)
+    zero_llm_runs_7d: int = Field(..., ge=0)
+    llm_runs_7d: int = Field(..., ge=0)
+
+    @field_validator(
+        "total_tokens_7d",
+        "total_llm_calls_7d",
+        "zero_llm_runs_7d",
+        "llm_runs_7d",
+        mode="before",
+    )
+    @classmethod
+    def _validate_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class WorkspaceUsageResponse(BaseModel):
+    """Workspace-wide 7d/30d token usage returned by ``GET /api/usage``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    days_7d: list[DailyTokenUsagePointDTO]
+    total_tokens_7d: int = Field(..., ge=0)
+    total_tokens_30d: int = Field(..., ge=0)
+    total_llm_calls_7d: int = Field(..., ge=0)
+    total_llm_calls_30d: int = Field(..., ge=0)
+    zero_llm_runs_30d: int = Field(..., ge=0)
+    total_runs_30d: int = Field(..., ge=0)
+    steady_state_zero_cost_ratio: float = Field(..., ge=0.0, le=1.0, allow_inf_nan=False)
+
+    @field_validator(
+        "total_tokens_7d",
+        "total_tokens_30d",
+        "total_llm_calls_7d",
+        "total_llm_calls_30d",
+        "zero_llm_runs_30d",
+        "total_runs_30d",
+        "steady_state_zero_cost_ratio",
+        mode="before",
+    )
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class RunEventDTO(BaseModel):
+    """Single persisted redacted X-Ray event row."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    event_id: str = Field(..., min_length=1)
+    source_id: str | None = None
+    radar_id: str | None = None
+    run_id: str | None = None
+    event_type: str = Field(..., min_length=1)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: UtcDatetime
+
+
+class SourceXRayResponse(BaseModel):
+    """Agent X-Ray state, daily budgets, 7-day token strip, and persisted timeline."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(..., min_length=1)
+    active_spec_version: int | None = Field(default=None, ge=1)
+    graduation_state: GraduationState
+    health_state: HealthState
+    probation_verified_runs: int = Field(..., ge=0)
+    probation_required_runs: int = Field(..., ge=1)
+    health_canary_calls_today: int = Field(..., ge=0)
+    max_daily_health_canary_calls: int = Field(..., ge=1)
+    repair_attempts_today: int = Field(..., ge=0)
+    max_daily_repair_attempts: int = Field(..., ge=1)
+    usage_7d: SourceUsageSummaryDTO
+    events: list[RunEventDTO]
+    next_cursor: str | None = None
+
+
+class SourceSpecVersionSummaryDTO(BaseModel):
+    """Compact immutable ``SourceSpec`` version metadata for ``GET /api/sources/{id}/specs``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    version: int = Field(..., ge=1)
+    is_active: bool
+    author: SpecAuthor
+    summary: str
+    fetch_tier: FetchTier
+    extractor_kind: ExtractorKind
+    schema_compatible_with_active: bool
+    created_at: UtcDatetime
+
+
+class SourceSpecListResponse(BaseModel):
+    """Immutable spec version history list for a source."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(..., min_length=1)
+    active_spec_version: int | None = Field(default=None, ge=1)
+    schema_locked: bool
+    items: list[SourceSpecVersionSummaryDTO]
+
+
+class SourceSpecDetailDTO(BaseModel):
+    """Full immutable ``SourceSpec`` version detail."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(..., min_length=1)
+    version: int = Field(..., ge=1)
+    is_active: bool
+    created_at: UtcDatetime
+    spec: SourceSpec
+
+
+class SourceSpecDiffResponse(BaseModel):
+    """Unified extractor diff and structured plan/expectations changes between two versions."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(..., min_length=1)
+    from_version: int = Field(..., ge=1)
+    to_version: int = Field(..., ge=1)
+    extractor_unified_diff: str
+    fetch_plan_changed: bool
+    fetch_plan_diff: dict[str, Any] = Field(default_factory=dict)
+    expectations_changed: bool
+    expectations_diff: dict[str, Any] = Field(default_factory=dict)
+    schema_changed: bool
+    learnings_changed: bool
+
+
+class DryRunResultDTO(BaseModel):
+    """Sandbox dry-run execution outcome for manual spec edits."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ok: bool
+    bundle_id: str | None = None
+    records_extracted: int = Field(..., ge=0)
+    preview_records: list[dict[str, Any]] = Field(default_factory=list)
+    validation_errors: list[str] = Field(default_factory=list)
+    stderr_tail: str = ""
+    duration_ms: float = Field(..., ge=0.0, allow_inf_nan=False)
+
+
+class ManualSpecEditPayloadDTO(BaseModel):
+    """Request payload for ``POST /api/sources/{source_id}/specs/manual``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    fetch_plan: FetchPlan | None = None
+    expectations: Expectations | None = None
+    extractor: ExtractorSpec | None = None
+    record_schema: RecordSchema | None = None
+    record_key: list[str] | None = None
+    learnings: list[Learning] | None = None
+    summary: str = Field(..., min_length=1, max_length=MAX_SUMMARY_LENGTH)
+    dry_run: bool = False
+    snapshot_bundle_id: str | None = None
+
+    @field_validator("summary")
+    @classmethod
+    def _validate_summary(cls, value: str) -> str:
+        return _require_non_blank(value, "summary")
+
+    @field_validator("snapshot_bundle_id")
+    @classmethod
+    def _validate_bundle_id(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "snapshot_bundle_id")
+        return value
+
+
+class ManualSpecEditResponse(BaseModel):
+    """Response payload for ``POST /api/sources/{source_id}/specs/manual``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    dry_run_only: bool
+    dry_run: DryRunResultDTO | None = None
+    source: SourceDetailDTO | None = None
+    spec: SourceSpecDetailDTO | None = None
+
+
+class SpecRollbackRequest(BaseModel):
+    """Request payload for ``POST /api/sources/{source_id}/specs/rollback``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    target_version: int = Field(..., ge=1)
+    summary: str | None = Field(default=None, max_length=MAX_SUMMARY_LENGTH)
+
+    @field_validator("target_version", mode="before")
+    @classmethod
+    def _validate_target_version(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+    @field_validator("summary")
+    @classmethod
+    def _validate_optional_summary(cls, value: str | None) -> str | None:
+        return _validate_optional_single_line_text(
+            value,
+            field_name="summary",
+            max_length=MAX_SUMMARY_LENGTH,
+            blank_to_none=True,
+        )
+
+
+class SpecRollbackResponse(BaseModel):
+    """Response payload for ``POST /api/sources/{source_id}/specs/rollback``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: SourceDetailDTO
+    spec: SourceSpecDetailDTO
+    rolled_back_to_version: int = Field(..., ge=1)
+
+
+class SnapshotDocMetaDTO(BaseModel):
+    """Compact document metadata inside a persisted snapshot bundle."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    doc_index: int = Field(..., ge=0)
+    url: str
+    content_type: str
+    status_code: int = Field(..., ge=100, le=599)
+    is_pdf: bool
+    xhr_count: int = Field(..., ge=0)
+    xhr_urls: list[str] = Field(default_factory=list)
+
+
+class SnapshotBundleSummaryDTO(BaseModel):
+    """Snapshot bundle summary returned by ``GET /api/sources/{source_id}/snapshots``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    bundle_id: str = Field(..., min_length=1)
+    source_id: str = Field(..., min_length=1)
+    fetched_at: UtcDatetime
+    document_count: int = Field(..., ge=0)
+    size_bytes: int = Field(..., ge=0)
+    pinned: bool
+    is_last_healthy: bool
+    documents: list[SnapshotDocMetaDTO] = Field(default_factory=list)
+
+
+class SnapshotsListResponse(BaseModel):
+    """Collection payload returned by ``GET /api/sources/{source_id}/snapshots``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(..., min_length=1)
+    items: list[SnapshotBundleSummaryDTO]
+
+
+class SnapshotPreviewResponse(BaseModel):
+    """Bounded redacted snapshot document or XHR preview (max 32 KiB UTF-8)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    bundle_id: str = Field(..., min_length=1)
+    source_id: str = Field(..., min_length=1)
+    doc_index: int = Field(..., ge=0)
+    xhr_index: int | None = Field(default=None, ge=0)
+    url: str
+    content_type: str
+    size_bytes: int = Field(..., ge=0)
+    is_pdf: bool
+    truncated: bool
+    preview_text: str
+
+
+class SecretMetadataDTO(BaseModel):
+    """Write-only public secret metadata (NEVER includes plaintext or ciphertext)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    secret_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1, max_length=64)
+    kind: SecretKind
+    allowed_domains: list[str]
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    referenced_by_source_ids: list[str] = Field(default_factory=list)
+
+
+class SecretsListResponse(BaseModel):
+    """Collection payload returned by ``GET /api/secrets``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[SecretMetadataDTO]
+
+
+class SecretCreateRequest(BaseModel):
+    """Write-only creation payload for ``POST /api/secrets``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(..., min_length=1, max_length=64)
+    kind: SecretKind
+    value: str = Field(..., min_length=1)
+    allowed_domains: list[str] = Field(..., min_length=1)
+
+
+class SecretUpdateRequest(BaseModel):
+    """Write-only update/rotation payload for ``PUT /api/secrets/{name}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: SecretKind | None = None
+    value: str | None = Field(default=None, min_length=1)
+    allowed_domains: list[str] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _require_at_least_one_field(self) -> SecretUpdateRequest:
+        if self.kind is None and self.value is None and self.allowed_domains is None:
+            raise ValueError("Provide at least one of kind, value, or allowed_domains")
+        return self
+
+
+class SecretDeleteResponse(BaseModel):
+    """Response payload for ``DELETE /api/secrets/{name}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    deleted: bool
+    name: str = Field(..., min_length=1)
+
+
+class ModelTargetDTO(BaseModel):
+    """Editable model target preserving ``extra_body`` and structured-output settings (M5 C1)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    target_name: str = Field(..., min_length=1, max_length=120)
+    priority: int = Field(..., ge=1, le=1000)
+    provider: EditableProviderKind
+    model: str = Field(..., min_length=1, max_length=200)
+    base_url: str | None = None
+    extra_body: dict[str, Any] = Field(default_factory=dict)
+    supports_structured_output: bool = True
+    response_format_mode: ResponseFormatMode = "json_object"
+    timeout_s: float = Field(default=30.0, gt=0.0, le=300.0, allow_inf_nan=False)
+    max_tokens: int = Field(default=4096, ge=MIN_MAX_TOKENS, le=65536)
+    enabled: bool = True
+
+    @field_validator("target_name", "model")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("priority", "timeout_s", "max_tokens", mode="before")
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class RoleModelConfigDTO(BaseModel):
+    """Ordered failover chain for one agent role."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    role: RoleName
+    source: ModelConfigSourceKind
+    targets: list[ModelTargetDTO]
+
+
+class ModelConfigsListResponse(BaseModel):
+    """All role model configurations and active billing guard flag."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    paid_models_allowed: bool
+    llm_configured: bool
+    roles: list[RoleModelConfigDTO]
+
+
+class ModelConfigRoleUpdateRequest(BaseModel):
+    """Request payload for ``PUT /api/model-configs/{role}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    targets: list[ModelTargetDTO] = Field(..., min_length=1, max_length=16)
+
+
+class ModelConfigRoleUpdateResponse(BaseModel):
+    """Response payload for ``PUT /api/model-configs/{role}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    role: RoleName
+    source: ModelConfigSourceKind
+    targets: list[ModelTargetDTO]
+    reloaded: bool
+
+
+class PreferencesDTO(BaseModel):
+    """Workspace preferences returned by ``GET /api/preferences``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ui_locale: AppLocale
+
+
+class PreferencesUpdateRequest(BaseModel):
+    """Request payload for ``PUT /api/preferences``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ui_locale: AppLocale
+
+
 __all__ = [
     "AlertDTO",
     "AlertLinkDTO",
@@ -1300,6 +1758,9 @@ __all__ = [
     "CanaryDiffStatus",
     "ChangeEventDTO",
     "ChangeEventsListResponse",
+    "DailyTokenUsagePointDTO",
+    "DryRunResultDTO",
+    "EditableProviderKind",
     "ExploreApproveRequest",
     "ExploreApproveResponse",
     "ExploreCandidateSpecSummaryDTO",
@@ -1314,6 +1775,15 @@ __all__ = [
     "FeedbackListResponse",
     "HealthResponse",
     "LatestRunSummaryDTO",
+    "ManualSpecEditPayloadDTO",
+    "ManualSpecEditResponse",
+    "ModelConfigRoleUpdateRequest",
+    "ModelConfigRoleUpdateResponse",
+    "ModelConfigSourceKind",
+    "ModelConfigsListResponse",
+    "ModelTargetDTO",
+    "PreferencesDTO",
+    "PreferencesUpdateRequest",
     "ProbationStatusResponse",
     "ProbationVerificationDTO",
     "RadarBatchRunRequest",
@@ -1329,15 +1799,35 @@ __all__ = [
     "RepairAttemptSummaryDTO",
     "ReplayRequest",
     "ReplayVerificationResponse",
+    "RoleModelConfigDTO",
+    "RunEventDTO",
     "RunRowStatus",
     "RunTriggerRequest",
     "RunTriggerResponse",
     "SandboxImagePinSource",
+    "SecretCreateRequest",
+    "SecretDeleteResponse",
+    "SecretMetadataDTO",
+    "SecretUpdateRequest",
+    "SecretsListResponse",
+    "SnapshotBundleSummaryDTO",
+    "SnapshotDocMetaDTO",
+    "SnapshotPreviewResponse",
+    "SnapshotsListResponse",
     "SourceDetailDTO",
     "SourceRebaselineRequest",
     "SourceRebaselineResponse",
     "SourceRepairStartResponse",
     "SourceRepairTriggerRequest",
     "SourceScheduleUpdateRequest",
+    "SourceSpecDetailDTO",
+    "SourceSpecDiffResponse",
+    "SourceSpecListResponse",
+    "SourceSpecVersionSummaryDTO",
     "SourceSummaryDTO",
+    "SourceUsageSummaryDTO",
+    "SourceXRayResponse",
+    "SpecRollbackRequest",
+    "SpecRollbackResponse",
+    "WorkspaceUsageResponse",
 ]

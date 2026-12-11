@@ -6,6 +6,7 @@ import posixpath
 import re
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -141,6 +142,27 @@ class NextLinkPagination(BaseModel):
         return _require_non_blank(value, "selector")
 
 
+_FORBIDDEN_SECRET_HEADERS: frozenset[str] = frozenset(
+    {
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+        "te",
+        "trailer",
+        "upgrade",
+        "expect",
+    }
+)
+
+
+def is_forbidden_secret_header_name(header_name: str) -> bool:
+    """Return True when ``header_name`` is a hop-by-hop/framing/proxy header forbidden for auth."""
+    lower = header_name.strip().lower()
+    return lower in _FORBIDDEN_SECRET_HEADERS or lower.startswith("proxy-")
+
+
 class UrlTemplatePagination(BaseModel):
     """Pagination strategy expanding an absolute URL template with ``{page}``."""
 
@@ -161,11 +183,42 @@ class UrlTemplatePagination(BaseModel):
     def _validate_template_placeholder_and_url(cls, value: str) -> str:
         if "{page}" not in value:
             raise ValueError("UrlTemplatePagination.template must contain '{page}' placeholder")
-        sample_url = value.replace("{page}", "1")
-        if not is_valid_http_url(sample_url):
+        # M5 m2 / I3: Forbid {page}, userinfo '@', or backslash inside scheme/authority.
+        scheme_sep = value.find("://")
+        if scheme_sep <= 0:
             raise ValueError(
                 f"UrlTemplatePagination.template {value!r} must resolve to an absolute "
                 "http:// or https:// URL"
+            )
+        after_scheme = value[scheme_sep + 3 :]
+        authority_end = len(after_scheme)
+        for sep in ("/", "?", "#"):
+            idx = after_scheme.find(sep)
+            if idx != -1 and idx < authority_end:
+                authority_end = idx
+        raw_authority = after_scheme[:authority_end]
+        if (
+            "{page}" in value[:scheme_sep]
+            or "{page}" in raw_authority
+            or "@" in raw_authority
+            or "\\" in raw_authority
+        ):
+            raise ValueError(
+                "UrlTemplatePagination.template must keep '{page}' strictly in the path, "
+                "query, or fragment (never in scheme or host/authority)"
+            )
+        sample_one = value.replace("{page}", "1")
+        sample_two = value.replace("{page}", "2")
+        if not is_valid_http_url(sample_one) or not is_valid_http_url(sample_two):
+            raise ValueError(
+                f"UrlTemplatePagination.template {value!r} must resolve to an absolute "
+                "http:// or https:// URL"
+            )
+        parsed_one = urlsplit(sample_one)
+        parsed_two = urlsplit(sample_two)
+        if parsed_one.scheme != parsed_two.scheme or parsed_one.netloc != parsed_two.netloc:
+            raise ValueError(
+                "UrlTemplatePagination.template must not alter scheme, host, or port across pages"
             )
         return value
 
@@ -219,6 +272,8 @@ class FetchPlan(BaseModel):
         for header_name, secret_ref in refs.items():
             if _HEADER_NAME_RE.fullmatch(header_name) is None:
                 raise ValueError(f"Invalid HTTP header name {header_name!r} in secret_header_refs")
+            if is_forbidden_secret_header_name(header_name):
+                raise ValueError(f"HTTP header {header_name!r} is forbidden in secret_header_refs")
             lower_name = header_name.lower()
             if lower_name in seen_lower:
                 raise ValueError(

@@ -7,6 +7,10 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import {
+  fetchPreferences,
+  updatePreferences,
+} from "./api/settingsClient";
 import type {
   ExploreRejectRequest,
   ExploreStartRequest,
@@ -35,15 +39,24 @@ import {
   deriveRecordsFilterCounts,
 } from "./components/RecordsToolbar";
 import { ScheduleBar } from "./components/ScheduleBar";
+import { SettingsView } from "./components/SettingsView";
 import { SourceHeader } from "./components/SourceHeader";
 import { StateBanner } from "./components/StateBanner";
+import { XRayDrawer } from "./components/XRayDrawer";
 import { useRadarsAndAlerts } from "./hooks/useRadarsAndAlerts";
 import {
   useSourceMonitor,
   type UseSourceMonitorOptions,
 } from "./hooks/useSourceMonitor";
-import { LocaleProvider, tx, useLocale } from "./i18n";
-import { formatCount } from "./lib/format";
+import {
+  LOCALE_STORAGE_KEY,
+  LocaleProvider,
+  setActiveLocale,
+  tx,
+  useLocale,
+  type Locale,
+} from "./i18n";
+import { formatCount, sanitizeSingleLine } from "./lib/format";
 import {
   deriveLatestRunDiffs,
   deriveSourceOperationalState,
@@ -52,7 +65,13 @@ import {
 } from "./lib/recordView";
 
 type WorkspaceTab = "records" | "changes";
-type ActiveView = "source" | "radar" | "create-radar" | "alerts" | "explore";
+type ActiveView =
+  | "source"
+  | "radar"
+  | "create-radar"
+  | "alerts"
+  | "settings"
+  | "explore";
 
 export interface AppProps extends UseSourceMonitorOptions {
   readonly now?: Date;
@@ -61,26 +80,31 @@ export interface AppProps extends UseSourceMonitorOptions {
 const MAX_FALLBACK_ERROR_LENGTH = 240;
 
 function sanitizeSingleLineError(message: string | null): string | null {
-  if (typeof message !== "string") {
-    return null;
+  return sanitizeSingleLine(message, MAX_FALLBACK_ERROR_LENGTH);
+}
+
+function hasExplicitClientLocale(): boolean {
+  if (typeof window === "undefined") {
+    return false;
   }
-
-  const normalized = message
-    .replace(/[\r\n\t\u000B\u000C\u0085\u2028\u2029]+/g, " ")
-    .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (normalized.length === 0) {
-    return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const langParam = params.get("lang");
+    if (langParam !== null && langParam.trim().length > 0) {
+      return true;
+    }
+  } catch {
+    // Ignore malformed query string.
   }
-
-  const codePoints = Array.from(normalized);
-  if (codePoints.length <= MAX_FALLBACK_ERROR_LENGTH) {
-    return normalized;
+  try {
+    const stored = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    if (stored !== null && stored.trim().length > 0) {
+      return true;
+    }
+  } catch {
+    // Ignore storage access restrictions.
   }
-
-  return `${codePoints.slice(0, MAX_FALLBACK_ERROR_LENGTH - 1).join("")}…`;
+  return false;
 }
 
 function AppContent({ now, ...monitorOptions }: AppProps) {
@@ -90,10 +114,29 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
   const externalOnSseEvent = monitorOptions.onSseEvent;
   const externalOnSseReconnect = monitorOptions.onSseReconnect;
 
+  const [lastSseEventId, setLastSseEventId] = useState<string | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string | null>(null);
+
   const handleForwardSseEvent = useCallback(
     (event: SSEEvent): void => {
       externalOnSseEvent?.(event);
       sseEventHandlerRef.current?.(event);
+      if (event.type !== "system.heartbeat") {
+        setLastSseEventId(event.event_id);
+      }
+      if (event.type === "run.finished") {
+        setLiveAnnouncement(
+          tx("Kaynak kontrolü tamamlandı.", "Source check finished."),
+        );
+      } else if (event.type === "spec.updated") {
+        setLiveAnnouncement(
+          tx("Çıkarıcı sürümü güncellendi.", "Extractor spec updated."),
+        );
+      } else if (event.type === "repair.completed") {
+        setLiveAnnouncement(
+          tx("Otomatik onarım tamamlandı.", "Automatic repair finished."),
+        );
+      }
     },
     [externalOnSseEvent],
   );
@@ -220,6 +263,7 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<RecordsFilterMode>("all");
   const [showBriefHistory, setShowBriefHistory] = useState(false);
+  const [isXRayOpen, setIsXRayOpen] = useState(false);
 
   const effectiveView: ActiveView =
     activeView === "radar" && selectedRadarId === null ? "source" : activeView;
@@ -227,8 +271,70 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
   const returnViewRef = useRef<"source" | "radar">("source");
   const prevEffectiveViewRef = useRef<ActiveView>(effectiveView);
   const prevSelectedSourceIdRef = useRef<string | null>(selectedSourceId);
+  const prevLocaleRef = useRef<Locale>(locale);
   const recordsTabRef = useRef<HTMLButtonElement | null>(null);
   const changesTabRef = useRef<HTMLButtonElement | null>(null);
+  const xRayButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  // Hydrate locale from server preferences ONLY when neither ?lang= nor localStorage is set (I4)
+  useEffect(() => {
+    if (hasExplicitClientLocale()) {
+      return;
+    }
+    const controller = new AbortController();
+    void fetchPreferences(controller.signal)
+      .then((prefs) => {
+        if (
+          !controller.signal.aborted &&
+          !hasExplicitClientLocale() &&
+          (prefs.ui_locale === "tr" || prefs.ui_locale === "en")
+        ) {
+          setActiveLocale(prefs.ui_locale, { persist: false });
+        }
+      })
+      .catch(() => {
+        // Ignore when preferences endpoint is unavailable or mocked out in unit tests.
+      });
+    return () => controller.abort();
+  }, []);
+
+  // Clear transient notices on live locale switch (Public+i18n m2)
+  useEffect(() => {
+    if (prevLocaleRef.current !== locale) {
+      prevLocaleRef.current = locale;
+      clearRunNotice();
+      clearRebaselineFeedback();
+      clearRepairFeedback();
+      clearRadarActionNotice();
+      setLiveAnnouncement(null);
+    }
+  }, [
+    locale,
+    clearRunNotice,
+    clearRebaselineFeedback,
+    clearRepairFeedback,
+    clearRadarActionNotice,
+  ]);
+
+  const handleExplicitLocaleChange = useCallback((next: Locale): void => {
+    // Fire-and-forget preference sync triggered ONLY by explicit user click (I4)
+    void updatePreferences({ ui_locale: next }).catch(() => {
+      // Non-fatal: localStorage and active React state already updated.
+    });
+  }, []);
+
+  const handleOpenSettings = useCallback((): void => {
+    setIsXRayOpen(false);
+    setActiveView("settings");
+  }, []);
+
+  const handleOpenXRay = useCallback((): void => {
+    setIsXRayOpen(true);
+  }, []);
+
+  const handleCloseXRay = useCallback((): void => {
+    setIsXRayOpen(false);
+  }, []);
 
   useEffect(() => {
     if (activeView === "radar" && selectedRadarId === null) {
@@ -256,6 +362,7 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
       setFilter("all");
       setActiveTab("records");
       setShowBriefHistory(false);
+      setIsXRayOpen(false);
       clearScheduleError();
       clearFeedbackError();
       clearRebaselineFeedback();
@@ -688,6 +795,15 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
       );
     }
 
+    if (effectiveView === "settings") {
+      return (
+        <>
+          {renderFallbackBanners({ includeApiError: false })}
+          <SettingsView now={now} />
+        </>
+      );
+    }
+
     if (effectiveView === "alerts") {
       return (
         <>
@@ -845,6 +961,8 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
             operationalState={operationalState}
             isRunning={isRunning}
             onTriggerRun={handleTriggerRun}
+            onOpenXRay={handleOpenXRay}
+            xRayButtonRef={xRayButtonRef}
             now={now}
           />
 
@@ -1034,6 +1152,7 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
                 role="tabpanel"
                 aria-labelledby="tab-records"
                 className="tabpanel"
+                tabIndex={activeTab === "records" ? 0 : -1}
                 hidden={activeTab !== "records"}
               >
                 {activeTab === "records" ? (
@@ -1080,6 +1199,7 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
                 role="tabpanel"
                 aria-labelledby="tab-changes"
                 className="tabpanel"
+                tabIndex={activeTab === "changes" ? 0 : -1}
                 hidden={activeTab !== "changes"}
               >
                 {activeTab === "changes" ? (
@@ -1212,8 +1332,23 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
       onOpenCreateRadar={handleOpenCreateRadar}
       unreadAlertCount={unreadAlertCount}
       onOpenAlerts={handleOpenAlerts}
+      onOpenSettings={handleOpenSettings}
+      onLocaleChange={handleExplicitLocaleChange}
+      liveAnnouncement={liveAnnouncement}
     >
       {renderWorkspaceContent()}
+      {detail !== null ? (
+        <XRayDrawer
+          isOpen={isXRayOpen && effectiveView === "source"}
+          sourceId={detail.source_id}
+          detail={detail}
+          lastSseEventId={lastSseEventId}
+          returnFocusRef={xRayButtonRef}
+          onClose={handleCloseXRay}
+          onSourceMutated={handleRefresh}
+          now={now}
+        />
+      ) : null}
     </AppShell>
   );
 }

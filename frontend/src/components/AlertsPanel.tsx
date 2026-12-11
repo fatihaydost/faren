@@ -455,24 +455,50 @@ export function AlertsPanel({
 
                 {safeLinks.length > 0 ? (
                   <div className="alert-links">
-                    {safeLinks.map((link, linkIndex) => {
-                      const linkLabel =
-                        link.label.trim().length > 0
-                          ? link.label.trim()
-                          : link.record_key;
-                      return (
-                        <a
-                          key={`${link.source_id}:${link.record_key}:${linkIndex}`}
-                          className="alert-link-chip"
-                          href={link.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          <span>{linkLabel}</span>
-                          <ExternalLinkIcon />
-                        </a>
-                      );
-                    })}
+                    {(() => {
+                      const labelCounts = new Map<string, number>();
+                      for (const link of safeLinks) {
+                        const baseLabel =
+                          link.label.trim().length > 0
+                            ? link.label.trim()
+                            : link.record_key;
+                        const norm = baseLabel.toLocaleLowerCase(
+                          locale === "en" ? "en-US" : "tr-TR",
+                        );
+                        labelCounts.set(norm, (labelCounts.get(norm) ?? 0) + 1);
+                      }
+                      return safeLinks.map((link, linkIndex) => {
+                        const baseLabel =
+                          link.label.trim().length > 0
+                            ? link.label.trim()
+                            : link.record_key;
+                        const norm = baseLabel.toLocaleLowerCase(
+                          locale === "en" ? "en-US" : "tr-TR",
+                        );
+                        const linkSourceName =
+                          sourceNamesById !== undefined
+                            ? (sourceNamesById[link.source_id] ?? null)
+                            : null;
+                        const linkLabel =
+                          (labelCounts.get(norm) ?? 0) > 1 &&
+                          linkSourceName !== null &&
+                          linkSourceName.trim().length > 0
+                            ? `${baseLabel} — ${linkSourceName.trim()}`
+                            : baseLabel;
+                        return (
+                          <a
+                            key={`${link.source_id}:${link.record_key}:${linkIndex}`}
+                            className="alert-link-chip"
+                            href={link.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <span>{linkLabel}</span>
+                            <ExternalLinkIcon />
+                          </a>
+                        );
+                      });
+                    })()}
                   </div>
                 ) : null}
 

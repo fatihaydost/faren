@@ -38,6 +38,7 @@ from faren.events import (
     SSEEvent,
     make_explore_updated_event,
     make_graduation_changed_event,
+    persist_sse_event_in_tx,
 )
 from faren.fetch.http_fetcher import FetchError, is_pdf_magic
 from faren.fetch.snapshot_store import SAFE_SEGMENT_PATTERN
@@ -354,6 +355,7 @@ class ExploreService:
         now_fn: Callable[[], datetime] | None = None,
         secrets: Sequence[str] = (),
         *,
+        secrets_provider: Callable[[], Sequence[str]] | None = None,
         daily_token_budget: int | None = None,
         max_turns: int = MAX_EXPLORER_TURNS,
         max_total_tokens: int = MAX_EXPLORER_TOTAL_TOKENS,
@@ -387,6 +389,7 @@ class ExploreService:
             now_fn if now_fn is not None else lambda: datetime.now(UTC)
         )
         self._secrets: tuple[str, ...] = _collect_llm_secrets(llm, secrets)
+        self._secrets_provider = secrets_provider
         self._daily_token_budget = daily_token_budget
         self._max_turns = max_turns
         self._max_total_tokens = max_total_tokens
@@ -424,51 +427,67 @@ class ExploreService:
                 exc_info=True,
             )
 
+    def _active_secrets(self) -> tuple[str, ...]:
+        if self._secrets_provider is None:
+            return self._secrets
+        try:
+            dynamic = tuple(self._secrets_provider())
+        except Exception:
+            return self._secrets
+        if not dynamic:
+            return self._secrets
+        return tuple(dict.fromkeys((*self._secrets, *dynamic)))
+
     def _sanitize_failure_reason(self, raw_text: str, *, fallback: str) -> str:
         redacted_paths = _redact_host_paths(raw_text)
         cleaned = sanitize_single_line_summary(
             redacted_paths,
-            secrets=self._secrets,
+            secrets=self._active_secrets(),
             max_chars=500,
         )
         return cleaned or fallback
 
-    def _emit_explore_updated(self, session: ExploreSessionRow) -> None:
-        self._safe_publish(
-            make_explore_updated_event(
-                session.source_id,
-                session_id=session.session_id,
-                state=session.state,
-                turns_used=session.turns_used,
-                total_tokens=session.total_tokens,
-                preview_record_count=session.preview_record_count,
-                failure_reason=session.failure_reason,
-                run_id=None,
-                radar_id=self._radar_id,
-                now=self._now(),
-            )
-        )
-
-    def _emit_graduation_changed(
+    def _record_explore_updated_in_tx(
         self,
+        conn: sqlite3.Connection,
+        session: ExploreSessionRow,
+    ) -> SSEEvent:
+        event = make_explore_updated_event(
+            session.source_id,
+            session_id=session.session_id,
+            state=session.state,
+            turns_used=session.turns_used,
+            total_tokens=session.total_tokens,
+            preview_record_count=session.preview_record_count,
+            failure_reason=session.failure_reason,
+            run_id=None,
+            radar_id=self._radar_id,
+            now=self._now(),
+        )
+        persist_sse_event_in_tx(conn, event, secrets=self._active_secrets())
+        return event
+
+    def _record_graduation_changed_in_tx(
+        self,
+        conn: sqlite3.Connection,
         source: SourceRow,
         *,
         previous_state: GraduationState,
         reason: str,
-    ) -> None:
-        self._safe_publish(
-            make_graduation_changed_event(
-                source.source_id,
-                previous_state=previous_state,
-                new_state=source.graduation_state,
-                probation_verified_runs=source.probation_verified_runs,
-                probation_required_runs=source.probation_required_runs,
-                reason=reason,
-                run_id=None,
-                radar_id=self._radar_id,
-                now=self._now(),
-            )
+    ) -> SSEEvent:
+        event = make_graduation_changed_event(
+            source.source_id,
+            previous_state=previous_state,
+            new_state=source.graduation_state,
+            probation_verified_runs=source.probation_verified_runs,
+            probation_required_runs=source.probation_required_runs,
+            reason=reason,
+            run_id=None,
+            radar_id=self._radar_id,
+            now=self._now(),
         )
+        persist_sse_event_in_tx(conn, event, secrets=self._active_secrets())
+        return event
 
     def _spawn_explore_task(
         self,
@@ -581,7 +600,9 @@ class ExploreService:
             await source_lock.acquire()
             owned_lock = _OwnedLock(source_lock)
 
-            def _create_tx(conn: sqlite3.Connection) -> tuple[SourceRow, ExploreSessionRow]:
+            def _create_tx(
+                conn: sqlite3.Connection,
+            ) -> tuple[SourceRow, ExploreSessionRow, SSEEvent]:
                 if ExploreSessionRepository.has_any_running(conn):
                     raise ExploreConflictError("Another exploration session is already running")
                 now = self._now()
@@ -613,9 +634,10 @@ class ExploreService:
                 )
                 SourceRepository.insert(conn, source_row)
                 ExploreSessionRepository.insert(conn, session_row)
-                return source_row, session_row
+                created_event = self._record_explore_updated_in_tx(conn, session_row)
+                return source_row, session_row, created_event
 
-            source_row, session_row = await self._db.run(_create_tx)
+            source_row, session_row, created_event = await self._db.run(_create_tx)
             if self._closed:
                 cleaned_up = True
                 await self._cleanup_unspawned_session(
@@ -624,7 +646,7 @@ class ExploreService:
                 )
                 raise ExploreConflictError("ExploreService is shutting down")
 
-            self._emit_explore_updated(session_row)
+            self._safe_publish(created_event)
             self._spawn_explore_task(
                 session=session_row,
                 owned_lock=owned_lock,
@@ -675,7 +697,7 @@ class ExploreService:
     ) -> ExploreSessionRow | None:
         clean_reason = self._sanitize_failure_reason(failure_reason, fallback="Exploration failed")
 
-        def _update_tx(conn: sqlite3.Connection) -> ExploreSessionRow | None:
+        def _update_tx(conn: sqlite3.Connection) -> tuple[ExploreSessionRow, SSEEvent] | None:
             current = ExploreSessionRepository.get(conn, session_id)
             if current is None or current.state != "running":
                 return None
@@ -712,11 +734,15 @@ class ExploreService:
                     "finished_at": finished_at,
                 }
             )
-            return ExploreSessionRepository.update(conn, updated)
+            saved = ExploreSessionRepository.update(conn, updated)
+            failed_event = self._record_explore_updated_in_tx(conn, saved)
+            return saved, failed_event
 
-        updated_row = await self._db.run(_update_tx)
-        if updated_row is not None:
-            self._emit_explore_updated(updated_row)
+        updated_pair = await self._db.run(_update_tx)
+        if updated_pair is None:
+            return None
+        updated_row, failed_event = updated_pair
+        self._safe_publish(failed_event)
         return updated_row
 
     async def _run_explore_task(
@@ -797,12 +823,14 @@ class ExploreService:
 
             # Step 3: Execute bounded ExplorerAgent with post-commit progress updates.
             async def _on_progress(turns_used: int, total_tokens: int) -> None:
-                def _progress_tx(conn: sqlite3.Connection) -> ExploreSessionRow | None:
+                def _progress_tx(
+                    conn: sqlite3.Connection,
+                ) -> tuple[ExploreSessionRow, SSEEvent] | None:
                     current = ExploreSessionRepository.get(conn, session_id)
                     if current is None or current.state != "running":
                         return None
                     now = self._now()
-                    return ExploreSessionRepository.update(
+                    saved = ExploreSessionRepository.update(
                         conn,
                         current.model_copy(
                             update={
@@ -814,10 +842,12 @@ class ExploreService:
                             }
                         ),
                     )
+                    progressed_event = self._record_explore_updated_in_tx(conn, saved)
+                    return saved, progressed_event
 
-                progressed = await self._db.run(_progress_tx)
-                if progressed is not None:
-                    self._emit_explore_updated(progressed)
+                progressed_pair = await self._db.run(_progress_tx)
+                if progressed_pair is not None:
+                    self._safe_publish(progressed_pair[1])
 
             ephemeral_store: _EphemeralSnapshotStore | None = (
                 self._snapshot_store
@@ -835,7 +865,7 @@ class ExploreService:
                 max_deadline_s=self._max_deadline_s,
                 turn_deadline_s=self._turn_deadline_s,
                 daily_token_budget=self._daily_token_budget,
-                secrets=self._secrets,
+                secrets=self._active_secrets(),
             )
             outcome = await agent.explore(
                 source_id=source_id,
@@ -871,7 +901,9 @@ class ExploreService:
                     )
                     return
 
-                def _awaiting_tx(conn: sqlite3.Connection) -> ExploreSessionRow | None:
+                def _awaiting_tx(
+                    conn: sqlite3.Connection,
+                ) -> tuple[ExploreSessionRow, SSEEvent] | None:
                     current = ExploreSessionRepository.get(conn, session_id)
                     if current is None or current.state != "running":
                         return None
@@ -898,11 +930,13 @@ class ExploreService:
                             "finished_at": finished_at,
                         }
                     )
-                    return ExploreSessionRepository.update(conn, updated)
+                    saved = ExploreSessionRepository.update(conn, updated)
+                    awaiting_event = self._record_explore_updated_in_tx(conn, saved)
+                    return saved, awaiting_event
 
-                awaiting_row = await self._db.run(_awaiting_tx)
-                if awaiting_row is not None:
-                    self._emit_explore_updated(awaiting_row)
+                awaiting_pair = await self._db.run(_awaiting_tx)
+                if awaiting_pair is not None:
+                    self._safe_publish(awaiting_pair[1])
                 return
 
             # Step 5: failed -> persist failure_reason with zero candidate spec.
@@ -982,7 +1016,7 @@ class ExploreService:
 
             def _approve_tx(
                 conn: sqlite3.Connection,
-            ) -> tuple[SourceRow, ExploreSessionRow, SourceSpec, GraduationState]:
+            ) -> tuple[SourceRow, ExploreSessionRow, SourceSpec, list[SSEEvent]]:
                 session = ExploreSessionRepository.get(conn, session_id)
                 if session is None:
                     raise ExploreSessionNotFoundError(f"Explore session not found: {session_id!r}")
@@ -1068,18 +1102,23 @@ class ExploreService:
                         }
                     ),
                 )
-                return updated_source, updated_session, spec_to_save, prev_graduation
+                approved_events = [
+                    self._record_explore_updated_in_tx(conn, updated_session),
+                    self._record_graduation_changed_in_tx(
+                        conn,
+                        updated_source,
+                        previous_state=prev_graduation,
+                        reason="explore_approved",
+                    ),
+                ]
+                return updated_source, updated_session, spec_to_save, approved_events
 
-            updated_source, updated_session, saved_spec, prev_graduation = await self._db.run(
+            updated_source, updated_session, saved_spec, approved_events = await self._db.run(
                 _approve_tx
             )
 
-        self._emit_explore_updated(updated_session)
-        self._emit_graduation_changed(
-            updated_source,
-            previous_state=prev_graduation,
-            reason="explore_approved",
-        )
+        for evt in approved_events:
+            self._safe_publish(evt)
         return updated_source, updated_session, saved_spec
 
     async def reject_session(
@@ -1113,7 +1152,9 @@ class ExploreService:
                 raise ExploreConflictError(f"Source {source_id!r} is currently busy")
             async with source_lock:
 
-                def _reject_only_tx(conn: sqlite3.Connection) -> ExploreSessionRow:
+                def _reject_only_tx(
+                    conn: sqlite3.Connection,
+                ) -> tuple[ExploreSessionRow, SSEEvent]:
                     current = ExploreSessionRepository.get(conn, session_id)
                     if current is None:
                         raise ExploreSessionNotFoundError(
@@ -1126,7 +1167,7 @@ class ExploreService:
                         )
                     now = self._now()
                     finished_at = _effective_ts(now, current.created_at)
-                    return ExploreSessionRepository.update(
+                    saved = ExploreSessionRepository.update(
                         conn,
                         current.model_copy(
                             update={
@@ -1139,9 +1180,11 @@ class ExploreService:
                             }
                         ),
                     )
+                    rejected_event = self._record_explore_updated_in_tx(conn, saved)
+                    return saved, rejected_event
 
-                rejected_row = await self._db.run(_reject_only_tx)
-            self._emit_explore_updated(rejected_row)
+                rejected_row, rejected_event = await self._db.run(_reject_only_tx)
+            self._safe_publish(rejected_event)
             return rejected_row, None
 
         if not _is_llm_configured(self._llm):
@@ -1177,6 +1220,8 @@ class ExploreService:
                 RecordSchema | None,
                 list[str] | None,
                 FetchTier | None,
+                list[SSEEvent],
+                SSEEvent,
             ]:
                 if ExploreSessionRepository.has_any_running(conn):
                     raise ExploreConflictError("Another exploration session is already running")
@@ -1257,6 +1302,19 @@ class ExploreService:
                 )
                 ExploreSessionRepository.insert(conn, new_session)
                 next_ver = (SourceSpecRepository.latest_version(conn, source.source_id) or 0) + 1
+                pre_spawn_events: list[SSEEvent] = [
+                    self._record_explore_updated_in_tx(conn, rejected),
+                ]
+                if prev_graduation != "exploring":
+                    pre_spawn_events.append(
+                        self._record_graduation_changed_in_tx(
+                            conn,
+                            updated_source,
+                            previous_state=prev_graduation,
+                            reason="reexplore_started",
+                        )
+                    )
+                new_session_event = self._record_explore_updated_in_tx(conn, new_session)
                 return (
                     updated_source,
                     prev_graduation,
@@ -1266,6 +1324,8 @@ class ExploreService:
                     locked_schema,
                     locked_key,
                     inherited_tier,
+                    pre_spawn_events,
+                    new_session_event,
                 )
 
             (
@@ -1277,15 +1337,12 @@ class ExploreService:
                 locked_schema,
                 locked_key,
                 inherited_tier,
+                pre_spawn_events,
+                new_session_event,
             ) = await self._db.run(_reject_and_retry_tx)
 
-            self._emit_explore_updated(rejected_row)
-            if prev_graduation != "exploring":
-                self._emit_graduation_changed(
-                    updated_source,
-                    previous_state=prev_graduation,
-                    reason="reexplore_started",
-                )
+            for evt in pre_spawn_events:
+                self._safe_publish(evt)
             if self._closed:
                 cleaned_up = True
                 await self._cleanup_unspawned_session(
@@ -1294,7 +1351,7 @@ class ExploreService:
                 )
                 raise ExploreConflictError("ExploreService is shutting down")
 
-            self._emit_explore_updated(new_session_row)
+            self._safe_publish(new_session_event)
             self._spawn_explore_task(
                 session=new_session_row,
                 owned_lock=owned_lock,
@@ -1382,6 +1439,8 @@ class ExploreService:
                 RecordSchema | None,
                 list[str] | None,
                 FetchTier | None,
+                list[SSEEvent],
+                SSEEvent,
             ]:
                 if ExploreSessionRepository.has_any_running(conn):
                     raise ExploreConflictError("Another exploration session is already running")
@@ -1485,6 +1544,20 @@ class ExploreService:
                 )
                 ExploreSessionRepository.insert(conn, new_session)
                 next_ver = (SourceSpecRepository.latest_version(conn, source.source_id) or 0) + 1
+                pre_spawn_events: list[SSEEvent] = [
+                    self._record_explore_updated_in_tx(conn, rejected_prior)
+                    for rejected_prior in rejected_priors
+                ]
+                if prev_graduation != "exploring":
+                    pre_spawn_events.append(
+                        self._record_graduation_changed_in_tx(
+                            conn,
+                            updated_source,
+                            previous_state=prev_graduation,
+                            reason="reexplore_started",
+                        )
+                    )
+                new_session_event = self._record_explore_updated_in_tx(conn, new_session)
                 return (
                     updated_source,
                     prev_graduation,
@@ -1494,6 +1567,8 @@ class ExploreService:
                     locked_schema,
                     locked_key,
                     inherited_tier,
+                    pre_spawn_events,
+                    new_session_event,
                 )
 
             (
@@ -1505,16 +1580,12 @@ class ExploreService:
                 locked_schema,
                 locked_key,
                 inherited_tier,
+                pre_spawn_events,
+                new_session_event,
             ) = await self._db.run(_reexplore_tx)
 
-            for rejected_prior in rejected_priors:
-                self._emit_explore_updated(rejected_prior)
-            if prev_graduation != "exploring":
-                self._emit_graduation_changed(
-                    updated_source,
-                    previous_state=prev_graduation,
-                    reason="reexplore_started",
-                )
+            for evt in pre_spawn_events:
+                self._safe_publish(evt)
             if self._closed:
                 cleaned_up = True
                 await self._cleanup_unspawned_session(
@@ -1523,7 +1594,7 @@ class ExploreService:
                 )
                 raise ExploreConflictError("ExploreService is shutting down")
 
-            self._emit_explore_updated(session_row)
+            self._safe_publish(new_session_event)
             self._spawn_explore_task(
                 session=session_row,
                 owned_lock=owned_lock,

@@ -43,6 +43,8 @@ from faren.api.dto import (
     CanaryDiffRowDTO,
     ChangeEventDTO,
     ChangeEventsListResponse,
+    DailyTokenUsagePointDTO,
+    DryRunResultDTO,
     ExploreApproveRequest,
     ExploreApproveResponse,
     ExploreCandidateSpecSummaryDTO,
@@ -56,6 +58,14 @@ from faren.api.dto import (
     FeedbackListResponse,
     HealthResponse,
     LatestRunSummaryDTO,
+    ManualSpecEditPayloadDTO,
+    ManualSpecEditResponse,
+    ModelConfigRoleUpdateRequest,
+    ModelConfigRoleUpdateResponse,
+    ModelConfigsListResponse,
+    ModelTargetDTO,
+    PreferencesDTO,
+    PreferencesUpdateRequest,
     ProbationStatusResponse,
     ProbationVerificationDTO,
     RadarBatchRunRequest,
@@ -71,16 +81,36 @@ from faren.api.dto import (
     RepairAttemptSummaryDTO,
     ReplayRequest,
     ReplayVerificationResponse,
+    RoleModelConfigDTO,
+    RunEventDTO,
     RunTriggerRequest,
     RunTriggerResponse,
     SandboxImagePinSource,
+    SecretCreateRequest,
+    SecretDeleteResponse,
+    SecretMetadataDTO,
+    SecretsListResponse,
+    SecretUpdateRequest,
+    SnapshotBundleSummaryDTO,
+    SnapshotDocMetaDTO,
+    SnapshotPreviewResponse,
+    SnapshotsListResponse,
     SourceDetailDTO,
     SourceRebaselineRequest,
     SourceRebaselineResponse,
     SourceRepairStartResponse,
     SourceRepairTriggerRequest,
     SourceScheduleUpdateRequest,
+    SourceSpecDetailDTO,
+    SourceSpecDiffResponse,
+    SourceSpecListResponse,
+    SourceSpecVersionSummaryDTO,
     SourceSummaryDTO,
+    SourceUsageSummaryDTO,
+    SourceXRayResponse,
+    SpecRollbackRequest,
+    SpecRollbackResponse,
+    WorkspaceUsageResponse,
 )
 from faren.api.explore_router import create_explore_router
 from faren.api.radars_router import create_radars_router
@@ -89,8 +119,10 @@ from faren.api.security import (
     build_allowed_origin_ports,
     validate_port_allowlist,
 )
+from faren.api.settings_router import build_effective_router_config, create_settings_router
 from faren.api.sources_router import create_sources_router
 from faren.api.sse import EventBus, create_sse_router
+from faren.api.xray_router import create_xray_router
 from faren.browser.config import (
     DEFAULT_BROWSER_DOCKER_BIN,
     BrowserRunnerConfig,
@@ -112,15 +144,13 @@ from faren.fetch.ssrf import (
 from faren.llm.budget_store import SqliteTokenBudgetStore
 from faren.llm.model_config import (
     DEFAULT_SECRETS_ENV_PATH,
-    ModelConfigRepository,
-    default_free_router_config,
+    FAREN_SECRETS_PATH_ENV,
     load_openrouter_api_key,
-    resolve_secrets_env_path,
 )
-from faren.llm.models import ModelTarget, ProviderKind, RoleName, RouterConfig
+from faren.llm.models import RouterConfig
 from faren.llm.openai_transport import OpenAICompatTransport
 from faren.llm.rate_limit import KeyedRpmLimiter
-from faren.llm.redaction import install_log_record_redaction
+from faren.llm.redaction import SecretRedactionRegistry, install_log_record_redaction
 from faren.llm.router import LLMRouter
 from faren.radar.batch_runner import RadarBatchService
 from faren.radar.scheduler import RadarScheduler
@@ -145,6 +175,7 @@ from faren.sandbox.image_builder import (
 from faren.sources.builtin_extractors import create_default_builtin_registry
 from faren.sources.locks import SourceLockRegistry
 from faren.sources.orchestrator import SourceRunOrchestrator
+from faren.sources.spec_manager import SpecManager
 from faren.storage.db import Database, resolve_default_db_path
 from faren.storage.instance_lock import (
     INSTANCE_LOCK_FILENAME,
@@ -153,11 +184,19 @@ from faren.storage.instance_lock import (
 )
 from faren.storage.repositories import (
     AlertRepository,
+    AppSettingsRepository,
+    AuditLogRepository,
     ExploreSessionRepository,
     RadarBriefRepository,
     RepairAttemptRepository,
+    RunEventRepository,
     RunRepository,
     SourceRepository,
+)
+from faren.storage.secrets import (
+    DatabaseSecretResolver,
+    SecretStore,
+    load_or_create_master_key,
 )
 from faren.testing.forbidden_llm import ForbiddenLLM
 
@@ -230,6 +269,36 @@ _API_DTO_MODELS: tuple[type[Any], ...] = (
     FeedbackDTO,
     FeedbackCreateRequest,
     FeedbackListResponse,
+    DailyTokenUsagePointDTO,
+    SourceUsageSummaryDTO,
+    WorkspaceUsageResponse,
+    RunEventDTO,
+    SourceXRayResponse,
+    SourceSpecVersionSummaryDTO,
+    SourceSpecListResponse,
+    SourceSpecDetailDTO,
+    SourceSpecDiffResponse,
+    DryRunResultDTO,
+    ManualSpecEditPayloadDTO,
+    ManualSpecEditResponse,
+    SpecRollbackRequest,
+    SpecRollbackResponse,
+    SnapshotDocMetaDTO,
+    SnapshotBundleSummaryDTO,
+    SnapshotsListResponse,
+    SnapshotPreviewResponse,
+    SecretMetadataDTO,
+    SecretsListResponse,
+    SecretCreateRequest,
+    SecretUpdateRequest,
+    SecretDeleteResponse,
+    ModelTargetDTO,
+    RoleModelConfigDTO,
+    ModelConfigsListResponse,
+    ModelConfigRoleUpdateRequest,
+    ModelConfigRoleUpdateResponse,
+    PreferencesDTO,
+    PreferencesUpdateRequest,
 )
 
 
@@ -411,32 +480,23 @@ def _build_lifespan_router_config(
     conn: sqlite3.Connection,
     *,
     api_key: str | None,
+    self_bind_port: int | None = None,
 ) -> RouterConfig | None:
-    """Resolve usable LLMRouter chains from persisted ``model_configs`` or OpenRouter defaults."""
+    """Resolve usable LLMRouter chains with per-role fallback to OpenRouter defaults (M5 C1)."""
+    return build_effective_router_config(
+        conn,
+        api_key=api_key,
+        self_bind_port=self_bind_port,
+    )
 
-    def _resolve_api_key(provider: ProviderKind, _target_name: str) -> str | None:
-        if provider == "openrouter":
-            return api_key
-        return None
 
-    has_persisted_configs = bool(ModelConfigRepository.list_rows(conn, include_disabled=True))
-    if has_persisted_configs:
-        db_config = ModelConfigRepository.list_chains(conn, api_key_resolver=_resolve_api_key)
-        usable_chains: dict[RoleName, list[ModelTarget]] = {}
-        for role, targets in db_config.chains.items():
-            usable_targets = [
-                target
-                for target in targets
-                if target.provider != "openrouter" or bool(target.api_key.get_secret_value())
-            ]
-            if usable_targets:
-                usable_chains[role] = usable_targets
-        if usable_chains:
-            return RouterConfig(chains=usable_chains)
-        return None
-
-    if api_key is not None and api_key.strip():
-        return default_free_router_config(api_key=api_key)
+def _extract_openrouter_api_key_from_config(config: RouterConfig) -> str | None:
+    for chain in config.chains.values():
+        for target in chain:
+            if target.provider == "openrouter":
+                raw = target.api_key.get_secret_value().strip()
+                if raw:
+                    return raw
     return None
 
 
@@ -504,6 +564,7 @@ def create_app(
     browser_fetcher: PlanFetcherProtocol | None = None,
     llm: Any = None,
     secrets_env_path: Path | None = None,
+    master_key_path: Path | None = None,
     global_daily_token_budget: int | None = None,
     enable_scheduler: bool = False,
     scheduler_tick_interval_s: float = DEFAULT_SCHEDULER_TICK_INTERVAL_S,
@@ -572,6 +633,10 @@ def create_app(
     if secrets_env_path is not None and not isinstance(secrets_env_path, Path):
         raise TypeError(
             f"secrets_env_path must be a Path or None, got {type(secrets_env_path).__name__}"
+        )
+    if master_key_path is not None and not isinstance(master_key_path, Path):
+        raise TypeError(
+            f"master_key_path must be a Path or None, got {type(master_key_path).__name__}"
         )
     if global_daily_token_budget is not None:
         _validate_positive_budget(global_daily_token_budget, label="global_daily_token_budget")
@@ -687,8 +752,27 @@ def create_app(
                         pruned_budget_count,
                     )
 
+                # M5 S1/C3/C4: Resolve external Fernet master key, hydrate DB secrets & live logs.
+                master_key = load_or_create_master_key(
+                    master_key_path=master_key_path,
+                    is_memory_db=is_memory_db,
+                )
+                secret_store = SecretStore(master_key)
+                secret_resolver = DatabaseSecretResolver(db, secret_store)
+                persisted_secret_values = await db.run(
+                    secret_store.list_all_plaintext_for_redaction
+                )
+                redaction_registry = SecretRedactionRegistry(persisted_secret_values)
+                uninstall_log_redaction = install_log_record_redaction(
+                    provider=redaction_registry.snapshot
+                )
+
                 snapshot_store = SnapshotStore(resolved_snapshot_dir)
-                http_fetcher = Tier1HttpFetcher(policy=active_policy)
+                http_fetcher = Tier1HttpFetcher(
+                    policy=active_policy,
+                    secret_resolver=secret_resolver,
+                    secrets_provider=redaction_registry.snapshot,
+                )
 
                 if browser_fetcher is not None:
                     active_browser_fetcher = browser_fetcher
@@ -843,22 +927,33 @@ def create_app(
                 llm_clock = time.monotonic
                 active_llm: Any
                 llm_configured: bool
+                openrouter_api_key: str | None = None
                 target_secrets: tuple[str, ...] = ()
                 if llm is not None:
                     active_llm = llm
                     llm_configured = not isinstance(llm, ForbiddenLLM)
                     if isinstance(llm, LLMRouter):
                         target_secrets = _collect_router_secrets(llm.config, api_key=None)
+                        openrouter_api_key = _extract_openrouter_api_key_from_config(llm.config)
+                        redaction_registry.add(target_secrets)
                 else:
                     global_budget = _resolve_global_daily_token_budget(global_daily_token_budget)
+                    explicit_secrets_env = os.environ.get(FAREN_SECRETS_PATH_ENV, "").strip()
                     resolved_secrets_path = (
                         secrets_env_path
                         if secrets_env_path is not None
-                        else resolve_secrets_env_path(default=DEFAULT_SECRETS_ENV_PATH)
+                        else (None if explicit_secrets_env else DEFAULT_SECRETS_ENV_PATH)
                     )
                     api_key = load_openrouter_api_key(secrets_path=resolved_secrets_path)
+                    openrouter_api_key = api_key
+                    if api_key:
+                        redaction_registry.add_one(api_key)
                     router_config = await db.run(
-                        lambda conn: _build_lifespan_router_config(conn, api_key=api_key)
+                        lambda conn: _build_lifespan_router_config(
+                            conn,
+                            api_key=api_key,
+                            self_bind_port=valid_bind_port,
+                        )
                     )
                     if router_config is None:
                         active_llm = None
@@ -869,7 +964,7 @@ def create_app(
                         )
                     else:
                         target_secrets = _collect_router_secrets(router_config, api_key=api_key)
-                        uninstall_log_redaction = install_log_record_redaction(target_secrets)
+                        redaction_registry.add(target_secrets)
                         rpm_limiter = KeyedRpmLimiter(
                             DEFAULT_LLM_REQUESTS_PER_MINUTE,
                             burst=DEFAULT_LLM_RPM_BURST,
@@ -894,6 +989,7 @@ def create_app(
                     extra_analyst_secrets = _collect_router_secrets(
                         effective_analyst_llm.config, api_key=None
                     )
+                    redaction_registry.add(extra_analyst_secrets)
                     analyst_secrets = tuple(
                         dict.fromkeys((*target_secrets, *extra_analyst_secrets))
                     )
@@ -933,6 +1029,8 @@ def create_app(
                         llm=effective_analyst_llm,
                         event_publisher=bus,
                         secrets=analyst_secrets,
+                        locale_resolver=AppSettingsRepository.get_ui_locale,
+                        secrets_provider=redaction_registry.snapshot,
                     )
                 )
                 # C8: Preserve ForbiddenLLM when enable_self_healing is None; disable cleanly when
@@ -948,6 +1046,7 @@ def create_app(
                         db,
                         sandbox_runner=active_sandbox_runner,
                         secrets=target_secrets,
+                        secrets_provider=redaction_registry.snapshot,
                     )
                     if self_healing_active
                     else None
@@ -962,6 +1061,7 @@ def create_app(
                         lock_registry=lock_registry,
                         event_publisher=bus,
                         secrets=target_secrets,
+                        secrets_provider=redaction_registry.snapshot,
                     )
                     if self_healing_active
                     else None
@@ -978,6 +1078,16 @@ def create_app(
                     repair_service=active_repair_service,
                     lock_registry=lock_registry,
                     secrets=target_secrets,
+                    secrets_provider=redaction_registry.snapshot,
+                )
+                spec_manager = SpecManager(
+                    db=db,
+                    snapshot_store=snapshot_store,
+                    sandbox=active_sandbox_runner,
+                    policy=active_policy,
+                    source_locks=lock_registry,
+                    event_bus=bus,
+                    secrets_provider=redaction_registry.snapshot,
                 )
                 radar_batch_service = RadarBatchService(
                     db=db,
@@ -1002,24 +1112,36 @@ def create_app(
                     llm=active_llm,
                     clock=llm_clock,
                     secrets=target_secrets,
+                    secrets_provider=redaction_registry.snapshot,
                 )
 
-                # n6: Startup-only 90-day retention pruning (preserves pending briefs).
+                # n6 + M5 S5: Startup-only 90-day retention pruning (preserves pending briefs).
                 retention_cutoff = datetime.now(UTC) - timedelta(days=DEFAULT_RETENTION_DAYS)
 
-                def _prune_retention(conn: sqlite3.Connection) -> tuple[int, int]:
+                def _prune_retention(conn: sqlite3.Connection) -> tuple[int, int, int, int]:
                     pruned_alerts = AlertRepository.prune_older_than(conn, cutoff=retention_cutoff)
                     pruned_briefs = RadarBriefRepository.prune_older_than(
                         conn, cutoff=retention_cutoff
                     )
-                    return pruned_briefs, pruned_alerts
+                    pruned_run_events = RunEventRepository.prune_older_than(
+                        conn, cutoff=retention_cutoff
+                    )
+                    pruned_audit = AuditLogRepository.prune_older_than(
+                        conn, cutoff=retention_cutoff
+                    )
+                    return pruned_briefs, pruned_alerts, pruned_run_events, pruned_audit
 
-                pruned_briefs, pruned_alerts = await db.run(_prune_retention)
-                if pruned_briefs > 0 or pruned_alerts > 0:
+                pruned_briefs, pruned_alerts, pruned_events, pruned_audit = await db.run(
+                    _prune_retention
+                )
+                if pruned_briefs > 0 or pruned_alerts > 0 or pruned_events > 0 or pruned_audit > 0:
                     logger.info(
-                        "Pruned %d old radar_briefs and %d old alerts (> %d days) on startup",
+                        "Pruned %d briefs, %d alerts, %d run_events, %d audit_log rows "
+                        "(> %d days) on startup",
                         pruned_briefs,
                         pruned_alerts,
+                        pruned_events,
+                        pruned_audit,
                         DEFAULT_RETENTION_DAYS,
                     )
 
@@ -1032,6 +1154,11 @@ def create_app(
                     )
 
                 fastapi_app.state.db = db
+                fastapi_app.state.secret_store = secret_store
+                fastapi_app.state.redaction_registry = redaction_registry
+                fastapi_app.state.spec_manager = spec_manager
+                fastapi_app.state.model_config_lock = asyncio.Lock()
+                fastapi_app.state.openrouter_api_key = openrouter_api_key
                 fastapi_app.state.instance_lock = instance_lock
                 fastapi_app.state.sandbox_run_dir_lock = sandbox_run_dir_lock
                 fastapi_app.state.llm_budget_store = llm_budget_store
@@ -1184,6 +1311,11 @@ def create_app(
                             exc_info=True,
                         )
                 fastapi_app.state.explore_service = None
+                fastapi_app.state.spec_manager = None
+                fastapi_app.state.secret_store = None
+                fastapi_app.state.redaction_registry = None
+                fastapi_app.state.model_config_lock = None
+                fastapi_app.state.openrouter_api_key = None
                 fastapi_app.state.radar_scheduler = None
                 fastapi_app.state.radar_batch_service = None
                 fastapi_app.state.orchestrator = None
@@ -1229,6 +1361,11 @@ def create_app(
         redoc_url=None,
     )
     app.state.db = None
+    app.state.secret_store = None
+    app.state.redaction_registry = None
+    app.state.spec_manager = None
+    app.state.model_config_lock = None
+    app.state.openrouter_api_key = None
     app.state.instance_lock = None
     app.state.sandbox_run_dir_lock = None
     app.state.startup_lock_error = None
@@ -1312,7 +1449,9 @@ def create_app(
     app.include_router(create_sse_router())
     app.include_router(create_explore_router())
     app.include_router(create_sources_router())
+    app.include_router(create_xray_router())
     app.include_router(create_radars_router())
+    app.include_router(create_settings_router())
 
     return app
 

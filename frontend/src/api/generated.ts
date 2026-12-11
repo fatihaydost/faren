@@ -192,6 +192,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/model-configs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Model Configs */
+        get: operations["list_model_configs_api_model_configs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/model-configs/{role}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Role Model Configs */
+        put: operations["update_role_model_configs_api_model_configs__role__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Preferences */
+        get: operations["get_preferences_api_preferences_get"];
+        /** Update Preferences */
+        put: operations["update_preferences_api_preferences_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/radars": {
         parameters: {
             query?: never;
@@ -241,6 +293,42 @@ export interface paths {
         /** Trigger Radar Batch Run */
         post: operations["trigger_radar_batch_run_api_radars__radar_id__run_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Secrets */
+        get: operations["list_secrets_api_secrets_get"];
+        put?: never;
+        /** Create Secret */
+        post: operations["create_secret_api_secrets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/secrets/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Secret */
+        put: operations["update_secret_api_secrets__name__put"];
+        post?: never;
+        /** Delete Secret */
+        delete: operations["delete_secret_api_secrets__name__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -466,6 +554,159 @@ export interface paths {
         head?: never;
         /** Update Source Schedule */
         patch: operations["update_source_schedule_api_sources__source_id__schedule_patch"];
+        trace?: never;
+    };
+    "/api/sources/{source_id}/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Source Snapshots */
+        get: operations["list_source_snapshots_api_sources__source_id__snapshots_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/snapshots/{bundle_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Source Snapshot */
+        get: operations["preview_source_snapshot_api_sources__source_id__snapshots__bundle_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/specs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Source Specs */
+        get: operations["list_source_specs_api_sources__source_id__specs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/specs/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Diff Source Specs */
+        get: operations["diff_source_specs_api_sources__source_id__specs_diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/specs/manual": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Manual Edit Source Spec */
+        post: operations["manual_edit_source_spec_api_sources__source_id__specs_manual_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/specs/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rollback Source Spec */
+        post: operations["rollback_source_spec_api_sources__source_id__specs_rollback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/specs/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Source Spec Detail */
+        get: operations["get_source_spec_detail_api_sources__source_id__specs__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/{source_id}/xray": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Source Xray */
+        get: operations["get_source_xray_api_sources__source_id__xray_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workspace Usage Endpoint */
+        get: operations["get_workspace_usage_endpoint_api_usage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
 }
@@ -728,6 +969,39 @@ export interface components {
             next_cursor?: string | null;
         };
         /**
+         * BrowserAction
+         * @description Declarative bounded interaction executed by the isolated browser tier.
+         */
+        BrowserAction: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "wait_for" | "click" | "scroll" | "fill";
+            /** Selector */
+            selector?: string | null;
+            /**
+             * Timeout Ms
+             * @default 5000
+             */
+            timeout_ms: number;
+            /** Value */
+            value?: string | null;
+        };
+        /**
+         * BuiltinExtractorRef
+         * @description Reference to a statically registered built-in Python extractor (spec §3.1).
+         */
+        BuiltinExtractorRef: {
+            /** Builtin Id */
+            builtin_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "builtin";
+        };
+        /**
          * CanaryDiffRowDTO
          * @description Single field-level comparison row emitted by the independent Canary verifier.
          */
@@ -800,6 +1074,18 @@ export interface components {
             total_count: number;
         };
         /**
+         * DailyTokenUsagePointDTO
+         * @description Single UTC-day token and LLM call aggregation bucket.
+         */
+        DailyTokenUsagePointDTO: {
+            /** Day Utc */
+            day_utc: string;
+            /** Llm Calls */
+            llm_calls: number;
+            /** Tokens */
+            tokens: number;
+        };
+        /**
          * DiffComputedEvent
          * @description Typed ``diff.computed`` SSE event envelope.
          */
@@ -850,6 +1136,31 @@ export interface components {
             new_count: number;
             /** Quarantined */
             quarantined: boolean;
+        };
+        /**
+         * DryRunResultDTO
+         * @description Sandbox dry-run execution outcome for manual spec edits.
+         */
+        DryRunResultDTO: {
+            /** Bundle Id */
+            bundle_id?: string | null;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Ok */
+            ok: boolean;
+            /** Preview Records */
+            preview_records?: {
+                [key: string]: unknown;
+            }[];
+            /** Records Extracted */
+            records_extracted: number;
+            /**
+             * Stderr Tail
+             * @default
+             */
+            stderr_tail: string;
+            /** Validation Errors */
+            validation_errors?: string[];
         };
         /**
          * Expectations
@@ -1161,6 +1472,19 @@ export interface components {
             status: "ok" | "extractor_error" | "validation_error" | "timeout";
         };
         /**
+         * ExtractorCode
+         * @description Stateless Python extractor source executed inside an isolated sandbox (spec §3.1).
+         */
+        ExtractorCode: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "code";
+            /** Source */
+            source: string;
+        };
+        /**
          * FeedbackCreateRequest
          * @description Request payload for ``POST /api/feedback`` (upsert on ``(source_id, record_key)``).
          */
@@ -1278,6 +1602,35 @@ export interface components {
              * @enum {string}
              */
             status: "ok" | "fetch_error";
+        };
+        /**
+         * FetchPlan
+         * @description Declarative host-executed fetch specification for a monitored source (spec §3.1).
+         */
+        FetchPlan: {
+            /** Actions */
+            actions?: components["schemas"]["BrowserAction"][];
+            /** Detail Link Selector */
+            detail_link_selector?: string | null;
+            /**
+             * Max Pages
+             * @default 1
+             */
+            max_pages: number;
+            /** Pagination */
+            pagination?: (components["schemas"]["NextLinkPagination"] | components["schemas"]["UrlTemplatePagination"]) | null;
+            /** Secret Header Refs */
+            secret_header_refs?: {
+                [key: string]: string;
+            };
+            /** Seed Urls */
+            seed_urls: string[];
+            /**
+             * Tier
+             * @default static_http
+             * @enum {string}
+             */
+            tier: "static_http" | "feed" | "pdf" | "browser";
         };
         /**
          * FieldDef
@@ -1496,6 +1849,188 @@ export interface components {
             new_count: number;
             /** Total Events */
             total_events: number;
+        };
+        /**
+         * Learning
+         * @description Concise technical note attached to a ``SourceSpec`` by Explorer or Repairer.
+         */
+        Learning: {
+            /**
+             * Active
+             * @default true
+             */
+            active: boolean;
+            /**
+             * Category
+             * @default dom
+             * @enum {string}
+             */
+            category: "dom" | "fetch" | "parsing" | "quirk";
+            /** Id */
+            id: string;
+            /** Note */
+            note: string;
+            /** Retired Reason */
+            retired_reason?: string | null;
+        };
+        /**
+         * ManualSpecEditPayloadDTO
+         * @description Request payload for ``POST /api/sources/{source_id}/specs/manual``.
+         */
+        ManualSpecEditPayloadDTO: {
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+            expectations?: components["schemas"]["Expectations"] | null;
+            /** Extractor */
+            extractor?: (components["schemas"]["BuiltinExtractorRef"] | components["schemas"]["ExtractorCode"]) | null;
+            fetch_plan?: components["schemas"]["FetchPlan"] | null;
+            /** Learnings */
+            learnings?: components["schemas"]["Learning"][] | null;
+            /** Record Key */
+            record_key?: string[] | null;
+            record_schema?: components["schemas"]["RecordSchema"] | null;
+            /** Snapshot Bundle Id */
+            snapshot_bundle_id?: string | null;
+            /** Summary */
+            summary: string;
+        };
+        /**
+         * ManualSpecEditResponse
+         * @description Response payload for ``POST /api/sources/{source_id}/specs/manual``.
+         */
+        ManualSpecEditResponse: {
+            dry_run?: components["schemas"]["DryRunResultDTO"] | null;
+            /** Dry Run Only */
+            dry_run_only: boolean;
+            source?: components["schemas"]["SourceDetailDTO"] | null;
+            spec?: components["schemas"]["SourceSpecDetailDTO"] | null;
+        };
+        /**
+         * ModelConfigRoleUpdateRequest
+         * @description Request payload for ``PUT /api/model-configs/{role}``.
+         */
+        ModelConfigRoleUpdateRequest: {
+            /** Targets */
+            targets: components["schemas"]["ModelTargetDTO"][];
+        };
+        /**
+         * ModelConfigRoleUpdateResponse
+         * @description Response payload for ``PUT /api/model-configs/{role}``.
+         */
+        ModelConfigRoleUpdateResponse: {
+            /** Reloaded */
+            reloaded: boolean;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "explorer" | "repairer" | "analyst" | "canary";
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "database" | "default";
+            /** Targets */
+            targets: components["schemas"]["ModelTargetDTO"][];
+        };
+        /**
+         * ModelConfigsListResponse
+         * @description All role model configurations and active billing guard flag.
+         */
+        ModelConfigsListResponse: {
+            /** Llm Configured */
+            llm_configured: boolean;
+            /** Paid Models Allowed */
+            paid_models_allowed: boolean;
+            /** Roles */
+            roles: components["schemas"]["RoleModelConfigDTO"][];
+        };
+        /**
+         * ModelTargetDTO
+         * @description Editable model target preserving ``extra_body`` and structured-output settings (M5 C1).
+         */
+        ModelTargetDTO: {
+            /** Base Url */
+            base_url?: string | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Extra Body */
+            extra_body?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Max Tokens
+             * @default 4096
+             */
+            max_tokens: number;
+            /** Model */
+            model: string;
+            /** Priority */
+            priority: number;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "openrouter" | "openai_compat";
+            /**
+             * Response Format Mode
+             * @default json_object
+             * @enum {string}
+             */
+            response_format_mode: "json_object" | "json_schema" | "prompt_fenced";
+            /**
+             * Supports Structured Output
+             * @default true
+             */
+            supports_structured_output: boolean;
+            /** Target Name */
+            target_name: string;
+            /**
+             * Timeout S
+             * @default 30
+             */
+            timeout_s: number;
+        };
+        /**
+         * NextLinkPagination
+         * @description Pagination strategy that follows a CSS selector to the next page link.
+         */
+        NextLinkPagination: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "next_link";
+            /** Selector */
+            selector: string;
+        };
+        /**
+         * PreferencesDTO
+         * @description Workspace preferences returned by ``GET /api/preferences``.
+         */
+        PreferencesDTO: {
+            /**
+             * Ui Locale
+             * @enum {string}
+             */
+            ui_locale: "tr" | "en";
+        };
+        /**
+         * PreferencesUpdateRequest
+         * @description Request payload for ``PUT /api/preferences``.
+         */
+        PreferencesUpdateRequest: {
+            /**
+             * Ui Locale
+             * @enum {string}
+             */
+            ui_locale: "tr" | "en";
         };
         /**
          * ProbationStatusResponse
@@ -2091,6 +2626,49 @@ export interface components {
             total_tokens: number;
         };
         /**
+         * RoleModelConfigDTO
+         * @description Ordered failover chain for one agent role.
+         */
+        RoleModelConfigDTO: {
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "explorer" | "repairer" | "analyst" | "canary";
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "database" | "default";
+            /** Targets */
+            targets: components["schemas"]["ModelTargetDTO"][];
+        };
+        /**
+         * RunEventDTO
+         * @description Single persisted redacted X-Ray event row.
+         */
+        RunEventDTO: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Event Id */
+            event_id: string;
+            /** Event Type */
+            event_type: string;
+            /** Payload */
+            payload?: {
+                [key: string]: unknown;
+            };
+            /** Radar Id */
+            radar_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Source Id */
+            source_id?: string | null;
+        };
+        /**
          * RunFinishedEvent
          * @description Typed ``run.finished`` SSE event envelope.
          */
@@ -2230,7 +2808,164 @@ export interface components {
             status: "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted" | "sandbox_unavailable";
         };
         /** SSEEvent */
-        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["ExploreUpdatedEvent"] | components["schemas"]["GraduationChangedEvent"] | components["schemas"]["RepairStartedEvent"] | components["schemas"]["RepairCompletedEvent"] | components["schemas"]["AnalystCompletedEvent"] | components["schemas"]["RunFinishedEvent"];
+        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["ExploreUpdatedEvent"] | components["schemas"]["GraduationChangedEvent"] | components["schemas"]["RepairStartedEvent"] | components["schemas"]["RepairCompletedEvent"] | components["schemas"]["AnalystCompletedEvent"] | components["schemas"]["SpecUpdatedEvent"] | components["schemas"]["RunFinishedEvent"];
+        /**
+         * SecretCreateRequest
+         * @description Write-only creation payload for ``POST /api/secrets``.
+         */
+        SecretCreateRequest: {
+            /** Allowed Domains */
+            allowed_domains: string[];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "header" | "cookie";
+            /** Name */
+            name: string;
+            /** Value */
+            value: string;
+        };
+        /**
+         * SecretDeleteResponse
+         * @description Response payload for ``DELETE /api/secrets/{name}``.
+         */
+        SecretDeleteResponse: {
+            /** Deleted */
+            deleted: boolean;
+            /** Name */
+            name: string;
+        };
+        /**
+         * SecretMetadataDTO
+         * @description Write-only public secret metadata (NEVER includes plaintext or ciphertext).
+         */
+        SecretMetadataDTO: {
+            /** Allowed Domains */
+            allowed_domains: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "header" | "cookie";
+            /** Name */
+            name: string;
+            /** Referenced By Source Ids */
+            referenced_by_source_ids?: string[];
+            /** Secret Id */
+            secret_id: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * SecretUpdateRequest
+         * @description Write-only update/rotation payload for ``PUT /api/secrets/{name}``.
+         */
+        SecretUpdateRequest: {
+            /** Allowed Domains */
+            allowed_domains?: string[] | null;
+            /** Kind */
+            kind?: ("header" | "cookie") | null;
+            /** Value */
+            value?: string | null;
+        };
+        /**
+         * SecretsListResponse
+         * @description Collection payload returned by ``GET /api/secrets``.
+         */
+        SecretsListResponse: {
+            /** Items */
+            items: components["schemas"]["SecretMetadataDTO"][];
+        };
+        /**
+         * SnapshotBundleSummaryDTO
+         * @description Snapshot bundle summary returned by ``GET /api/sources/{source_id}/snapshots``.
+         */
+        SnapshotBundleSummaryDTO: {
+            /** Bundle Id */
+            bundle_id: string;
+            /** Document Count */
+            document_count: number;
+            /** Documents */
+            documents?: components["schemas"]["SnapshotDocMetaDTO"][];
+            /**
+             * Fetched At
+             * Format: date-time
+             */
+            fetched_at: string;
+            /** Is Last Healthy */
+            is_last_healthy: boolean;
+            /** Pinned */
+            pinned: boolean;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Source Id */
+            source_id: string;
+        };
+        /**
+         * SnapshotDocMetaDTO
+         * @description Compact document metadata inside a persisted snapshot bundle.
+         */
+        SnapshotDocMetaDTO: {
+            /** Content Type */
+            content_type: string;
+            /** Doc Index */
+            doc_index: number;
+            /** Is Pdf */
+            is_pdf: boolean;
+            /** Status Code */
+            status_code: number;
+            /** Url */
+            url: string;
+            /** Xhr Count */
+            xhr_count: number;
+            /** Xhr Urls */
+            xhr_urls?: string[];
+        };
+        /**
+         * SnapshotPreviewResponse
+         * @description Bounded redacted snapshot document or XHR preview (max 32 KiB UTF-8).
+         */
+        SnapshotPreviewResponse: {
+            /** Bundle Id */
+            bundle_id: string;
+            /** Content Type */
+            content_type: string;
+            /** Doc Index */
+            doc_index: number;
+            /** Is Pdf */
+            is_pdf: boolean;
+            /** Preview Text */
+            preview_text: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Source Id */
+            source_id: string;
+            /** Truncated */
+            truncated: boolean;
+            /** Url */
+            url: string;
+            /** Xhr Index */
+            xhr_index?: number | null;
+        };
+        /**
+         * SnapshotsListResponse
+         * @description Collection payload returned by ``GET /api/sources/{source_id}/snapshots``.
+         */
+        SnapshotsListResponse: {
+            /** Items */
+            items: components["schemas"]["SnapshotBundleSummaryDTO"][];
+            /** Source Id */
+            source_id: string;
+        };
         /**
          * SourceDetailDTO
          * @description Detailed source projection returned by ``GET /api/sources/{source_id}``.
@@ -2400,6 +3135,133 @@ export interface components {
             schedule_interval_s?: number | null;
         };
         /**
+         * SourceSpec
+         * @description Immutable versioned specification defining how a source is fetched and extracted.
+         */
+        SourceSpec: {
+            /**
+             * Author
+             * @default explore
+             * @enum {string}
+             */
+            author: "explore" | "repair" | "manual" | "rollback";
+            expectations?: components["schemas"]["Expectations"];
+            /** Extractor */
+            extractor: components["schemas"]["BuiltinExtractorRef"] | components["schemas"]["ExtractorCode"];
+            fetch_plan: components["schemas"]["FetchPlan"];
+            /** Learnings */
+            learnings?: components["schemas"]["Learning"][];
+            /** Record Key */
+            record_key: string[];
+            record_schema: components["schemas"]["RecordSchema"];
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Version
+             * @default 1
+             */
+            version: number;
+        };
+        /**
+         * SourceSpecDetailDTO
+         * @description Full immutable ``SourceSpec`` version detail.
+         */
+        SourceSpecDetailDTO: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Is Active */
+            is_active: boolean;
+            /** Source Id */
+            source_id: string;
+            spec: components["schemas"]["SourceSpec"];
+            /** Version */
+            version: number;
+        };
+        /**
+         * SourceSpecDiffResponse
+         * @description Unified extractor diff and structured plan/expectations changes between two versions.
+         */
+        SourceSpecDiffResponse: {
+            /** Expectations Changed */
+            expectations_changed: boolean;
+            /** Expectations Diff */
+            expectations_diff?: {
+                [key: string]: unknown;
+            };
+            /** Extractor Unified Diff */
+            extractor_unified_diff: string;
+            /** Fetch Plan Changed */
+            fetch_plan_changed: boolean;
+            /** Fetch Plan Diff */
+            fetch_plan_diff?: {
+                [key: string]: unknown;
+            };
+            /** From Version */
+            from_version: number;
+            /** Learnings Changed */
+            learnings_changed: boolean;
+            /** Schema Changed */
+            schema_changed: boolean;
+            /** Source Id */
+            source_id: string;
+            /** To Version */
+            to_version: number;
+        };
+        /**
+         * SourceSpecListResponse
+         * @description Immutable spec version history list for a source.
+         */
+        SourceSpecListResponse: {
+            /** Active Spec Version */
+            active_spec_version?: number | null;
+            /** Items */
+            items: components["schemas"]["SourceSpecVersionSummaryDTO"][];
+            /** Schema Locked */
+            schema_locked: boolean;
+            /** Source Id */
+            source_id: string;
+        };
+        /**
+         * SourceSpecVersionSummaryDTO
+         * @description Compact immutable ``SourceSpec`` version metadata for ``GET /api/sources/{id}/specs``.
+         */
+        SourceSpecVersionSummaryDTO: {
+            /**
+             * Author
+             * @enum {string}
+             */
+            author: "explore" | "repair" | "manual" | "rollback";
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Extractor Kind
+             * @enum {string}
+             */
+            extractor_kind: "builtin" | "code";
+            /**
+             * Fetch Tier
+             * @enum {string}
+             */
+            fetch_tier: "static_http" | "feed" | "pdf" | "browser";
+            /** Is Active */
+            is_active: boolean;
+            /** Schema Compatible With Active */
+            schema_compatible_with_active: boolean;
+            /** Summary */
+            summary: string;
+            /** Version */
+            version: number;
+        };
+        /**
          * SourceSummaryDTO
          * @description Summary projection of a monitored source returned by ``GET /api/sources``.
          */
@@ -2478,6 +3340,143 @@ export interface components {
             source_id: string;
         };
         /**
+         * SourceUsageSummaryDTO
+         * @description Per-source 7-day UTC token usage and $0 steady-state run breakdown.
+         */
+        SourceUsageSummaryDTO: {
+            /** Days */
+            days: components["schemas"]["DailyTokenUsagePointDTO"][];
+            /** Llm Runs 7D */
+            llm_runs_7d: number;
+            /** Total Llm Calls 7D */
+            total_llm_calls_7d: number;
+            /** Total Tokens 7D */
+            total_tokens_7d: number;
+            /** Zero Llm Runs 7D */
+            zero_llm_runs_7d: number;
+        };
+        /**
+         * SourceXRayResponse
+         * @description Agent X-Ray state, daily budgets, 7-day token strip, and persisted timeline.
+         */
+        SourceXRayResponse: {
+            /** Active Spec Version */
+            active_spec_version?: number | null;
+            /** Events */
+            events: components["schemas"]["RunEventDTO"][];
+            /**
+             * Graduation State
+             * @enum {string}
+             */
+            graduation_state: "exploring" | "probation" | "scripted";
+            /** Health Canary Calls Today */
+            health_canary_calls_today: number;
+            /**
+             * Health State
+             * @enum {string}
+             */
+            health_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
+            /** Max Daily Health Canary Calls */
+            max_daily_health_canary_calls: number;
+            /** Max Daily Repair Attempts */
+            max_daily_repair_attempts: number;
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Probation Required Runs */
+            probation_required_runs: number;
+            /** Probation Verified Runs */
+            probation_verified_runs: number;
+            /** Repair Attempts Today */
+            repair_attempts_today: number;
+            /** Source Id */
+            source_id: string;
+            usage_7d: components["schemas"]["SourceUsageSummaryDTO"];
+        };
+        /**
+         * SpecRollbackRequest
+         * @description Request payload for ``POST /api/sources/{source_id}/specs/rollback``.
+         */
+        SpecRollbackRequest: {
+            /** Summary */
+            summary?: string | null;
+            /** Target Version */
+            target_version: number;
+        };
+        /**
+         * SpecRollbackResponse
+         * @description Response payload for ``POST /api/sources/{source_id}/specs/rollback``.
+         */
+        SpecRollbackResponse: {
+            /** Rolled Back To Version */
+            rolled_back_to_version: number;
+            source: components["schemas"]["SourceDetailDTO"];
+            spec: components["schemas"]["SourceSpecDetailDTO"];
+        };
+        /**
+         * SpecUpdatedEvent
+         * @description Typed ``spec.updated`` SSE event envelope (manual edit or rollback).
+         */
+        SpecUpdatedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["SpecUpdatedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: string | null;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "spec.updated";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * SpecUpdatedPayload
+         * @description Typed payload for ``spec.updated`` SSE events (manual edit / rollback, M5 S4/r1).
+         */
+        SpecUpdatedPayload: {
+            /**
+             * Author
+             * @enum {string}
+             */
+            author: "explore" | "repair" | "manual" | "rollback";
+            /** From Version */
+            from_version: number;
+            /**
+             * Health State
+             * @enum {string}
+             */
+            health_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
+            /**
+             * Rolled Back To Version
+             * @default null
+             */
+            rolled_back_to_version: number | null;
+            /** Summary */
+            summary: string;
+            /** To Version */
+            to_version: number;
+        };
+        /**
          * SystemHeartbeatEvent
          * @description Typed ``system.heartbeat`` SSE event envelope.
          */
@@ -2517,6 +3516,29 @@ export interface components {
              */
             v: 1;
         };
+        /**
+         * UrlTemplatePagination
+         * @description Pagination strategy expanding an absolute URL template with ``{page}``.
+         */
+        UrlTemplatePagination: {
+            /**
+             * End Page
+             * @default 5
+             */
+            end_page: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "url_template";
+            /**
+             * Start Page
+             * @default 1
+             */
+            start_page: number;
+            /** Template */
+            template: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -2529,6 +3551,28 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /**
+         * WorkspaceUsageResponse
+         * @description Workspace-wide 7d/30d token usage returned by ``GET /api/usage``.
+         */
+        WorkspaceUsageResponse: {
+            /** Days 7D */
+            days_7d: components["schemas"]["DailyTokenUsagePointDTO"][];
+            /** Steady State Zero Cost Ratio */
+            steady_state_zero_cost_ratio: number;
+            /** Total Llm Calls 30D */
+            total_llm_calls_30d: number;
+            /** Total Llm Calls 7D */
+            total_llm_calls_7d: number;
+            /** Total Runs 30D */
+            total_runs_30d: number;
+            /** Total Tokens 30D */
+            total_tokens_30d: number;
+            /** Total Tokens 7D */
+            total_tokens_7d: number;
+            /** Zero Llm Runs 30D */
+            zero_llm_runs_30d: number;
         };
     };
     responses: never;
@@ -3004,6 +4048,114 @@ export interface operations {
             };
         };
     };
+    list_model_configs_api_model_configs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigsListResponse"];
+                };
+            };
+        };
+    };
+    update_role_model_configs_api_model_configs__role__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role: "explorer" | "repairer" | "analyst" | "canary";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelConfigRoleUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigRoleUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_preferences_api_preferences_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferencesDTO"];
+                };
+            };
+        };
+    };
+    update_preferences_api_preferences_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreferencesUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferencesDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_radars_api_radars_get: {
         parameters: {
             query?: never;
@@ -3238,6 +4390,125 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_secrets_api_secrets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretsListResponse"];
+                };
+            };
+        };
+    };
+    create_secret_api_secrets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecretCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretMetadataDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_secret_api_secrets__name__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecretUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretMetadataDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_secret_api_secrets__name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretDeleteResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -3890,6 +5161,299 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_source_snapshots_api_sources__source_id__snapshots_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnapshotsListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_source_snapshot_api_sources__source_id__snapshots__bundle_id__preview_get: {
+        parameters: {
+            query?: {
+                doc_index?: number;
+                xhr_index?: number | null;
+            };
+            header?: never;
+            path: {
+                source_id: string;
+                bundle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnapshotPreviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_source_specs_api_sources__source_id__specs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceSpecListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    diff_source_specs_api_sources__source_id__specs_diff_get: {
+        parameters: {
+            query: {
+                from_version: number;
+                to_version: number;
+            };
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceSpecDiffResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    manual_edit_source_spec_api_sources__source_id__specs_manual_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualSpecEditPayloadDTO"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualSpecEditResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rollback_source_spec_api_sources__source_id__specs_rollback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpecRollbackRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpecRollbackResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_source_spec_detail_api_sources__source_id__specs__version__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceSpecDetailDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_source_xray_api_sources__source_id__xray_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+                after_event_id?: string | null;
+                event_type?: string | null;
+            };
+            header?: {
+                "Last-Event-ID"?: string | null;
+            };
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceXRayResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_workspace_usage_endpoint_api_usage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceUsageResponse"];
                 };
             };
         };

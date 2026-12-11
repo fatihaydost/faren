@@ -728,7 +728,8 @@ class CassetteTransport:
         entry = queue[0] if (self._allow_playback_repeats and len(queue) == 1) else queue.popleft()
         if entry.error is not None:
             raise _reconstruct_transport_error(entry.error)
-        assert entry.response is not None
+        if entry.response is None:
+            raise RuntimeError("Cassette entry has neither error nor response payload")
         return entry.response.model_copy(deep=True)
 
     async def _record_invocation(
@@ -744,7 +745,8 @@ class CassetteTransport:
         fingerprint: str,
         secrets: Sequence[str],
     ) -> RawLLMOutcome:
-        assert self._inner_transport is not None
+        if self._inner_transport is None:
+            raise RuntimeError("CassetteTransport cannot record without an inner_transport")
         scrubbed_outcome: RawLLMOutcome | None = None
         recorded_error: CassetteRecordedError | None = None
 
@@ -777,7 +779,8 @@ class CassetteTransport:
 
         if recorded_error is not None:
             raise _reconstruct_transport_error(recorded_error) from None
-        assert scrubbed_outcome is not None
+        if scrubbed_outcome is None:
+            raise RuntimeError("Cassette recording completed with neither error nor outcome")
         return scrubbed_outcome
 
     async def _persist_entry(
