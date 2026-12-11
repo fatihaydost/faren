@@ -1,3 +1,4 @@
+import { isSafeHttpUrl } from "../lib/format";
 import type { components } from "./generated";
 
 export type SourceSummaryDTO = components["schemas"]["SourceSummaryDTO"];
@@ -24,6 +25,28 @@ export type ReExploreRequest = components["schemas"]["ReExploreRequest"];
 export type ProbationStatusResponse = components["schemas"]["ProbationStatusResponse"];
 export type Expectations = components["schemas"]["Expectations"];
 
+export type RadarSummaryDTO = components["schemas"]["RadarSummaryDTO"];
+export type RadarDetailDTO = components["schemas"]["RadarDetailDTO"];
+export type RadarsListResponse = components["schemas"]["RadarsListResponse"];
+export type RadarCreateRequest = components["schemas"]["RadarCreateRequest"];
+export type RadarCreateInput = Pick<RadarCreateRequest, "name"> &
+  Partial<Pick<RadarCreateRequest, "description" | "source_ids">>;
+export type RadarUpdateRequest = components["schemas"]["RadarUpdateRequest"];
+export type RadarBatchStartResponse =
+  components["schemas"]["RadarBatchStartResponse"];
+export type SourceScheduleUpdateRequest =
+  components["schemas"]["SourceScheduleUpdateRequest"];
+export type BriefItemScoreDTO = components["schemas"]["BriefItemScoreDTO"];
+export type BriefDTO = components["schemas"]["BriefDTO"];
+export type BriefsListResponse = components["schemas"]["BriefsListResponse"];
+export type AlertLinkDTO = components["schemas"]["AlertLinkDTO"];
+export type AlertDTO = components["schemas"]["AlertDTO"];
+export type AlertsListResponse = components["schemas"]["AlertsListResponse"];
+export type AlertsReadAllResponse = components["schemas"]["AlertsReadAllResponse"];
+export type FeedbackDTO = components["schemas"]["FeedbackDTO"];
+export type FeedbackCreateRequest = components["schemas"]["FeedbackCreateRequest"];
+export type FeedbackListResponse = components["schemas"]["FeedbackListResponse"];
+
 export type RecordStatusFilter = "active" | "gone" | "all";
 export type GraduationState = SourceSummaryDTO["graduation_state"];
 export type HealthState = SourceSummaryDTO["health_state"];
@@ -36,6 +59,14 @@ export type ExtractorKind = NonNullable<SourceSummaryDTO["extractor_kind"]>;
 export type ExploreSessionState = ExploreSessionDTO["state"];
 export type ProbationOutcome = ProbationVerificationDTO["outcome"];
 export type CanaryDiffStatus = CanaryDiffRowDTO["status"];
+export type RadarStatus = RadarSummaryDTO["status"];
+export type BriefStatus = BriefDTO["status"];
+export type AlertSeverity = AlertDTO["severity"];
+export type FeedbackVote = FeedbackDTO["vote"];
+
+export const MIN_SCHEDULE_INTERVAL_S = 60;
+export const MAX_SCHEDULE_INTERVAL_S = 86_400;
+export const DEFAULT_SCHEDULE_INTERVAL_S = 1800;
 
 export interface FetchSourceRecordsOptions {
   status?: RecordStatusFilter;
@@ -47,6 +78,30 @@ export interface FetchSourceRecordsOptions {
 export interface FetchSourceChangeEventsOptions {
   limit?: number;
   cursor?: string | null;
+  signal?: AbortSignal;
+}
+
+export interface FetchBriefsOptions {
+  radarId?: string | null;
+  sourceId?: string | null;
+  limit?: number;
+  cursor?: string | null;
+  signal?: AbortSignal;
+}
+
+export interface FetchAlertsOptions {
+  radarId?: string | null;
+  unreadOnly?: boolean;
+  limit?: number;
+  cursor?: string | null;
+  signal?: AbortSignal;
+}
+
+export interface FetchFeedbackOptions {
+  sourceId?: string | null;
+  radarId?: string | null;
+  recordKey?: string | null;
+  limit?: number;
   signal?: AbortSignal;
 }
 
@@ -148,6 +203,28 @@ const FIELD_TYPE_MAP: Record<FieldType, true> = {
   url: true,
 };
 
+const RADAR_STATUS_MAP: Record<RadarStatus, true> = {
+  active: true,
+  paused: true,
+};
+
+const BRIEF_STATUS_MAP: Record<BriefStatus, true> = {
+  pending: true,
+  ok: true,
+  fallback_host: true,
+};
+
+const ALERT_SEVERITY_MAP: Record<AlertSeverity, true> = {
+  high: true,
+  medium: true,
+  low: true,
+};
+
+const FEEDBACK_VOTE_MAP: Record<FeedbackVote, true> = {
+  up: true,
+  down: true,
+};
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -236,6 +313,36 @@ function isProbationOutcome(value: unknown): value is ProbationOutcome {
 
 function isCanaryDiffStatus(value: unknown): value is CanaryDiffStatus {
   return hasEnumKey(CANARY_DIFF_STATUS_MAP, value);
+}
+
+function isRadarStatus(value: unknown): value is RadarStatus {
+  return hasEnumKey(RADAR_STATUS_MAP, value);
+}
+
+function isBriefStatus(value: unknown): value is BriefStatus {
+  return hasEnumKey(BRIEF_STATUS_MAP, value);
+}
+
+function isAlertSeverity(value: unknown): value is AlertSeverity {
+  return hasEnumKey(ALERT_SEVERITY_MAP, value);
+}
+
+function isFeedbackVote(value: unknown): value is FeedbackVote {
+  return hasEnumKey(FEEDBACK_VOTE_MAP, value);
+}
+
+function parseNonBlankStringArray(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const result: string[] = [];
+  for (const item of raw) {
+    if (!isNonBlankString(item)) {
+      return null;
+    }
+    result.push(item);
+  }
+  return result;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -691,6 +798,12 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
   const rawLastRunAt = raw["last_run_at"];
   const rawLastHealthyAt = raw["last_healthy_at"];
   const rawLastRunStatus = raw["last_run_status"];
+  const rawRadarId = raw["radar_id"];
+  const rawScheduleEnabled = raw["schedule_enabled"];
+  const rawScheduleIntervalS = raw["schedule_interval_s"];
+  const rawNotifyOnGone = raw["notify_on_gone"];
+  const rawNextRunAt = raw["next_run_at"];
+  const rawConsecutiveFetchErrors = raw["consecutive_fetch_errors"];
 
   const activeSpecVersion =
     rawActiveSpecVersion === undefined ? null : rawActiveSpecVersion;
@@ -705,6 +818,17 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
   const lastRunAt = rawLastRunAt === undefined ? null : rawLastRunAt;
   const lastHealthyAt = rawLastHealthyAt === undefined ? null : rawLastHealthyAt;
   const lastRunStatus = rawLastRunStatus === undefined ? null : rawLastRunStatus;
+  const radarId = rawRadarId === undefined ? null : rawRadarId;
+  const scheduleEnabled =
+    rawScheduleEnabled === undefined ? false : rawScheduleEnabled;
+  const scheduleIntervalS =
+    rawScheduleIntervalS === undefined
+      ? DEFAULT_SCHEDULE_INTERVAL_S
+      : rawScheduleIntervalS;
+  const notifyOnGone = rawNotifyOnGone === undefined ? false : rawNotifyOnGone;
+  const nextRunAt = rawNextRunAt === undefined ? null : rawNextRunAt;
+  const consecutiveFetchErrors =
+    rawConsecutiveFetchErrors === undefined ? 0 : rawConsecutiveFetchErrors;
 
   if (
     !isNonBlankString(sourceId) ||
@@ -723,7 +847,15 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
     (latestExploreState !== null &&
       !isExploreSessionState(latestExploreState)) ||
     !isNullableNonBlankString(lastRunAt) ||
-    !isNullableNonBlankString(lastHealthyAt)
+    !isNullableNonBlankString(lastHealthyAt) ||
+    !isNullableNonBlankString(radarId) ||
+    typeof scheduleEnabled !== "boolean" ||
+    !isPositiveSafeInt(scheduleIntervalS) ||
+    scheduleIntervalS < MIN_SCHEDULE_INTERVAL_S ||
+    scheduleIntervalS > MAX_SCHEDULE_INTERVAL_S ||
+    typeof notifyOnGone !== "boolean" ||
+    !isNullableNonBlankString(nextRunAt) ||
+    !isNonNegativeSafeInt(consecutiveFetchErrors)
   ) {
     return null;
   }
@@ -750,6 +882,12 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
     last_run_at: lastRunAt,
     last_healthy_at: lastHealthyAt,
     last_run_status: lastRunStatus,
+    radar_id: radarId,
+    schedule_enabled: scheduleEnabled,
+    schedule_interval_s: scheduleIntervalS,
+    notify_on_gone: notifyOnGone,
+    next_run_at: nextRunAt,
+    consecutive_fetch_errors: consecutiveFetchErrors,
   };
 }
 
@@ -1168,6 +1306,519 @@ export function parseRunTriggerResponse(raw: unknown): RunTriggerResponse | null
   };
 }
 
+export function parseBriefItemScore(raw: unknown): BriefItemScoreDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const sourceId = raw["source_id"];
+  const recordKey = raw["record_key"];
+  const eventId = raw["event_id"] === undefined ? null : raw["event_id"];
+  const title = raw["title"];
+  const priority = raw["priority"];
+  const score = raw["score"];
+  const reason = raw["reason"];
+  const url = raw["url"] === undefined ? null : raw["url"];
+
+  if (
+    !isNonBlankString(sourceId) ||
+    !isNonBlankString(recordKey) ||
+    !isNullableNonBlankString(eventId) ||
+    !isNonBlankString(title) ||
+    !isAlertSeverity(priority) ||
+    !isUnitIntervalNumber(score) ||
+    !isNonBlankString(reason) ||
+    (url !== null && !isSafeHttpUrl(url))
+  ) {
+    return null;
+  }
+
+  return {
+    source_id: sourceId,
+    record_key: recordKey,
+    event_id: eventId,
+    title,
+    priority,
+    score,
+    reason,
+    url,
+  };
+}
+
+export function parseBrief(raw: unknown): BriefDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const briefId = raw["brief_id"];
+  const radarId = raw["radar_id"] === undefined ? null : raw["radar_id"];
+  const sourceId = raw["source_id"] === undefined ? null : raw["source_id"];
+  const runId = raw["run_id"] === undefined ? null : raw["run_id"];
+  const status = raw["status"];
+  const headline = raw["headline"] === undefined ? "" : raw["headline"];
+  const summary = raw["summary"] === undefined ? "" : raw["summary"];
+  const rawItems = raw["items"] === undefined ? [] : raw["items"];
+  const rawSourceIds = raw["source_ids"] === undefined ? [] : raw["source_ids"];
+  const rawChangeEventIds =
+    raw["change_event_ids"] === undefined ? [] : raw["change_event_ids"];
+  const modelUsed = raw["model_used"] === undefined ? null : raw["model_used"];
+  const llmCalls = raw["llm_calls"] === undefined ? 0 : raw["llm_calls"];
+  const totalTokens =
+    raw["total_tokens"] === undefined ? 0 : raw["total_tokens"];
+  const probationBadge =
+    raw["probation_badge"] === undefined ? null : raw["probation_badge"];
+  const createdAt = raw["created_at"];
+
+  const sourceIds = parseNonBlankStringArray(rawSourceIds);
+  const changeEventIds = parseNonBlankStringArray(rawChangeEventIds);
+
+  if (
+    !isNonBlankString(briefId) ||
+    !isNullableNonBlankString(radarId) ||
+    !isNullableNonBlankString(sourceId) ||
+    !isNullableNonBlankString(runId) ||
+    !isBriefStatus(status) ||
+    typeof headline !== "string" ||
+    typeof summary !== "string" ||
+    !Array.isArray(rawItems) ||
+    sourceIds === null ||
+    changeEventIds === null ||
+    !isNullableNonBlankString(modelUsed) ||
+    !isNonNegativeSafeInt(llmCalls) ||
+    !isNonNegativeSafeInt(totalTokens) ||
+    !isNullableNonBlankString(probationBadge) ||
+    !isNonBlankString(createdAt)
+  ) {
+    return null;
+  }
+
+  const items: BriefItemScoreDTO[] = [];
+  for (const entry of rawItems) {
+    const parsed = parseBriefItemScore(entry);
+    if (parsed === null) {
+      return null;
+    }
+    items.push(parsed);
+  }
+
+  return {
+    brief_id: briefId,
+    radar_id: radarId,
+    source_id: sourceId,
+    run_id: runId,
+    status,
+    headline,
+    summary,
+    items,
+    source_ids: sourceIds,
+    change_event_ids: changeEventIds,
+    model_used: modelUsed,
+    llm_calls: llmCalls,
+    total_tokens: totalTokens,
+    probation_badge: probationBadge,
+    created_at: createdAt,
+  };
+}
+
+export function parseBriefsListResponse(
+  raw: unknown,
+): BriefsListResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const rawItems = raw["items"];
+  const nextCursor =
+    raw["next_cursor"] === undefined ? null : raw["next_cursor"];
+
+  if (!Array.isArray(rawItems) || !isNullableNonBlankString(nextCursor)) {
+    return null;
+  }
+
+  const items: BriefDTO[] = [];
+  for (const entry of rawItems) {
+    const parsed = parseBrief(entry);
+    if (parsed === null) {
+      return null;
+    }
+    items.push(parsed);
+  }
+
+  return {
+    items,
+    next_cursor: nextCursor,
+  };
+}
+
+export function parseRadarSummary(raw: unknown): RadarSummaryDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const radarId = raw["radar_id"];
+  const name = raw["name"];
+  const description =
+    raw["description"] === undefined ? "" : raw["description"];
+  const status = raw["status"] === undefined ? "active" : raw["status"];
+  const rawEnabled = raw["enabled"];
+  const memberCount =
+    raw["member_count"] === undefined ? 0 : raw["member_count"];
+  const unreadAlertCount =
+    raw["unread_alert_count"] === undefined ? 0 : raw["unread_alert_count"];
+  const latestBriefAt =
+    raw["latest_brief_at"] === undefined ? null : raw["latest_brief_at"];
+  const latestBriefHeadline =
+    raw["latest_brief_headline"] === undefined
+      ? null
+      : raw["latest_brief_headline"];
+  const batchRunning =
+    raw["batch_running"] === undefined ? false : raw["batch_running"];
+  const createdAt = raw["created_at"];
+  const updatedAt = raw["updated_at"];
+
+  if (!isRadarStatus(status)) {
+    return null;
+  }
+
+  const enabled = rawEnabled === undefined ? status === "active" : rawEnabled;
+
+  if (
+    !isNonBlankString(radarId) ||
+    !isNonBlankString(name) ||
+    typeof description !== "string" ||
+    typeof enabled !== "boolean" ||
+    enabled !== (status === "active") ||
+    !isNonNegativeSafeInt(memberCount) ||
+    !isNonNegativeSafeInt(unreadAlertCount) ||
+    !isNullableNonBlankString(latestBriefAt) ||
+    !isNullableString(latestBriefHeadline) ||
+    typeof batchRunning !== "boolean" ||
+    !isNonBlankString(createdAt) ||
+    !isNonBlankString(updatedAt)
+  ) {
+    return null;
+  }
+
+  return {
+    radar_id: radarId,
+    name,
+    description,
+    status,
+    enabled,
+    member_count: memberCount,
+    unread_alert_count: unreadAlertCount,
+    latest_brief_at: latestBriefAt,
+    latest_brief_headline: latestBriefHeadline,
+    batch_running: batchRunning,
+    created_at: createdAt,
+    updated_at: updatedAt,
+  };
+}
+
+export function parseRadarDetail(raw: unknown): RadarDetailDTO | null {
+  const summary = parseRadarSummary(raw);
+  if (summary === null || !isPlainObject(raw)) {
+    return null;
+  }
+
+  const rawSources = raw["sources"] === undefined ? [] : raw["sources"];
+  const rawRecentBriefs =
+    raw["recent_briefs"] === undefined ? [] : raw["recent_briefs"];
+
+  const sources = parseSourceSummaryList(rawSources);
+  if (sources === null || !Array.isArray(rawRecentBriefs)) {
+    return null;
+  }
+
+  const recentBriefs: BriefDTO[] = [];
+  for (const entry of rawRecentBriefs) {
+    const parsed = parseBrief(entry);
+    if (parsed === null) {
+      return null;
+    }
+    recentBriefs.push(parsed);
+  }
+
+  return {
+    ...summary,
+    sources,
+    recent_briefs: recentBriefs,
+  };
+}
+
+export function parseRadarsListResponse(
+  raw: unknown,
+): RadarsListResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const rawRadars = raw["radars"];
+  if (!Array.isArray(rawRadars)) {
+    return null;
+  }
+
+  const radars: RadarSummaryDTO[] = [];
+  for (const entry of rawRadars) {
+    const parsed = parseRadarSummary(entry);
+    if (parsed === null) {
+      return null;
+    }
+    radars.push(parsed);
+  }
+
+  return { radars };
+}
+
+export function parseRadarBatchStartResponse(
+  raw: unknown,
+): RadarBatchStartResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const radarId = raw["radar_id"];
+  const status = raw["status"] === undefined ? "accepted" : raw["status"];
+  const acceptedSourceIds = parseUniqueNonBlankStringArray(
+    raw["accepted_source_ids"] === undefined ? [] : raw["accepted_source_ids"],
+  );
+  const skippedSourceIds = parseUniqueNonBlankStringArray(
+    raw["skipped_source_ids"] === undefined ? [] : raw["skipped_source_ids"],
+  );
+  const startedAt = raw["started_at"];
+
+  if (
+    !isNonBlankString(radarId) ||
+    status !== "accepted" ||
+    acceptedSourceIds === null ||
+    skippedSourceIds === null ||
+    !isNonBlankString(startedAt)
+  ) {
+    return null;
+  }
+
+  return {
+    radar_id: radarId,
+    status,
+    accepted_source_ids: acceptedSourceIds,
+    skipped_source_ids: skippedSourceIds,
+    started_at: startedAt,
+  };
+}
+
+export function parseAlertLink(raw: unknown): AlertLinkDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const label = raw["label"];
+  const url = raw["url"];
+  const sourceId = raw["source_id"];
+  const recordKey = raw["record_key"];
+
+  if (
+    !isNonBlankString(label) ||
+    !isSafeHttpUrl(url) ||
+    !isNonBlankString(sourceId) ||
+    !isNonBlankString(recordKey)
+  ) {
+    return null;
+  }
+
+  return {
+    label,
+    url,
+    source_id: sourceId,
+    record_key: recordKey,
+  };
+}
+
+export function parseAlert(raw: unknown): AlertDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const alertId = raw["alert_id"];
+  const briefId = raw["brief_id"] === undefined ? null : raw["brief_id"];
+  const radarId = raw["radar_id"] === undefined ? null : raw["radar_id"];
+  const sourceId = raw["source_id"] === undefined ? null : raw["source_id"];
+  const runId = raw["run_id"] === undefined ? null : raw["run_id"];
+  const severity = raw["severity"];
+  const title = raw["title"];
+  const body = raw["body"];
+  const rawLinks = raw["links"] === undefined ? [] : raw["links"];
+  const probationBadge =
+    raw["probation_badge"] === undefined ? null : raw["probation_badge"];
+  const readAt = raw["read_at"] === undefined ? null : raw["read_at"];
+  const createdAt = raw["created_at"];
+
+  if (
+    !isNonBlankString(alertId) ||
+    !isNullableNonBlankString(briefId) ||
+    !isNullableNonBlankString(radarId) ||
+    !isNullableNonBlankString(sourceId) ||
+    !isNullableNonBlankString(runId) ||
+    !isAlertSeverity(severity) ||
+    !isNonBlankString(title) ||
+    !isNonBlankString(body) ||
+    !Array.isArray(rawLinks) ||
+    !isNullableNonBlankString(probationBadge) ||
+    !isNullableNonBlankString(readAt) ||
+    !isNonBlankString(createdAt)
+  ) {
+    return null;
+  }
+
+  const links: AlertLinkDTO[] = [];
+  for (const entry of rawLinks) {
+    const parsed = parseAlertLink(entry);
+    if (parsed === null) {
+      return null;
+    }
+    links.push(parsed);
+  }
+
+  return {
+    alert_id: alertId,
+    brief_id: briefId,
+    radar_id: radarId,
+    source_id: sourceId,
+    run_id: runId,
+    severity,
+    title,
+    body,
+    links,
+    probation_badge: probationBadge,
+    read_at: readAt,
+    created_at: createdAt,
+  };
+}
+
+export function parseAlertsListResponse(
+  raw: unknown,
+): AlertsListResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const rawItems = raw["items"];
+  const unreadCount = raw["unread_count"];
+  const nextCursor =
+    raw["next_cursor"] === undefined ? null : raw["next_cursor"];
+
+  if (
+    !Array.isArray(rawItems) ||
+    !isNonNegativeSafeInt(unreadCount) ||
+    !isNullableNonBlankString(nextCursor)
+  ) {
+    return null;
+  }
+
+  const items: AlertDTO[] = [];
+  for (const entry of rawItems) {
+    const parsed = parseAlert(entry);
+    if (parsed === null) {
+      return null;
+    }
+    items.push(parsed);
+  }
+
+  return {
+    items,
+    unread_count: unreadCount,
+    next_cursor: nextCursor,
+  };
+}
+
+export function parseAlertsReadAllResponse(
+  raw: unknown,
+): AlertsReadAllResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const updatedCount = raw["updated_count"];
+  const unreadCount = raw["unread_count"];
+
+  if (
+    !isNonNegativeSafeInt(updatedCount) ||
+    !isNonNegativeSafeInt(unreadCount)
+  ) {
+    return null;
+  }
+
+  return {
+    updated_count: updatedCount,
+    unread_count: unreadCount,
+  };
+}
+
+export function parseFeedback(raw: unknown): FeedbackDTO | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const feedbackId = raw["feedback_id"];
+  const sourceId = raw["source_id"];
+  const recordKey = raw["record_key"];
+  const eventId = raw["event_id"] === undefined ? null : raw["event_id"];
+  const briefId = raw["brief_id"] === undefined ? null : raw["brief_id"];
+  const vote = raw["vote"];
+  const note = raw["note"] === undefined ? null : raw["note"];
+  const createdAt = raw["created_at"];
+  const updatedAt = raw["updated_at"];
+
+  if (
+    !isNonBlankString(feedbackId) ||
+    !isNonBlankString(sourceId) ||
+    !isNonBlankString(recordKey) ||
+    !isNullableNonBlankString(eventId) ||
+    !isNullableNonBlankString(briefId) ||
+    !isFeedbackVote(vote) ||
+    !isNullableString(note) ||
+    !isNonBlankString(createdAt) ||
+    !isNonBlankString(updatedAt)
+  ) {
+    return null;
+  }
+
+  return {
+    feedback_id: feedbackId,
+    source_id: sourceId,
+    record_key: recordKey,
+    event_id: eventId,
+    brief_id: briefId,
+    vote,
+    note,
+    created_at: createdAt,
+    updated_at: updatedAt,
+  };
+}
+
+export function parseFeedbackListResponse(
+  raw: unknown,
+): FeedbackListResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const rawItems = raw["items"];
+  if (!Array.isArray(rawItems)) {
+    return null;
+  }
+
+  const items: FeedbackDTO[] = [];
+  for (const entry of rawItems) {
+    const parsed = parseFeedback(entry);
+    if (parsed === null) {
+      return null;
+    }
+    items.push(parsed);
+  }
+
+  return { items };
+}
+
 function encodeSourceId(sourceId: string): string {
   if (!isNonBlankString(sourceId)) {
     throw new Error("sourceId must be a non-empty string");
@@ -1180,6 +1831,34 @@ function encodeSessionId(sessionId: string): string {
     throw new Error("sessionId must be a non-empty string");
   }
   return encodeURIComponent(sessionId);
+}
+
+function encodeRadarId(radarId: string): string {
+  if (!isNonBlankString(radarId)) {
+    throw new Error("radarId must be a non-empty string");
+  }
+  return encodeURIComponent(radarId);
+}
+
+function encodeAlertId(alertId: string): string {
+  if (!isNonBlankString(alertId)) {
+    throw new Error("alertId must be a non-empty string");
+  }
+  return encodeURIComponent(alertId);
+}
+
+function encodeFeedbackId(feedbackId: string): string {
+  if (!isNonBlankString(feedbackId)) {
+    throw new Error("feedbackId must be a non-empty string");
+  }
+  return encodeURIComponent(feedbackId);
+}
+
+function requireNonBlankQueryParam(value: string, paramName: string): string {
+  if (!isNonBlankString(value)) {
+    throw new Error(`${paramName} must be a non-empty string`);
+  }
+  return value;
 }
 
 function formatPositiveLimit(limit: number): string {
@@ -1369,7 +2048,7 @@ export async function fetchSourceChangeEvents(
 }
 
 function buildJsonMutationInit(
-  method: "POST" | "DELETE",
+  method: "POST" | "PATCH" | "DELETE",
   body: string,
   signal?: AbortSignal,
 ): RequestInit {
@@ -1512,6 +2191,260 @@ export async function deleteUnapprovedSource(
   const encodedId = encodeSourceId(sourceId);
   const response = await fetch(
     `/api/sources/${encodedId}`,
+    buildJsonMutationInit("DELETE", "{}", signal),
+  );
+  if (!response.ok) {
+    const detail = await extractErrorDetail(response);
+    throw new ApiError(response.status, detail);
+  }
+}
+
+export async function fetchRadars(
+  signal?: AbortSignal,
+): Promise<RadarsListResponse> {
+  return requestJson(
+    "/api/radars",
+    buildGetInit(signal),
+    parseRadarsListResponse,
+    "GET /api/radars",
+  );
+}
+
+export async function createRadar(
+  body: RadarCreateInput,
+  signal?: AbortSignal,
+): Promise<RadarDetailDTO> {
+  const payload: RadarCreateRequest = {
+    name: body.name,
+    description: body.description ?? "",
+    source_ids: body.source_ids ?? [],
+  };
+  return requestJson(
+    "/api/radars",
+    buildJsonMutationInit("POST", JSON.stringify(payload), signal),
+    parseRadarDetail,
+    "POST /api/radars",
+  );
+}
+
+export async function fetchRadarDetail(
+  radarId: string,
+  signal?: AbortSignal,
+): Promise<RadarDetailDTO> {
+  const encodedId = encodeRadarId(radarId);
+  return requestJson(
+    `/api/radars/${encodedId}`,
+    buildGetInit(signal),
+    parseRadarDetail,
+    "GET /api/radars/{radar_id}",
+  );
+}
+
+export async function updateRadar(
+  radarId: string,
+  body: RadarUpdateRequest,
+  signal?: AbortSignal,
+): Promise<RadarDetailDTO> {
+  const encodedId = encodeRadarId(radarId);
+  return requestJson(
+    `/api/radars/${encodedId}`,
+    buildJsonMutationInit("PATCH", JSON.stringify(body), signal),
+    parseRadarDetail,
+    "PATCH /api/radars/{radar_id}",
+  );
+}
+
+export async function deleteRadar(
+  radarId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const encodedId = encodeRadarId(radarId);
+  const response = await fetch(
+    `/api/radars/${encodedId}`,
+    buildJsonMutationInit("DELETE", "{}", signal),
+  );
+  if (!response.ok) {
+    const detail = await extractErrorDetail(response);
+    throw new ApiError(response.status, detail);
+  }
+}
+
+export async function triggerRadarRun(
+  radarId: string,
+  signal?: AbortSignal,
+): Promise<RadarBatchStartResponse> {
+  const encodedId = encodeRadarId(radarId);
+  return requestJson(
+    `/api/radars/${encodedId}/run`,
+    buildJsonMutationInit("POST", "{}", signal),
+    parseRadarBatchStartResponse,
+    "POST /api/radars/{radar_id}/run",
+  );
+}
+
+export async function updateSourceSchedule(
+  sourceId: string,
+  body: SourceScheduleUpdateRequest,
+  signal?: AbortSignal,
+): Promise<SourceDetailDTO> {
+  const encodedId = encodeSourceId(sourceId);
+  return requestJson(
+    `/api/sources/${encodedId}/schedule`,
+    buildJsonMutationInit("PATCH", JSON.stringify(body), signal),
+    parseSourceDetail,
+    "PATCH /api/sources/{source_id}/schedule",
+  );
+}
+
+export async function fetchBriefs(
+  params?: FetchBriefsOptions,
+  signal?: AbortSignal,
+): Promise<BriefsListResponse> {
+  const query = new URLSearchParams();
+  if (params?.radarId !== undefined && params.radarId !== null) {
+    query.set("radar_id", requireNonBlankQueryParam(params.radarId, "radarId"));
+  }
+  if (params?.sourceId !== undefined && params.sourceId !== null) {
+    query.set(
+      "source_id",
+      requireNonBlankQueryParam(params.sourceId, "sourceId"),
+    );
+  }
+  if (params?.limit !== undefined) {
+    query.set("limit", formatPositiveLimit(params.limit));
+  }
+  if (
+    params?.cursor !== undefined &&
+    params.cursor !== null &&
+    params.cursor.length > 0
+  ) {
+    query.set("cursor", params.cursor);
+  }
+
+  const qs = query.toString();
+  const url = qs.length > 0 ? `/api/briefs?${qs}` : "/api/briefs";
+  return requestJson(
+    url,
+    buildGetInit(signal ?? params?.signal),
+    parseBriefsListResponse,
+    "GET /api/briefs",
+  );
+}
+
+export async function fetchAlerts(
+  params?: FetchAlertsOptions,
+  signal?: AbortSignal,
+): Promise<AlertsListResponse> {
+  const query = new URLSearchParams();
+  if (params?.radarId !== undefined && params.radarId !== null) {
+    query.set("radar_id", requireNonBlankQueryParam(params.radarId, "radarId"));
+  }
+  if (params?.unreadOnly === true) {
+    query.set("unread_only", "true");
+  }
+  if (params?.limit !== undefined) {
+    query.set("limit", formatPositiveLimit(params.limit));
+  }
+  if (
+    params?.cursor !== undefined &&
+    params.cursor !== null &&
+    params.cursor.length > 0
+  ) {
+    query.set("cursor", params.cursor);
+  }
+
+  const qs = query.toString();
+  const url = qs.length > 0 ? `/api/alerts?${qs}` : "/api/alerts";
+  return requestJson(
+    url,
+    buildGetInit(signal ?? params?.signal),
+    parseAlertsListResponse,
+    "GET /api/alerts",
+  );
+}
+
+export async function markAlertRead(
+  alertId: string,
+  signal?: AbortSignal,
+): Promise<AlertDTO> {
+  const encodedId = encodeAlertId(alertId);
+  return requestJson(
+    `/api/alerts/${encodedId}/read`,
+    buildJsonMutationInit("POST", "{}", signal),
+    parseAlert,
+    "POST /api/alerts/{alert_id}/read",
+  );
+}
+
+export async function markAllAlertsRead(
+  radarId?: string | null,
+  signal?: AbortSignal,
+): Promise<AlertsReadAllResponse> {
+  let url = "/api/alerts/read-all";
+  if (radarId !== undefined && radarId !== null) {
+    url = `/api/alerts/read-all?radar_id=${encodeRadarId(radarId)}`;
+  }
+  return requestJson(
+    url,
+    buildJsonMutationInit("POST", "{}", signal),
+    parseAlertsReadAllResponse,
+    "POST /api/alerts/read-all",
+  );
+}
+
+export async function fetchFeedback(
+  params?: FetchFeedbackOptions,
+  signal?: AbortSignal,
+): Promise<FeedbackListResponse> {
+  const query = new URLSearchParams();
+  if (params?.sourceId !== undefined && params.sourceId !== null) {
+    query.set(
+      "source_id",
+      requireNonBlankQueryParam(params.sourceId, "sourceId"),
+    );
+  }
+  if (params?.radarId !== undefined && params.radarId !== null) {
+    query.set("radar_id", requireNonBlankQueryParam(params.radarId, "radarId"));
+  }
+  if (params?.recordKey !== undefined && params.recordKey !== null) {
+    query.set(
+      "record_key",
+      requireNonBlankQueryParam(params.recordKey, "recordKey"),
+    );
+  }
+  if (params?.limit !== undefined) {
+    query.set("limit", formatPositiveLimit(params.limit));
+  }
+
+  const qs = query.toString();
+  const url = qs.length > 0 ? `/api/feedback?${qs}` : "/api/feedback";
+  return requestJson(
+    url,
+    buildGetInit(signal ?? params?.signal),
+    parseFeedbackListResponse,
+    "GET /api/feedback",
+  );
+}
+
+export async function submitFeedback(
+  body: FeedbackCreateRequest,
+  signal?: AbortSignal,
+): Promise<FeedbackDTO> {
+  return requestJson(
+    "/api/feedback",
+    buildJsonMutationInit("POST", JSON.stringify(body), signal),
+    parseFeedback,
+    "POST /api/feedback",
+  );
+}
+
+export async function deleteFeedback(
+  feedbackId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const encodedId = encodeFeedbackId(feedbackId);
+  const response = await fetch(
+    `/api/feedback/${encodedId}`,
     buildJsonMutationInit("DELETE", "{}", signal),
   );
   if (!response.ok) {

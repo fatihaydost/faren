@@ -172,6 +172,12 @@ function makeSummary(overrides: Partial<SourceSummaryDTO> = {}): SourceSummaryDT
     last_run_at: T_V2,
     last_healthy_at: T_V2,
     last_run_status: "ok",
+    radar_id: null,
+    schedule_enabled: false,
+    schedule_interval_s: 3600,
+    notify_on_gone: false,
+    next_run_at: null,
+    consecutive_fetch_errors: 0,
     ...overrides,
   };
 }

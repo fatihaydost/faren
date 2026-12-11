@@ -47,6 +47,12 @@ function makeSource(overrides: Partial<SourceSummaryDTO> = {}): SourceSummaryDTO
     last_run_at: "2026-12-10T09:42:00Z",
     last_healthy_at: "2026-12-10T09:42:00Z",
     last_run_status: "ok",
+    radar_id: null,
+    schedule_enabled: false,
+    schedule_interval_s: 3600,
+    notify_on_gone: false,
+    next_run_at: null,
+    consecutive_fetch_errors: 0,
     ...overrides,
   };
 }

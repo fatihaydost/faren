@@ -5,17 +5,40 @@ import * as sourcesClientModule from "./sourcesClient";
 import {
   ApiError,
   approveExploreSession,
+  createRadar,
+  deleteFeedback,
+  deleteRadar,
   deleteUnapprovedSource,
+  fetchAlerts,
+  fetchBriefs,
+  fetchFeedback,
+  fetchRadarDetail,
+  fetchRadars,
   fetchSourceChangeEvents,
   fetchSourceDetail,
   fetchSourceExploreSession,
   fetchSourceProbation,
   fetchSourceRecords,
   fetchSources,
+  markAlertRead,
+  markAllAlertsRead,
   reExploreSource,
   rejectExploreSession,
   startSourceExplore,
+  submitFeedback,
+  triggerRadarRun,
   triggerSourceRun,
+  updateRadar,
+  updateSourceSchedule,
+  type AlertDTO,
+  type AlertLinkDTO,
+  type AlertSeverity,
+  type AlertsListResponse,
+  type AlertsReadAllResponse,
+  type BriefDTO,
+  type BriefItemScoreDTO,
+  type BriefStatus,
+  type BriefsListResponse,
   type CanaryDiffRowDTO,
   type CanaryDiffStatus,
   type Expectations,
@@ -28,11 +51,23 @@ import {
   type ExploreStartRequest,
   type ExploreStartResponse,
   type ExtractorKind,
+  type FeedbackCreateRequest,
+  type FeedbackDTO,
+  type FeedbackListResponse,
+  type FeedbackVote,
   type LatestRunSummaryDTO,
   type ProbationOutcome,
   type ProbationStatusResponse,
   type ProbationVerificationDTO,
+  type RadarBatchStartResponse,
+  type RadarCreateRequest,
+  type RadarDetailDTO,
+  type RadarStatus,
+  type RadarSummaryDTO,
+  type RadarUpdateRequest,
+  type RadarsListResponse,
   type ReExploreRequest,
+  type SourceScheduleUpdateRequest,
 } from "./sourcesClient";
 
 type SourceSummaryDTO = components["schemas"]["SourceSummaryDTO"];
@@ -76,6 +111,12 @@ function makeSourceSummary(
     last_run_at: "2026-12-10T08:00:00Z",
     last_healthy_at: "2026-12-10T08:00:00Z",
     last_run_status: "ok",
+    radar_id: null,
+    schedule_enabled: false,
+    schedule_interval_s: 3600,
+    notify_on_gone: false,
+    next_run_at: null,
+    consecutive_fetch_errors: 0,
     ...overrides,
   };
 }
@@ -275,6 +316,12 @@ describe("fetchSources", () => {
         last_run_at: null,
         last_healthy_at: null,
         last_run_status: null,
+        radar_id: null,
+        schedule_enabled: false,
+        schedule_interval_s: 1800,
+        notify_on_gone: false,
+        next_run_at: null,
+        consecutive_fetch_errors: 0,
       },
     ]);
   });
@@ -1369,5 +1416,571 @@ describe("M2c sourcesClient extensions (D5, m3, m12)", () => {
       detail: "Source is already approved",
     });
     await expect(deleteUnapprovedSource("   ")).rejects.toThrow(/sourceId/i);
+  });
+});
+
+function makeBriefItem(
+  overrides: Partial<BriefItemScoreDTO> = {},
+): BriefItemScoreDTO {
+  return {
+    source_id: "src_alpha",
+    record_key: "ann-01",
+    event_id: "evt_01",
+    title: "TÜBİTAK Doktora Bursu",
+    priority: "high",
+    score: 0.92,
+    reason: "Aylık burs tutarı güncellendi.",
+    url: "https://example.edu.tr/burs/ann-01",
+    ...overrides,
+  };
+}
+
+function makeBrief(overrides: Partial<BriefDTO> = {}): BriefDTO {
+  return {
+    brief_id: "brf_01",
+    radar_id: "rad_01",
+    source_id: "src_alpha",
+    run_id: "run_02",
+    status: "ok",
+    headline: "Burs tutarlarında 1 önemli artış",
+    summary: "Alpha Scholarships kaynağında destek tutarı yükseldi.",
+    items: [makeBriefItem()],
+    source_ids: ["src_alpha"],
+    change_event_ids: ["evt_01"],
+    model_used: "openrouter/free-analyst",
+    llm_calls: 1,
+    total_tokens: 640,
+    probation_badge: null,
+    created_at: "2026-12-10T09:15:00Z",
+    ...overrides,
+  };
+}
+
+function makeRadarSummary(
+  overrides: Partial<RadarSummaryDTO> = {},
+): RadarSummaryDTO {
+  return {
+    radar_id: "rad_01",
+    name: "Lisansüstü Bursları",
+    description: "TÜBİTAK ve üniversite burs duyuruları",
+    status: "active",
+    enabled: true,
+    member_count: 2,
+    unread_alert_count: 1,
+    latest_brief_at: "2026-12-10T09:15:00Z",
+    latest_brief_headline: "Burs tutarlarında 1 önemli artış",
+    batch_running: false,
+    created_at: "2026-12-09T08:00:00Z",
+    updated_at: "2026-12-10T09:15:00Z",
+    ...overrides,
+  };
+}
+
+function makeRadarDetail(
+  overrides: Partial<RadarDetailDTO> = {},
+): RadarDetailDTO {
+  return {
+    ...makeRadarSummary(),
+    sources: [makeSourceSummary({ radar_id: "rad_01" })],
+    recent_briefs: [makeBrief()],
+    ...overrides,
+  };
+}
+
+function makeAlertLink(
+  overrides: Partial<AlertLinkDTO> = {},
+): AlertLinkDTO {
+  return {
+    label: "TÜBİTAK Doktora Bursu",
+    url: "https://example.edu.tr/burs/ann-01",
+    source_id: "src_alpha",
+    record_key: "ann-01",
+    ...overrides,
+  };
+}
+
+function makeAlert(overrides: Partial<AlertDTO> = {}): AlertDTO {
+  return {
+    alert_id: "alt_01",
+    brief_id: "brf_01",
+    radar_id: "rad_01",
+    source_id: "src_alpha",
+    run_id: "run_02",
+    severity: "high",
+    title: "Burs tutarlarında 1 önemli artış",
+    body: "Alpha Scholarships kaynağında destek tutarı yükseldi.",
+    links: [makeAlertLink()],
+    probation_badge: null,
+    read_at: null,
+    created_at: "2026-12-10T09:15:00Z",
+    ...overrides,
+  };
+}
+
+function makeFeedback(overrides: Partial<FeedbackDTO> = {}): FeedbackDTO {
+  return {
+    feedback_id: "fbk_01",
+    source_id: "src_alpha",
+    record_key: "ann-01",
+    event_id: "evt_01",
+    brief_id: "brf_01",
+    vote: "up",
+    note: "Tam aradığım burs",
+    created_at: "2026-12-10T09:20:00Z",
+    updated_at: "2026-12-10T09:20:00Z",
+    ...overrides,
+  };
+}
+
+describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedule)", () => {
+  it("re-exports M3 DTO and union types and parses M3 fields on SourceSummaryDTO", async () => {
+    const status: RadarStatus = "paused";
+    const briefStatus: BriefStatus = "fallback_host";
+    const severity: AlertSeverity = "medium";
+    const vote: FeedbackVote = "down";
+    expect([status, briefStatus, severity, vote]).toEqual([
+      "paused",
+      "fallback_host",
+      "medium",
+      "down",
+    ]);
+
+    const expected: SourceSummaryDTO[] = [
+      makeSourceSummary({
+        radar_id: "rad_01",
+        schedule_enabled: true,
+        schedule_interval_s: 900,
+        notify_on_gone: true,
+        next_run_at: "2026-12-10T09:30:00Z",
+        consecutive_fetch_errors: 2,
+      }),
+    ];
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchSources()).resolves.toEqual(expected);
+  });
+
+  it("rejects invalid M3 schedule fields on SourceSummaryDTO", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        makeJsonResponse([{ ...makeSourceSummary(), schedule_interval_s: 30 }]),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse([{ ...makeSourceSummary(), schedule_interval_s: 90_000 }]),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse([{ ...makeSourceSummary(), consecutive_fetch_errors: -1 }]),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse([{ ...makeSourceSummary(), radar_id: "   " }]),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchSources()).rejects.toThrow(ApiError);
+    await expect(fetchSources()).rejects.toThrow(ApiError);
+    await expect(fetchSources()).rejects.toThrow(ApiError);
+    await expect(fetchSources()).rejects.toThrow(ApiError);
+  });
+
+  it("fetchRadars, createRadar, fetchRadarDetail, updateRadar, deleteRadar, and triggerRadarRun use exact methods, headers, and parsers", async () => {
+    const controller = new AbortController();
+    const listResp: RadarsListResponse = { radars: [makeRadarSummary()] };
+    const createdResp: RadarDetailDTO = makeRadarDetail();
+    const updatedResp: RadarDetailDTO = makeRadarDetail({
+      name: "Güncel Burs Radarı",
+      status: "paused",
+      enabled: false,
+    });
+    const batchResp: RadarBatchStartResponse = {
+      radar_id: "rad_01",
+      status: "accepted",
+      accepted_source_ids: ["src_alpha"],
+      skipped_source_ids: ["src_exploring"],
+      started_at: "2026-12-10T09:30:00Z",
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(listResp, 200))
+      .mockResolvedValueOnce(makeJsonResponse(createdResp, 201))
+      .mockResolvedValueOnce(makeJsonResponse(createdResp, 200))
+      .mockResolvedValueOnce(makeJsonResponse(updatedResp, 200))
+      .mockResolvedValueOnce(makeJsonResponse(batchResp, 202))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchRadars(controller.signal)).resolves.toEqual(listResp);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/radars", {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    const createPayload: RadarCreateRequest = {
+      name: "Lisansüstü Bursları",
+      description: "TÜBİTAK ve üniversite burs duyuruları",
+      source_ids: ["src_alpha"],
+    };
+    await expect(createRadar(createPayload, controller.signal)).resolves.toEqual(
+      createdResp,
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/radars", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(createPayload),
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    await expect(fetchRadarDetail("rad/01", controller.signal)).resolves.toEqual(
+      createdResp,
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(3, "/api/radars/rad%2F01", {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    const updatePayload: RadarUpdateRequest = {
+      name: "Güncel Burs Radarı",
+      status: "paused",
+    };
+    await expect(
+      updateRadar("rad/01", updatePayload, controller.signal),
+    ).resolves.toEqual(updatedResp);
+    expect(fetchMock).toHaveBeenNthCalledWith(4, "/api/radars/rad%2F01", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(updatePayload),
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    await expect(triggerRadarRun("rad/01", controller.signal)).resolves.toEqual(
+      batchResp,
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(5, "/api/radars/rad%2F01/run", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: "{}",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    await expect(deleteRadar("rad/01", controller.signal)).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenNthCalledWith(6, "/api/radars/rad%2F01", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: "{}",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    await expect(fetchRadarDetail("  ")).rejects.toThrow(/radarId/i);
+    await expect(deleteRadar("  ")).rejects.toThrow(/radarId/i);
+    await expect(triggerRadarRun("")).rejects.toThrow(/radarId/i);
+  });
+
+  it("updateSourceSchedule sends PATCH /api/sources/{id}/schedule and surfaces 409 conflicts", async () => {
+    const controller = new AbortController();
+    const payload: SourceScheduleUpdateRequest = {
+      schedule_enabled: true,
+      schedule_interval_s: 1800,
+      notify_on_gone: true,
+      radar_id: "rad_01",
+    };
+    const expected = makeSourceDetail({
+      schedule_enabled: true,
+      schedule_interval_s: 1800,
+      notify_on_gone: true,
+      radar_id: "rad_01",
+      next_run_at: "2026-12-10T10:00:00Z",
+    });
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected, 200))
+      .mockResolvedValueOnce(
+        makeJsonResponse({ detail: "Radar batch running" }, 409, "Conflict"),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      updateSourceSchedule("src/alpha", payload, controller.signal),
+    ).resolves.toEqual(expected);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/sources/src%2Falpha/schedule",
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(payload),
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    );
+
+    await expect(
+      updateSourceSchedule("src_alpha", { radar_id: null }),
+    ).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+      isConflict: true,
+      detail: "Radar batch running",
+    });
+  });
+
+  it("fetchBriefs encodes query params, accepts pending empty headlines, and rejects unsafe item URLs", async () => {
+    const controller = new AbortController();
+    const expected: BriefsListResponse = {
+      items: [
+        makeBrief(),
+        makeBrief({
+          brief_id: "brf_pending",
+          status: "pending",
+          headline: "",
+          summary: "",
+          items: [],
+          model_used: null,
+          llm_calls: 0,
+          total_tokens: 0,
+          probation_badge: "Doğrulama 1/2",
+        }),
+      ],
+      next_cursor: "cur_b2",
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected, 200))
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          items: [
+            makeBrief({
+              items: [makeBriefItem({ url: "javascript:alert(1)" })],
+            }),
+          ],
+          next_cursor: null,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      fetchBriefs(
+        {
+          radarId: "rad_01",
+          sourceId: "src_alpha",
+          limit: 10,
+          cursor: "cur_b1",
+        },
+        controller.signal,
+      ),
+    ).resolves.toEqual(expected);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/briefs?radar_id=rad_01&source_id=src_alpha&limit=10&cursor=cur_b1",
+      {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    );
+
+    await expect(fetchBriefs()).rejects.toThrow(ApiError);
+  });
+
+  it("fetchAlerts, markAlertRead, and markAllAlertsRead handle cursor pagination, unread_only, bodyless POST '{}', and reject unsafe alert links", async () => {
+    const controller = new AbortController();
+    const listResp: AlertsListResponse = {
+      items: [makeAlert()],
+      unread_count: 3,
+      next_cursor: "cur_a2",
+    };
+    const readResp: AlertDTO = makeAlert({ read_at: "2026-12-10T09:25:00Z" });
+    const readAllResp: AlertsReadAllResponse = {
+      updated_count: 3,
+      unread_count: 0,
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(listResp, 200))
+      .mockResolvedValueOnce(makeJsonResponse(readResp, 200))
+      .mockResolvedValueOnce(makeJsonResponse(readAllResp, 200))
+      .mockResolvedValueOnce(makeJsonResponse(readAllResp, 200))
+      .mockResolvedValueOnce(
+        makeJsonResponse({
+          items: [
+            makeAlert({
+              links: [makeAlertLink({ url: "data:text/html,<script>" })],
+            }),
+          ],
+          unread_count: 1,
+          next_cursor: null,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      fetchAlerts(
+        {
+          radarId: "rad_01",
+          unreadOnly: true,
+          limit: 50,
+          cursor: "cur_a1",
+        },
+        controller.signal,
+      ),
+    ).resolves.toEqual(listResp);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/alerts?radar_id=rad_01&unread_only=true&limit=50&cursor=cur_a1",
+      {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    );
+
+    await expect(markAlertRead("alt/01", controller.signal)).resolves.toEqual(
+      readResp,
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/alerts/alt%2F01/read", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: "{}",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    await expect(
+      markAllAlertsRead("rad/01", controller.signal),
+    ).resolves.toEqual(readAllResp);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      "/api/alerts/read-all?radar_id=rad%2F01",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: "{}",
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    );
+
+    await expect(markAllAlertsRead()).resolves.toEqual(readAllResp);
+    expect(fetchMock).toHaveBeenNthCalledWith(4, "/api/alerts/read-all", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: "{}",
+      cache: "no-store",
+    });
+
+    await expect(fetchAlerts()).rejects.toThrow(ApiError);
+    await expect(markAlertRead("  ")).rejects.toThrow(/alertId/i);
+  });
+
+  it("fetchFeedback, submitFeedback, and deleteFeedback handle filters, JSON mutations, and 204 deletes", async () => {
+    const controller = new AbortController();
+    const listResp: FeedbackListResponse = { items: [makeFeedback()] };
+    const savedResp: FeedbackDTO = makeFeedback({ vote: "down", note: "İlgisiz" });
+    const createPayload: FeedbackCreateRequest = {
+      source_id: "src_alpha",
+      record_key: "ann-01",
+      vote: "down",
+      note: "İlgisiz",
+      event_id: "evt_01",
+      brief_id: "brf_01",
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(listResp, 200))
+      .mockResolvedValueOnce(makeJsonResponse(savedResp, 200))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      fetchFeedback(
+        {
+          sourceId: "src_alpha",
+          radarId: "rad_01",
+          recordKey: "ann-01",
+          limit: 100,
+        },
+        controller.signal,
+      ),
+    ).resolves.toEqual(listResp);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/feedback?source_id=src_alpha&radar_id=rad_01&record_key=ann-01&limit=100",
+      {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    );
+
+    await expect(submitFeedback(createPayload, controller.signal)).resolves.toEqual(
+      savedResp,
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/feedback", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(createPayload),
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    await expect(
+      deleteFeedback("fbk/01", controller.signal),
+    ).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenNthCalledWith(3, "/api/feedback/fbk%2F01", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: "{}",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+
+    await expect(deleteFeedback("   ")).rejects.toThrow(/feedbackId/i);
   });
 });
