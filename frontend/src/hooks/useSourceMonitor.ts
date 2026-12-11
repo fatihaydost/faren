@@ -39,6 +39,7 @@ export const DEFAULT_EVENTS_URL = "/api/events";
 export const DEFAULT_INVALIDATION_DEBOUNCE_MS = 80;
 export const DEFAULT_RECORDS_PAGE_LIMIT = 50;
 export const DEFAULT_EVENTS_PAGE_LIMIT = 50;
+export const MAX_PAGINATION_WINDOW_LIMIT = 200;
 export const RUN_CONFLICT_NOTICE_TR = "Kontrol zaten sürüyor";
 
 const FALLBACK_LOAD_ERROR_TR = "Veriler yüklenirken bir hata oluştu";
@@ -69,6 +70,8 @@ export interface UseSourceMonitorOptions {
   readonly recordsPageLimit?: number;
   readonly eventsPageLimit?: number;
   readonly initialSourceId?: string | null;
+  readonly onSseEvent?: (event: SSEEvent) => void;
+  readonly onSseReconnect?: () => void;
   readonly client?: Partial<SourceMonitorClient>;
 }
 
@@ -173,6 +176,16 @@ function normalizePageLimit(value: number | undefined, fallback: number): number
     return value;
   }
   return fallback;
+}
+
+function computeRefreshWindowLimit(
+  loadedCount: number,
+  baseLimit: number,
+): number {
+  if (loadedCount <= baseLimit) {
+    return baseLimit;
+  }
+  return Math.min(loadedCount, MAX_PAGINATION_WINDOW_LIMIT);
 }
 
 function normalizeInitialSourceId(
@@ -412,6 +425,16 @@ export function useSourceMonitor(
   );
   eventSourceFactoryRef.current = options.eventSourceFactory;
 
+  const onSseEventRef = useRef<((event: SSEEvent) => void) | undefined>(
+    options.onSseEvent,
+  );
+  onSseEventRef.current = options.onSseEvent;
+
+  const onSseReconnectRef = useRef<(() => void) | undefined>(
+    options.onSseReconnect,
+  );
+  onSseReconnectRef.current = options.onSseReconnect;
+
   const debounceMsRef = useRef<number>(
     normalizeDebounceMs(options.invalidationDebounceMs),
   );
@@ -436,6 +459,8 @@ export function useSourceMonitor(
   // Lifecycle & mutable state refs for async race guards
   const mountedRef = useRef(false);
   const selectedSourceIdRef = useRef<string | null>(initialPreferredSourceId);
+  const recordsRef = useRef<readonly RecordDTO[]>([]);
+  const changeEventsRef = useRef<readonly ChangeEventDTO[]>([]);
   const recordsNextCursorRef = useRef<string | null>(null);
   const eventsNextCursorRef = useRef<string | null>(null);
   const isLoadingMoreRecordsRef = useRef(false);
@@ -519,6 +544,8 @@ export function useSourceMonitor(
   }, []);
 
   const clearSelectedSourceData = useCallback((): void => {
+    recordsRef.current = [];
+    changeEventsRef.current = [];
     recordsNextCursorRef.current = null;
     eventsNextCursorRef.current = null;
     setDetail(null);
@@ -659,8 +686,16 @@ export function useSourceMonitor(
       const sourcesSeq = ++sourcesSeqRef.current;
       const dataSeq = ++sourceDataSeqRef.current;
 
-      const recordsLimit = recordsPageLimitRef.current;
-      const eventsLimit = eventsPageLimitRef.current;
+      const baseRecordsLimit = recordsPageLimitRef.current;
+      const baseEventsLimit = eventsPageLimitRef.current;
+      const refreshRecordsLimit = computeRefreshWindowLimit(
+        recordsRef.current.length,
+        baseRecordsLimit,
+      );
+      const refreshEventsLimit = computeRefreshWindowLimit(
+        changeEventsRef.current.length,
+        baseEventsLimit,
+      );
       const currentSelectedId = selectedSourceIdRef.current;
 
       if (isInitial) {
@@ -681,6 +716,8 @@ export function useSourceMonitor(
         nextExploreSession: ExploreSessionDTO | null,
         nextProbation: ProbationStatusResponse | null,
       ): void => {
+        recordsRef.current = nextRecords.records;
+        changeEventsRef.current = nextEvents.events;
         recordsNextCursorRef.current = nextRecords.next_cursor ?? null;
         eventsNextCursorRef.current = nextEvents.next_cursor ?? null;
 
@@ -739,8 +776,8 @@ export function useSourceMonitor(
           const bundle = await fetchSourceBundle(
             clientRef.current,
             resolvedId,
-            recordsLimit,
-            eventsLimit,
+            baseRecordsLimit,
+            baseEventsLimit,
             controller.signal,
           );
           if (isStale()) {
@@ -758,6 +795,7 @@ export function useSourceMonitor(
         }
 
         // Subsequent full refresh with known active source: fetch all 4 endpoints in parallel
+        // Preserving loaded pagination window (M1b m1) up to MAX_PAGINATION_WINDOW_LIMIT (200)
         const [sourcesRes, detailRes, recordsRes, eventsRes] =
           await Promise.allSettled([
             clientRef.current.fetchSources(controller.signal),
@@ -767,11 +805,11 @@ export function useSourceMonitor(
             ),
             clientRef.current.fetchSourceRecords(currentSelectedId, {
               status: "all",
-              limit: recordsLimit,
+              limit: refreshRecordsLimit,
               signal: controller.signal,
             }),
             clientRef.current.fetchSourceChangeEvents(currentSelectedId, {
-              limit: eventsLimit,
+              limit: refreshEventsLimit,
               signal: controller.signal,
             }),
           ]);
@@ -864,8 +902,8 @@ export function useSourceMonitor(
         const fallbackBundle = await fetchSourceBundle(
           clientRef.current,
           fallbackId,
-          recordsLimit,
-          eventsLimit,
+          baseRecordsLimit,
+          baseEventsLimit,
           controller.signal,
         );
 
@@ -943,6 +981,8 @@ export function useSourceMonitor(
           return;
         }
 
+        recordsRef.current = bundle.records.records;
+        changeEventsRef.current = bundle.events.events;
         recordsNextCursorRef.current = bundle.records.next_cursor ?? null;
         eventsNextCursorRef.current = bundle.events.next_cursor ?? null;
 
@@ -1082,6 +1122,10 @@ export function useSourceMonitor(
           scheduleInvalidation(resolveScope(event.source_id), true);
           return;
         }
+        case "analyst.completed": {
+          // Handled by companion hook useRadarsAndAlerts via onSseEvent
+          return;
+        }
         case "run.finished": {
           lastFinishedRunIdBySourceRef.current.set(
             event.source_id,
@@ -1172,6 +1216,7 @@ export function useSourceMonitor(
           } else if (nextStatus === "connected" && wasDisconnected) {
             wasDisconnected = false;
             void refreshAll({ reconcileRunningFromServer: true });
+            onSseReconnectRef.current?.();
           }
         },
         onEvent: (event) => {
@@ -1179,6 +1224,7 @@ export function useSourceMonitor(
             return;
           }
           handleSSEEvent(event);
+          onSseEventRef.current?.(event);
         },
       },
       delegatedEventSourceFactory,
@@ -1348,10 +1394,14 @@ export function useSourceMonitor(
         return;
       }
 
-      recordsNextCursorRef.current = response.next_cursor ?? null;
-      setRecords((prev) =>
-        appendUniqueByKey(prev, response.records, (item) => item.record_key),
+      const mergedRecords = appendUniqueByKey(
+        recordsRef.current,
+        response.records,
+        (item) => item.record_key,
       );
+      recordsRef.current = mergedRecords;
+      recordsNextCursorRef.current = response.next_cursor ?? null;
+      setRecords(mergedRecords);
       setRecordsTotalCount(response.total_count);
       setRecordsNextCursor(response.next_cursor ?? null);
       setRecordsIsStale(response.is_stale);
@@ -1375,6 +1425,7 @@ export function useSourceMonitor(
           if (isStale()) {
             return;
           }
+          recordsRef.current = headResponse.records;
           recordsNextCursorRef.current = headResponse.next_cursor ?? null;
           setRecords(headResponse.records);
           setRecordsTotalCount(headResponse.total_count);
@@ -1442,10 +1493,14 @@ export function useSourceMonitor(
         return;
       }
 
-      eventsNextCursorRef.current = response.next_cursor ?? null;
-      setChangeEvents((prev) =>
-        appendUniqueByKey(prev, response.events, (item) => item.event_id),
+      const mergedEvents = appendUniqueByKey(
+        changeEventsRef.current,
+        response.events,
+        (item) => item.event_id,
       );
+      changeEventsRef.current = mergedEvents;
+      eventsNextCursorRef.current = response.next_cursor ?? null;
+      setChangeEvents(mergedEvents);
       setEventsTotalCount(response.total_count);
       setEventsNextCursor(response.next_cursor ?? null);
       setError(null);
@@ -1467,6 +1522,7 @@ export function useSourceMonitor(
           if (isStale()) {
             return;
           }
+          changeEventsRef.current = headResponse.events;
           eventsNextCursorRef.current = headResponse.next_cursor ?? null;
           setChangeEvents(headResponse.events);
           setEventsTotalCount(headResponse.total_count);

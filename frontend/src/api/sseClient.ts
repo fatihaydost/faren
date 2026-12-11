@@ -1,9 +1,11 @@
 import type { components } from "./generated";
 
 export type SSEEvent = components["schemas"]["SSEEvent"];
+export type FarenSSEEvent = SSEEvent;
 export type SSEEventType = SSEEvent["type"];
 export type HeartbeatPayload = components["schemas"]["HeartbeatPayload"];
 export type RunStartedPayload = components["schemas"]["RunStartedPayload"];
+export type RunTriggerKind = RunStartedPayload["trigger"];
 export type FetchCompletedPayload = components["schemas"]["FetchCompletedPayload"];
 export type ExtractCompletedPayload = components["schemas"]["ExtractCompletedPayload"];
 export type DiffComputedPayload = components["schemas"]["DiffComputedPayload"];
@@ -11,6 +13,9 @@ export type HealthChangedPayload = components["schemas"]["HealthChangedPayload"]
 export type ExploreUpdatedPayload = components["schemas"]["ExploreUpdatedPayload"];
 export type GraduationChangedPayload =
   components["schemas"]["GraduationChangedPayload"];
+export type AnalystCompletedPayload =
+  components["schemas"]["AnalystCompletedPayload"];
+export type AnalystCompletedStatus = AnalystCompletedPayload["status"];
 export type RunFinishedPayload = components["schemas"]["RunFinishedPayload"];
 export type HealthResponse = components["schemas"]["HealthResponse"];
 
@@ -49,6 +54,7 @@ export interface SSEHandlers {
 export interface SSEConnectionOptions {
   reconnectDelayMs?: number;
   heartbeatTimeoutMs?: number;
+  radarId?: string | null;
 }
 
 export interface SSEConnectionHandle {
@@ -64,7 +70,18 @@ const SSE_EVENT_TYPE_MAP: Record<SSEEventType, true> = {
   "health.changed": true,
   "explore.updated": true,
   "graduation.changed": true,
+  "analyst.completed": true,
   "run.finished": true,
+};
+
+const RUN_TRIGGER_KIND_MAP: Record<RunTriggerKind, true> = {
+  manual: true,
+  scheduled: true,
+};
+
+const ANALYST_COMPLETED_STATUS_MAP: Record<AnalystCompletedStatus, true> = {
+  ok: true,
+  fallback_host: true,
 };
 
 const HEALTH_STATE_MAP: Record<HealthState, true> = {
@@ -202,6 +219,37 @@ function isSandboxImagePinSource(
   );
 }
 
+function isRunTriggerKind(value: unknown): value is RunTriggerKind {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(RUN_TRIGGER_KIND_MAP, value)
+  );
+}
+
+function isAnalystCompletedStatus(
+  value: unknown,
+): value is AnalystCompletedStatus {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(ANALYST_COMPLETED_STATUS_MAP, value)
+  );
+}
+
+export function buildSSEStreamUrl(
+  baseUrl = "/api/events",
+  options?: { readonly radarId?: string | null },
+): string {
+  const radarId = options?.radarId;
+  if (radarId === undefined || radarId === null) {
+    return baseUrl;
+  }
+  if (!isNonBlankString(radarId)) {
+    throw new Error("radarId must be a non-empty string");
+  }
+  const separator = baseUrl.includes("?") ? "&" : "?";
+  return `${baseUrl}${separator}radar_id=${encodeURIComponent(radarId)}`;
+}
+
 export function parseHeartbeatPayload(payload: unknown): HeartbeatPayload | null {
   if (!isPlainObject(payload)) {
     return null;
@@ -229,18 +277,19 @@ function parseRunStartedPayload(payload: unknown): RunStartedPayload | null {
   }
 
   const specVersion = payload["spec_version"];
-  const trigger = payload["trigger"];
+  const rawTrigger = payload["trigger"];
+  const trigger = rawTrigger === undefined ? "manual" : rawTrigger;
 
   if (!isPositiveSafeInt(specVersion)) {
     return null;
   }
-  if (trigger !== undefined && trigger !== "manual") {
+  if (!isRunTriggerKind(trigger)) {
     return null;
   }
 
   return {
     spec_version: specVersion,
-    trigger: "manual",
+    trigger,
   };
 }
 
@@ -429,6 +478,45 @@ function parseGraduationChangedPayload(
   };
 }
 
+function parseAnalystCompletedPayload(
+  payload: unknown,
+): AnalystCompletedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const briefId = payload["brief_id"];
+  const alertId = payload["alert_id"] === undefined ? null : payload["alert_id"];
+  const status = payload["status"];
+  const headline = payload["headline"];
+  const itemCount = payload["item_count"];
+  const llmCalls = payload["llm_calls"] === undefined ? 0 : payload["llm_calls"];
+  const totalTokens =
+    payload["total_tokens"] === undefined ? 0 : payload["total_tokens"];
+
+  if (
+    !isNonBlankString(briefId) ||
+    !isNullableNonBlankString(alertId) ||
+    !isAnalystCompletedStatus(status) ||
+    !isNonBlankString(headline) ||
+    !isNonNegativeSafeInt(itemCount) ||
+    !isNonNegativeSafeInt(llmCalls) ||
+    !isNonNegativeSafeInt(totalTokens)
+  ) {
+    return null;
+  }
+
+  return {
+    brief_id: briefId,
+    alert_id: alertId,
+    status,
+    headline,
+    item_count: itemCount,
+    llm_calls: llmCalls,
+    total_tokens: totalTokens,
+  };
+}
+
 function parseRunFinishedPayload(payload: unknown): RunFinishedPayload | null {
   if (!isPlainObject(payload)) {
     return null;
@@ -508,6 +596,36 @@ export function parseSSEEvent(raw: string): SSEEvent | null {
       radar_id: null,
       source_id: null,
       run_id: null,
+      type,
+      payload: parsedPayload,
+    };
+  }
+
+  if (type === "analyst.completed") {
+    const normalizedRadarId = radarId === undefined ? null : radarId;
+    const normalizedSourceId = sourceId === undefined ? null : sourceId;
+    const normalizedRunId = runId === undefined ? null : runId;
+    if (
+      !isNullableNonBlankString(normalizedRadarId) ||
+      !isNullableNonBlankString(normalizedSourceId) ||
+      !isNullableNonBlankString(normalizedRunId)
+    ) {
+      return null;
+    }
+    if (normalizedRadarId === null && normalizedSourceId === null) {
+      return null;
+    }
+    const parsedPayload = parseAnalystCompletedPayload(payload);
+    if (parsedPayload === null) {
+      return null;
+    }
+    return {
+      v: 1,
+      event_id: eventId,
+      ts,
+      radar_id: normalizedRadarId,
+      source_id: normalizedSourceId,
+      run_id: normalizedRunId,
       type,
       payload: parsedPayload,
     };
@@ -733,6 +851,7 @@ export function createSSEConnection(
   eventSourceFactory: EventSourceFactory = defaultEventSourceFactory,
   options?: SSEConnectionOptions,
 ): SSEConnectionHandle {
+  const streamUrl = buildSSEStreamUrl(url, { radarId: options?.radarId });
   const rawDelay = options?.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
   const reconnectDelayMs =
     Number.isFinite(rawDelay) && rawDelay >= 0 ? rawDelay : DEFAULT_RECONNECT_DELAY_MS;
@@ -817,7 +936,7 @@ export function createSSEConnection(
     }
     detachActiveSource();
 
-    const source = eventSourceFactory(url);
+    const source = eventSourceFactory(streamUrl);
     activeSource = source;
 
     const handleOpen: EventListener = () => {

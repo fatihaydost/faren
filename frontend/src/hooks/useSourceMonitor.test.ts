@@ -155,6 +155,12 @@ function makeSourceSummary(
     last_run_at: "2026-12-10T08:00:00Z",
     last_healthy_at: "2026-12-10T08:00:00Z",
     last_run_status: "ok",
+    radar_id: null,
+    schedule_enabled: false,
+    schedule_interval_s: 3600,
+    notify_on_gone: false,
+    next_run_at: null,
+    consecutive_fetch_errors: 0,
     ...overrides,
   };
 }
@@ -3806,6 +3812,399 @@ describe("useSourceMonitor", () => {
       expect(result.current.detail?.source_id).toBe("src_broken");
       expect(result.current.probation).toBeNull();
       expect(result.current.error).toBeNull();
+    });
+  });
+
+  describe("M3 pagination preservation (M1b m1) and SSE event forwarding", () => {
+    function makeRecordRange(start: number, count: number): RecordDTO[] {
+      return Array.from({ length: count }, (_, idx) => {
+        const num = start + idx;
+        return makeRecord({
+          record_key: `rec-${String(num).padStart(3, "0")}`,
+          data: {
+            id: `rec-${String(num).padStart(3, "0")}`,
+            title: `Burs ${num}`,
+            deadline: "2026-12-31",
+            stipend: 2000 + num,
+            url: `http://127.0.0.1:8765/a/${num}`,
+          },
+        });
+      });
+    }
+
+    it("M1b m1: preserves loaded >50 record window on SSE run.finished refresh (limit=80) and caps at 200", async () => {
+      const state = createTwoSourceBackend();
+      const first50 = makeRecordRange(1, 50);
+      const next30 = makeRecordRange(51, 30);
+      const first80 = [...first50, ...next30];
+      const huge220 = makeRecordRange(1, 220);
+
+      const requestedRecordUrls: string[] = [];
+      const fetchMock = vi.fn<typeof fetch>(
+        async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const url = getRequestUrl(input);
+          const method = (init?.method ?? "GET").toUpperCase();
+
+          if (url === "/api/sources" && method === "GET") {
+            return makeJsonResponse(state.sources);
+          }
+          if (url === "/api/sources/src_alpha" && method === "GET") {
+            return makeJsonResponse(state.details["src_alpha"]);
+          }
+          if (url.startsWith("/api/sources/src_alpha/change-events") && method === "GET") {
+            return makeJsonResponse(state.events["src_alpha"]!["__head__"]);
+          }
+          if (url.startsWith("/api/sources/src_alpha/records") && method === "GET") {
+            requestedRecordUrls.push(url);
+            const query = url.split("?")[1] ?? "";
+            const params = new URLSearchParams(query);
+            const cursor = params.get("cursor");
+            const limit = Number(params.get("limit") ?? "50");
+
+            if (cursor === "cur_page2") {
+              return makeJsonResponse(
+                makeRecordsResponse({
+                  records: next30,
+                  total_count: 250,
+                  next_cursor: "cur_page3",
+                }),
+              );
+            }
+            if (cursor === "cur_page3") {
+              return makeJsonResponse(
+                makeRecordsResponse({
+                  records: huge220.slice(80, 220),
+                  total_count: 250,
+                  next_cursor: "cur_page4",
+                }),
+              );
+            }
+            if (limit === 80) {
+              return makeJsonResponse(
+                makeRecordsResponse({
+                  records: first80,
+                  total_count: 250,
+                  next_cursor: "cur_page3",
+                }),
+              );
+            }
+            if (limit === 200) {
+              return makeJsonResponse(
+                makeRecordsResponse({
+                  records: huge220.slice(0, 200),
+                  total_count: 250,
+                  next_cursor: "cur_page4",
+                }),
+              );
+            }
+            return makeJsonResponse(
+              makeRecordsResponse({
+                records: first50,
+                total_count: 250,
+                next_cursor: "cur_page2",
+              }),
+            );
+          }
+
+          return makeJsonResponse({ detail: `Unhandled ${method} ${url}` }, 404);
+        },
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const sseSources: MockEventSource[] = [];
+      const { result } = renderHook(() =>
+        useSourceMonitor({
+          eventSourceFactory: (url) => {
+            const es = new MockEventSource(url);
+            sseSources.push(es);
+            return es;
+          },
+        }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      expect(result.current.records).toHaveLength(50);
+      expect(requestedRecordUrls).toEqual([
+        "/api/sources/src_alpha/records?status=all&limit=50",
+      ]);
+
+      // Load more -> 80 records loaded
+      await act(async () => {
+        await result.current.loadMoreRecords();
+        await flushMicrotasks();
+      });
+
+      expect(result.current.records).toHaveLength(80);
+      expect(requestedRecordUrls[1]).toBe(
+        "/api/sources/src_alpha/records?status=all&limit=50&cursor=cur_page2",
+      );
+
+      // SSE run.finished fires -> refresh MUST request limit=80 instead of resetting to 50
+      requestedRecordUrls.length = 0;
+      await act(async () => {
+        sseSources[0]?.emitSSE(makeRunFinishedEvent("src_alpha", "run_m1_01", "sse_m1_1"));
+        await flushMicrotasks();
+      });
+
+      expect(requestedRecordUrls).toEqual([
+        "/api/sources/src_alpha/records?status=all&limit=80",
+      ]);
+      expect(result.current.records).toHaveLength(80);
+
+      // Load even more so loaded count exceeds 200 (80 + 140 = 220)
+      await act(async () => {
+        await result.current.loadMoreRecords();
+        await flushMicrotasks();
+      });
+      expect(result.current.records).toHaveLength(220);
+
+      // Next SSE run.finished refresh MUST cap limit at 200
+      requestedRecordUrls.length = 0;
+      await act(async () => {
+        sseSources[0]?.emitSSE(makeRunFinishedEvent("src_alpha", "run_m1_02", "sse_m1_2"));
+        await flushMicrotasks();
+      });
+
+      expect(requestedRecordUrls).toEqual([
+        "/api/sources/src_alpha/records?status=all&limit=200",
+      ]);
+      expect(result.current.records).toHaveLength(200);
+    });
+
+    it("forwards SSE events (including analyst.completed and run.finished) via onSseEvent without opening duplicate connections", async () => {
+      const state = createTwoSourceBackend();
+      const { fetchMock } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const sseSources: MockEventSource[] = [];
+      const forwarded: SSEEvent[] = [];
+
+      const { rerender } = renderHook(
+        ({ onSseEvent }: { onSseEvent: (event: SSEEvent) => void }) =>
+          useSourceMonitor({
+            eventSourceFactory: (url) => {
+              const es = new MockEventSource(url);
+              sseSources.push(es);
+              return es;
+            },
+            onSseEvent,
+          }),
+        {
+          initialProps: {
+            onSseEvent: (evt: SSEEvent) => {
+              forwarded.push(evt);
+            },
+          },
+        },
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      // Re-rendering with a new callback identity must NOT reconnect EventSource
+      rerender({
+        onSseEvent: (evt: SSEEvent) => {
+          forwarded.push(evt);
+        },
+      });
+      expect(sseSources).toHaveLength(1);
+
+      const analystEvent: SSEEvent = {
+        v: 1,
+        event_id: "01JFA000000000000000000991",
+        ts: "2026-12-11T09:00:00Z",
+        radar_id: "rad_01",
+        source_id: "src_alpha",
+        run_id: "run_03",
+        type: "analyst.completed",
+        payload: {
+          brief_id: "brf_01",
+          alert_id: "alt_01",
+          status: "ok",
+          headline: "Burs tutarı güncellendi",
+          item_count: 1,
+          llm_calls: 1,
+          total_tokens: 510,
+        },
+      };
+
+      await act(async () => {
+        sseSources[0]?.emitSSE(analystEvent);
+        await flushMicrotasks();
+      });
+
+      expect(forwarded).toEqual([analystEvent]);
+      expect(sseSources).toHaveLength(1);
+    });
+
+    it("M1b m1: preserves loaded >50 changeEvents window on SSE refresh (capped at 200) and resets limits to 50 on selectSource", async () => {
+      const state = createTwoSourceBackend();
+      const makeEventRange = (start: number, count: number): ChangeEventDTO[] =>
+        Array.from({ length: count }, (_, idx) => {
+          const num = start + idx;
+          return makeChangeEvent({
+            event_id: `evt-${String(num).padStart(3, "0")}`,
+            record_key: `rec-${String(num).padStart(3, "0")}`,
+          });
+        });
+
+      const first50Events = makeEventRange(1, 50);
+      const next25Events = makeEventRange(51, 25);
+      const first75Events = [...first50Events, ...next25Events];
+      const more150Events = makeEventRange(76, 150);
+      const all225Events = [...first75Events, ...more150Events];
+
+      const requestedUrls: string[] = [];
+      const fetchMock = vi.fn<typeof fetch>(
+        async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+          const url = getRequestUrl(input);
+          const method = (init?.method ?? "GET").toUpperCase();
+          requestedUrls.push(`${method} ${url}`);
+
+          if (url === "/api/sources" && method === "GET") {
+            return makeJsonResponse(state.sources);
+          }
+          if (url === "/api/sources/src_alpha" && method === "GET") {
+            return makeJsonResponse(state.details["src_alpha"]);
+          }
+          if (url === "/api/sources/src_beta" && method === "GET") {
+            return makeJsonResponse(state.details["src_beta"]);
+          }
+          if (url.startsWith("/api/sources/src_alpha/records") && method === "GET") {
+            return makeJsonResponse(
+              makeRecordsResponse({
+                records: makeRecordRange(1, 60),
+                total_count: 60,
+                next_cursor: null,
+              }),
+            );
+          }
+          if (url.startsWith("/api/sources/src_beta/records") && method === "GET") {
+            return makeJsonResponse(state.records["src_beta"]!["__head__"]);
+          }
+          if (url.startsWith("/api/sources/src_beta/change-events") && method === "GET") {
+            return makeJsonResponse(state.events["src_beta"]!["__head__"]);
+          }
+          if (url.startsWith("/api/sources/src_alpha/change-events") && method === "GET") {
+            const params = new URLSearchParams(url.split("?")[1] ?? "");
+            const cursor = params.get("cursor");
+            const limit = Number(params.get("limit") ?? "50");
+
+            if (cursor === "evt_p2") {
+              return makeJsonResponse(
+                makeEventsResponse({
+                  events: next25Events,
+                  total_count: 250,
+                  next_cursor: "evt_p3",
+                }),
+              );
+            }
+            if (cursor === "evt_p3") {
+              return makeJsonResponse(
+                makeEventsResponse({
+                  events: more150Events,
+                  total_count: 250,
+                  next_cursor: "evt_p4",
+                }),
+              );
+            }
+            if (limit === 75) {
+              return makeJsonResponse(
+                makeEventsResponse({
+                  events: first75Events,
+                  total_count: 250,
+                  next_cursor: "evt_p3",
+                }),
+              );
+            }
+            if (limit === 200) {
+              return makeJsonResponse(
+                makeEventsResponse({
+                  events: all225Events.slice(0, 200),
+                  total_count: 250,
+                  next_cursor: "evt_p4",
+                }),
+              );
+            }
+            return makeJsonResponse(
+              makeEventsResponse({
+                events: first50Events,
+                total_count: 250,
+                next_cursor: "evt_p2",
+              }),
+            );
+          }
+
+          return makeJsonResponse({ detail: `Unhandled ${method} ${url}` }, 404);
+        },
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const sseSources: MockEventSource[] = [];
+      const { result } = renderHook(() =>
+        useSourceMonitor({
+          eventSourceFactory: (url) => {
+            const es = new MockEventSource(url);
+            sseSources.push(es);
+            return es;
+          },
+        }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      expect(result.current.changeEvents).toHaveLength(50);
+
+      // Load page 2 -> 75 changeEvents loaded
+      await act(async () => {
+        await result.current.loadMoreEvents();
+        await flushMicrotasks();
+      });
+      expect(result.current.changeEvents).toHaveLength(75);
+
+      // SSE run.finished -> refresh requests limit=75 for change-events
+      requestedUrls.length = 0;
+      await act(async () => {
+        sseSources[0]?.emitSSE(makeRunFinishedEvent("src_alpha", "run_ev_1", "sse_ev_1"));
+        await flushMicrotasks();
+      });
+      expect(requestedUrls).toContain(
+        "GET /api/sources/src_alpha/change-events?limit=75",
+      );
+
+      // Load page 3 -> 225 events loaded -> SSE refresh caps at limit=200
+      await act(async () => {
+        await result.current.loadMoreEvents();
+        await flushMicrotasks();
+      });
+      expect(result.current.changeEvents).toHaveLength(225);
+
+      requestedUrls.length = 0;
+      await act(async () => {
+        sseSources[0]?.emitSSE(makeRunFinishedEvent("src_alpha", "run_ev_2", "sse_ev_2"));
+        await flushMicrotasks();
+      });
+      expect(requestedUrls).toContain(
+        "GET /api/sources/src_alpha/change-events?limit=200",
+      );
+
+      // Switching source via selectSource MUST reset both records and change-events limit back to 50
+      requestedUrls.length = 0;
+      await act(async () => {
+        result.current.selectSource("src_beta");
+        await flushMicrotasks();
+      });
+      expect(requestedUrls).toEqual([
+        "GET /api/sources/src_beta",
+        "GET /api/sources/src_beta/records?status=all&limit=50",
+        "GET /api/sources/src_beta/change-events?limit=50",
+      ]);
     });
   });
 });

@@ -6,10 +6,16 @@ export interface IconProps {
 }
 
 interface IconSvgProps extends IconProps {
+  readonly strokeWidth?: number;
   readonly children: ReactNode;
 }
 
-function IconSvg({ className, size = 16, children }: IconSvgProps) {
+function IconSvg({
+  className,
+  size = 16,
+  strokeWidth = 1.75,
+  children,
+}: IconSvgProps) {
   const mergedClass =
     className !== undefined && className.trim().length > 0
       ? `i ${className.trim()}`
@@ -23,7 +29,7 @@ function IconSvg({ className, size = 16, children }: IconSvgProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.75}
+      strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -188,6 +194,72 @@ export function ShieldCheckIcon(props: IconProps) {
     <IconSvg {...props}>
       <path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3z" />
       <path d="M9 12.2l2 2 4-4.2" />
+    </IconSvg>
+  );
+}
+
+export function BellIcon(props: IconProps) {
+  return (
+    <IconSvg {...props} strokeWidth={1.5}>
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M10.3 21a2 2 0 0 0 3.4 0" />
+    </IconSvg>
+  );
+}
+
+export function RadarIcon(props: IconProps) {
+  return (
+    <IconSvg {...props} strokeWidth={1.5}>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="5" />
+      <circle cx="12" cy="12" r="1.5" />
+      <path d="M12 12l6.4-6.4" />
+    </IconSvg>
+  );
+}
+
+export function ThumbsUpIcon(props: IconProps) {
+  return (
+    <IconSvg {...props} strokeWidth={1.5}>
+      <path d="M7 10v11" />
+      <path d="M14.5 9V5.2a2.2 2.2 0 0 0-2.2-2.2l-3.8 7v11h8.8a2 2 0 0 0 2-1.7l1.2-7.3a2 2 0 0 0-2-2.3h-4z" />
+      <path d="M7 10H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3" />
+    </IconSvg>
+  );
+}
+
+export function ThumbsDownIcon(props: IconProps) {
+  return (
+    <IconSvg {...props} strokeWidth={1.5}>
+      <path d="M17 14V3" />
+      <path d="M9.5 15v3.8a2.2 2.2 0 0 0 2.2 2.2l3.8-7V3H6.7a2 2 0 0 0-2 1.7L3.5 12a2 2 0 0 0 2 2.3h4z" />
+      <path d="M17 14h3a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-3" />
+    </IconSvg>
+  );
+}
+
+export function SparklesIcon(props: IconProps) {
+  return (
+    <IconSvg {...props} strokeWidth={1.5}>
+      <path d="M12 3l1.8 4.9L19 9.5l-5.2 1.6L12 16l-1.8-4.9L5 9.5l5.2-1.6z" />
+      <path d="M19 15l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" />
+    </IconSvg>
+  );
+}
+
+export function PauseIcon(props: IconProps) {
+  return (
+    <IconSvg {...props} strokeWidth={1.5}>
+      <rect x="6" y="5" width="4" height="14" rx="1" />
+      <rect x="14" y="5" width="4" height="14" rx="1" />
+    </IconSvg>
+  );
+}
+
+export function PlayIcon(props: IconProps) {
+  return (
+    <IconSvg {...props} strokeWidth={1.5}>
+      <polygon points="7 5 19 12 7 19 7 5" />
     </IconSvg>
   );
 }

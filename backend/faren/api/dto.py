@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 import math
+import unicodedata
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
-from faren.radar.models import ChangeKind, GraduationState, HealthState, RunStatus
+from faren.radar.models import (
+    MAX_SCHEDULE_INTERVAL_S,
+    MIN_SCHEDULE_INTERVAL_S,
+    AlertSeverity,
+    BriefStatus,
+    ChangeKind,
+    FeedbackVote,
+    GraduationState,
+    HealthState,
+    RunStatus,
+)
 from faren.records.models import (
     DISALLOWED_KEY_FIELD_TYPES,
     Expectations,
@@ -15,8 +26,9 @@ from faren.records.models import (
     RecordStatus,
 )
 from faren.sources.models import MAX_SUMMARY_LENGTH
-from faren.storage.repositories import ExploreSessionState, ProbationOutcome
+from faren.storage.repositories import ExploreSessionState, ProbationOutcome, RadarStatus
 from faren.time import UtcDatetime
+from faren.urls import is_valid_http_url
 
 RunRowStatus = Literal[
     "running",
@@ -55,6 +67,39 @@ def _validate_unique_non_blank_fields(fields: list[str], *, label: str) -> list[
             raise ValueError(f"Duplicate field name {field_name!r} in {label}")
         seen.add(field_name)
     return fields
+
+
+def _has_control_or_newline(value: str) -> bool:
+    return any(
+        ch in ("\r", "\n")
+        or ord(ch) < 0x20
+        or 0x7F <= ord(ch) <= 0x9F
+        or unicodedata.category(ch) in {"Cc", "Zl", "Zp"}
+        for ch in value
+    )
+
+
+def _validate_optional_single_line_text(
+    value: str | None,
+    *,
+    field_name: str,
+    max_length: int,
+    blank_to_none: bool = False,
+) -> str | None:
+    if value is None:
+        return None
+    if _has_control_or_newline(value):
+        raise ValueError(f"{field_name} must be single-line and contain no control characters")
+    trimmed = value.strip()
+    if not trimmed:
+        if blank_to_none:
+            return None
+        raise ValueError(f"{field_name} must not be empty or whitespace-only")
+    if len(trimmed) > max_length:
+        raise ValueError(
+            f"{field_name} must be at most {max_length} characters (got {len(trimmed)})"
+        )
+    return trimmed
 
 
 class HealthResponse(BaseModel):
@@ -185,11 +230,28 @@ class SourceSummaryDTO(BaseModel):
     last_run_at: UtcDatetime | None = None
     last_healthy_at: UtcDatetime | None = None
     last_run_status: RunRowStatus | None = None
+    radar_id: str | None = None
+    schedule_enabled: bool = False
+    schedule_interval_s: int = Field(
+        default=1800,
+        ge=MIN_SCHEDULE_INTERVAL_S,
+        le=MAX_SCHEDULE_INTERVAL_S,
+    )
+    notify_on_gone: bool = False
+    next_run_at: UtcDatetime | None = None
+    consecutive_fetch_errors: int = Field(default=0, ge=0)
 
     @field_validator("source_id", "name", "seed_url")
     @classmethod
     def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
         return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("radar_id")
+    @classmethod
+    def _validate_radar_id(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "radar_id")
+        return value
 
     @field_validator(
         "active_spec_version",
@@ -197,6 +259,8 @@ class SourceSummaryDTO(BaseModel):
         "active_record_count",
         "probation_verified_runs",
         "probation_required_runs",
+        "schedule_interval_s",
+        "consecutive_fetch_errors",
         mode="before",
     )
     @classmethod
@@ -606,7 +670,495 @@ class ProbationStatusResponse(BaseModel):
         return _reject_bool_and_non_finite(value)
 
 
+class SourceScheduleUpdateRequest(BaseModel):
+    """Request payload for ``PATCH /api/sources/{source_id}/schedule``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schedule_enabled: bool | None = None
+    schedule_interval_s: int | None = Field(
+        default=None,
+        ge=MIN_SCHEDULE_INTERVAL_S,
+        le=MAX_SCHEDULE_INTERVAL_S,
+    )
+    notify_on_gone: bool | None = None
+    radar_id: str | None = None
+
+    @field_validator("schedule_interval_s", mode="before")
+    @classmethod
+    def _validate_interval_input(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+    @field_validator("radar_id")
+    @classmethod
+    def _validate_radar_id(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "radar_id")
+        return value
+
+    @model_validator(mode="after")
+    def _reject_explicit_null_non_nullable(self) -> SourceScheduleUpdateRequest:
+        for field_name in ("schedule_enabled", "schedule_interval_s", "notify_on_gone"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class BriefItemScoreDTO(BaseModel):
+    """Host-verified scored change item inside a ``BriefDTO``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(..., min_length=1)
+    record_key: str = Field(..., min_length=1)
+    event_id: str | None = None
+    title: str = Field(..., min_length=1)
+    priority: AlertSeverity
+    score: float = Field(..., ge=0.0, le=1.0, allow_inf_nan=False)
+    reason: str = Field(..., min_length=1)
+    url: str | None = None
+
+    @field_validator("score", mode="before")
+    @classmethod
+    def _validate_score(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+    @field_validator("source_id", "record_key", "title", "reason")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("event_id")
+    @classmethod
+    def _validate_event_id(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "event_id")
+        return value
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, value: str | None) -> str | None:
+        if value is not None and not is_valid_http_url(value):
+            raise ValueError(f"BriefItemScoreDTO url must be http:// or https://: {value!r}")
+        return value
+
+
+class BriefDTO(BaseModel):
+    """Synthesized Analyst or host-fallback change brief returned by ``GET /api/briefs``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    brief_id: str = Field(..., min_length=1)
+    radar_id: str | None = None
+    source_id: str | None = None
+    run_id: str | None = None
+    status: BriefStatus
+    headline: str = ""
+    summary: str = ""
+    items: list[BriefItemScoreDTO] = Field(default=[])
+    source_ids: list[str] = Field(default=[])
+    change_event_ids: list[str] = Field(default=[])
+    model_used: str | None = None
+    llm_calls: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    probation_badge: str | None = None
+    created_at: UtcDatetime
+
+    @field_validator("brief_id")
+    @classmethod
+    def _validate_brief_id(cls, value: str) -> str:
+        return _require_non_blank(value, "brief_id")
+
+    @field_validator("radar_id", "source_id", "run_id", "model_used", "probation_badge")
+    @classmethod
+    def _validate_optional_non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+    @field_validator("source_ids", "change_event_ids")
+    @classmethod
+    def _validate_id_lists(cls, values: list[str], info: ValidationInfo) -> list[str]:
+        field_name = info.field_name or "identifier"
+        for item in values:
+            _require_non_blank(item, f"{field_name} item")
+        return values
+
+    @field_validator("llm_calls", "total_tokens", mode="before")
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class BriefsListResponse(BaseModel):
+    """Cursor-paginated briefs list returned by ``GET /api/briefs`` (D4)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[BriefDTO]
+    next_cursor: str | None = None
+
+    @field_validator("next_cursor")
+    @classmethod
+    def _validate_next_cursor(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "next_cursor")
+        return value
+
+
+class RadarSummaryDTO(BaseModel):
+    """Summary projection of a multi-source Radar returned by ``GET /api/radars``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    radar_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    status: RadarStatus = "active"
+    enabled: bool = True
+    member_count: int = Field(default=0, ge=0)
+    unread_alert_count: int = Field(default=0, ge=0)
+    latest_brief_at: UtcDatetime | None = None
+    latest_brief_headline: str | None = None
+    batch_running: bool = False
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @field_validator("radar_id", "name")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("member_count", "unread_alert_count", mode="before")
+    @classmethod
+    def _validate_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+    @model_validator(mode="after")
+    def _validate_consistency(self) -> RadarSummaryDTO:
+        if self.updated_at < self.created_at:
+            raise ValueError("updated_at must be greater than or equal to created_at")
+        if self.enabled != (self.status == "active"):
+            raise ValueError("enabled must match status == 'active'")
+        return self
+
+
+class RadarDetailDTO(RadarSummaryDTO):
+    """Detailed Radar projection returned by ``GET /api/radars/{radar_id}``."""
+
+    sources: list[SourceSummaryDTO] = Field(default=[])
+    recent_briefs: list[BriefDTO] = Field(default=[])
+
+
+class RadarsListResponse(BaseModel):
+    """Collection payload returned by ``GET /api/radars``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    radars: list[RadarSummaryDTO]
+
+
+class RadarCreateRequest(BaseModel):
+    """Request payload for ``POST /api/radars``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    source_ids: list[str] = Field(default=[])
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        if _has_control_or_newline(value):
+            raise ValueError("name must be single-line and contain no control characters")
+        trimmed = _require_non_blank(value, "name").strip()
+        if len(trimmed) > 120:
+            raise ValueError("name must be at most 120 characters")
+        return trimmed
+
+    @field_validator("description")
+    @classmethod
+    def _validate_description(cls, value: str) -> str:
+        trimmed = value.strip()
+        if len(trimmed) > 500:
+            raise ValueError("description must be at most 500 characters")
+        return trimmed
+
+    @field_validator("source_ids")
+    @classmethod
+    def _validate_source_ids(cls, fields: list[str]) -> list[str]:
+        return _validate_unique_non_blank_fields(fields, label="source_ids")
+
+
+class RadarUpdateRequest(BaseModel):
+    """Request payload for ``PATCH /api/radars/{radar_id}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    status: RadarStatus | None = None
+    enabled: bool | None = None
+    source_ids: list[str] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if _has_control_or_newline(value):
+            raise ValueError("name must be single-line and contain no control characters")
+        trimmed = _require_non_blank(value, "name").strip()
+        if len(trimmed) > 120:
+            raise ValueError("name must be at most 120 characters")
+        return trimmed
+
+    @field_validator("description")
+    @classmethod
+    def _validate_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if len(trimmed) > 500:
+            raise ValueError("description must be at most 500 characters")
+        return trimmed
+
+    @field_validator("source_ids")
+    @classmethod
+    def _validate_source_ids(cls, fields: list[str] | None) -> list[str] | None:
+        if fields is None:
+            return None
+        return _validate_unique_non_blank_fields(fields, label="source_ids")
+
+    @model_validator(mode="after")
+    def _validate_patch_fields(self) -> RadarUpdateRequest:
+        for field_name in ("name", "description", "status", "enabled", "source_ids"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        if self.status is not None and self.enabled is not None:
+            if self.enabled != (self.status == "active"):
+                raise ValueError("status and enabled disagree; provide matching values or only one")
+        return self
+
+
+class RadarBatchRunRequest(BaseModel):
+    """Request payload for ``POST /api/radars/{radar_id}/run`` (accepts ``{}``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class RadarBatchStartResponse(BaseModel):
+    """Accepted response payload returned by ``POST /api/radars/{radar_id}/run`` (HTTP 202)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    radar_id: str = Field(..., min_length=1)
+    status: Literal["accepted"] = "accepted"
+    accepted_source_ids: list[str] = Field(default=[])
+    skipped_source_ids: list[str] = Field(default=[])
+    started_at: UtcDatetime
+
+    @field_validator("radar_id")
+    @classmethod
+    def _validate_radar_id(cls, value: str) -> str:
+        return _require_non_blank(value, "radar_id")
+
+    @field_validator("accepted_source_ids", "skipped_source_ids")
+    @classmethod
+    def _validate_id_lists(cls, fields: list[str], info: ValidationInfo) -> list[str]:
+        return _validate_unique_non_blank_fields(fields, label=info.field_name or "source_ids")
+
+
+class AlertLinkDTO(BaseModel):
+    """Host-verified clickable record link attached to a Web alert."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    label: str = Field(..., min_length=1, max_length=160)
+    url: str = Field(..., min_length=1)
+    source_id: str = Field(..., min_length=1)
+    record_key: str = Field(..., min_length=1)
+
+    @field_validator("label", "source_id", "record_key")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        if not is_valid_http_url(value):
+            raise ValueError(f"AlertLinkDTO url must be http:// or https://: {value!r}")
+        return value
+
+
+class AlertDTO(BaseModel):
+    """Host-templated Web alert returned by ``GET /api/alerts`` and ``POST /api/alerts/{id}/read``."""  # noqa: E501
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    alert_id: str = Field(..., min_length=1)
+    brief_id: str | None = None
+    radar_id: str | None = None
+    source_id: str | None = None
+    run_id: str | None = None
+    severity: AlertSeverity
+    title: str = Field(..., min_length=1)
+    body: str = Field(..., min_length=1)
+    links: list[AlertLinkDTO] = Field(default=[])
+    probation_badge: str | None = None
+    read_at: UtcDatetime | None = None
+    created_at: UtcDatetime
+
+    @field_validator("alert_id", "title", "body")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("brief_id", "radar_id", "source_id", "run_id", "probation_badge")
+    @classmethod
+    def _validate_optional_non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+
+class AlertsListResponse(BaseModel):
+    """Cursor-paginated alerts page returned by ``GET /api/alerts`` (D4)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[AlertDTO]
+    unread_count: int = Field(..., ge=0)
+    next_cursor: str | None = None
+
+    @field_validator("unread_count", mode="before")
+    @classmethod
+    def _validate_unread_count(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+    @field_validator("next_cursor")
+    @classmethod
+    def _validate_next_cursor(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "next_cursor")
+        return value
+
+
+class AlertReadRequest(BaseModel):
+    """Request payload for ``POST /api/alerts/{alert_id}/read`` (accepts ``{}``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class AlertReadAllRequest(BaseModel):
+    """Request payload for ``POST /api/alerts/read-all`` (accepts ``{}``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class AlertsReadAllResponse(BaseModel):
+    """Result payload returned by ``POST /api/alerts/read-all``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    updated_count: int = Field(..., ge=0)
+    unread_count: int = Field(..., ge=0)
+
+    @field_validator("updated_count", "unread_count", mode="before")
+    @classmethod
+    def _validate_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class FeedbackDTO(BaseModel):
+    """Persisted relevance vote and optional note returned by ``/api/feedback``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    feedback_id: str = Field(..., min_length=1)
+    source_id: str = Field(..., min_length=1)
+    record_key: str = Field(..., min_length=1)
+    event_id: str | None = None
+    brief_id: str | None = None
+    vote: FeedbackVote
+    note: str | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @field_validator("feedback_id", "source_id", "record_key")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("event_id", "brief_id")
+    @classmethod
+    def _validate_optional_ids(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_timestamps(self) -> FeedbackDTO:
+        if self.updated_at < self.created_at:
+            raise ValueError("updated_at must be greater than or equal to created_at")
+        return self
+
+
+class FeedbackCreateRequest(BaseModel):
+    """Request payload for ``POST /api/feedback`` (upsert on ``(source_id, record_key)``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(..., min_length=1)
+    record_key: str = Field(..., min_length=1)
+    vote: FeedbackVote
+    note: str | None = Field(default=None, max_length=280)
+    event_id: str | None = None
+    brief_id: str | None = None
+
+    @field_validator("source_id", "record_key")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("event_id", "brief_id")
+    @classmethod
+    def _validate_optional_ids(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+    @field_validator("note")
+    @classmethod
+    def _validate_note(cls, value: str | None) -> str | None:
+        return _validate_optional_single_line_text(
+            value,
+            field_name="note",
+            max_length=280,
+            blank_to_none=True,
+        )
+
+
+class FeedbackListResponse(BaseModel):
+    """Collection payload returned by ``GET /api/feedback``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[FeedbackDTO]
+
+
 __all__ = [
+    "AlertDTO",
+    "AlertLinkDTO",
+    "AlertReadAllRequest",
+    "AlertReadRequest",
+    "AlertsListResponse",
+    "AlertsReadAllResponse",
+    "BriefDTO",
+    "BriefItemScoreDTO",
+    "BriefsListResponse",
     "CanaryDiffRowDTO",
     "CanaryDiffStatus",
     "ChangeEventDTO",
@@ -620,10 +1172,20 @@ __all__ = [
     "ExploreStartRequest",
     "ExploreStartResponse",
     "ExtractorKind",
+    "FeedbackCreateRequest",
+    "FeedbackDTO",
+    "FeedbackListResponse",
     "HealthResponse",
     "LatestRunSummaryDTO",
     "ProbationStatusResponse",
     "ProbationVerificationDTO",
+    "RadarBatchRunRequest",
+    "RadarBatchStartResponse",
+    "RadarCreateRequest",
+    "RadarDetailDTO",
+    "RadarSummaryDTO",
+    "RadarUpdateRequest",
+    "RadarsListResponse",
     "ReExploreRequest",
     "RecordDTO",
     "RecordsListResponse",
@@ -634,5 +1196,6 @@ __all__ = [
     "RunTriggerResponse",
     "SandboxImagePinSource",
     "SourceDetailDTO",
+    "SourceScheduleUpdateRequest",
     "SourceSummaryDTO",
 ]

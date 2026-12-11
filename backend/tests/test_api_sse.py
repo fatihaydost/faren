@@ -20,10 +20,12 @@ from faren.__main__ import _FarenUvicornServer
 from faren.api.app import create_app
 from faren.api.sse import EventBus, format_sse_frame
 from faren.events import (
+    AnalystCompletedEvent,
     DiffComputedEvent,
     EventPublisher,
     SSEEvent,
     SystemHeartbeatEvent,
+    make_analyst_completed_event,
     make_diff_computed_event,
     make_extract_completed_event,
     make_fetch_completed_event,
@@ -280,6 +282,55 @@ async def test_sse_endpoint_filters_by_radar_id_and_accepts_last_event_id_live_o
             assert received.event_id != pre_connect_event.event_id
             assert received.radar_id == "rad_1"
             assert received.payload.new_count == 2
+
+            # M3: analyst.completed events honor ?radar_id=... filtering as well.
+            other_analyst = make_analyst_completed_event(
+                brief_id="brf_other",
+                alert_id="alt_other",
+                status="ok",
+                headline="Diğer radar özeti",
+                item_count=1,
+                llm_calls=1,
+                total_tokens=90,
+                radar_id="rad_2",
+                source_id=None,
+                run_id=None,
+            )
+            standalone_analyst = make_analyst_completed_event(
+                brief_id="brf_solo",
+                alert_id="alt_solo",
+                status="fallback_host",
+                headline="Bağımsız kaynak özeti",
+                item_count=1,
+                radar_id=None,
+                source_id="src_solo",
+                run_id="run_solo",
+            )
+            target_analyst = make_analyst_completed_event(
+                brief_id="brf_rad1",
+                alert_id="alt_rad1",
+                status="ok",
+                headline="Radar 1 değişikliği",
+                item_count=2,
+                llm_calls=1,
+                total_tokens=140,
+                radar_id="rad_1",
+                source_id=None,
+                run_id=None,
+            )
+            assert bus.publish(other_analyst) == 0
+            assert bus.publish(standalone_analyst) == 0
+            assert bus.publish(target_analyst) == 1
+
+            analyst_frames = await _read_sse_frames(lines_iter, count=1, timeout_s=3.0)
+            received_analyst = parse_sse_event(analyst_frames[0]["data"])
+            assert isinstance(received_analyst, AnalystCompletedEvent)
+            assert analyst_frames[0]["event"] == "analyst.completed"
+            assert received_analyst.radar_id == "rad_1"
+            assert received_analyst.payload.brief_id == "brf_rad1"
+            assert received_analyst.payload.alert_id == "alt_rad1"
+            assert received_analyst.payload.status == "ok"
+            assert received_analyst.payload.item_count == 2
 
 
 async def test_sse_disconnect_cleans_up_subscriber_with_zero_leak(tmp_path: Path) -> None:

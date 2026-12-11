@@ -52,6 +52,7 @@ from faren.storage.db import Database
 from faren.storage.repositories import (
     ExploreSessionRepository,
     ExploreSessionRow,
+    FeedbackRepository,
     RecordRepository,
     SnapshotRepository,
     SourceRepository,
@@ -999,13 +1000,16 @@ class ExploreService:
                     "updated_at": _effective_ts(now, source.created_at, source.updated_at),
                 }
                 if session.confirm_schema_reset:
-                    # Explicit baseline reset: clear records & health while keeping change_events.
+                    # Explicit baseline reset: clear records, stale feedback (D5), and
+                    # last_run_at/last_healthy_at (m10) while keeping change_events history intact.
                     RecordRepository.delete_all_for_source(conn, source.source_id)
+                    FeedbackRepository.delete_for_source(conn, source.source_id)
                     source_updates.update(
                         {
                             "baseline_established": False,
                             "consecutive_suspect_runs": 0,
                             "health_state": "healthy",
+                            "last_run_at": None,
                             "last_healthy_at": None,
                             "last_healthy_bundle_id": None,
                         }

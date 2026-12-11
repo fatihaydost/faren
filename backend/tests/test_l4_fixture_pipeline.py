@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -56,6 +56,7 @@ from faren.testing.forbidden_llm import ForbiddenLLM
 _STARTUP_TIMEOUT_S: float = 5.0
 _SHUTDOWN_TIMEOUT_S: float = 5.0
 _SSE_TIMEOUT_S: float = 5.0
+_UNSET: object = object()
 
 
 class _NoSignalFarenServer(_FarenUvicornServer):
@@ -89,6 +90,7 @@ async def start_faren_server(
     fetch_policy: FetchPolicy | Callable[[int], FetchPolicy],
     snapshot_dir: Path | None = None,
     heartbeat_interval_s: float = 5.0,
+    analyst_llm: Any = _UNSET,
 ) -> AsyncIterator[FarenServerHandle]:
     """Serve Faren's real FastAPI app on a pre-bound ephemeral loopback TCP socket (C2).
 
@@ -104,14 +106,17 @@ async def start_faren_server(
         sock.listen(128)
         actual_port = int(sock.getsockname()[1])
         resolved_policy = fetch_policy(actual_port) if callable(fetch_policy) else fetch_policy
-        app = create_app(
-            db_path=db_path,
-            bind_port=actual_port,
-            fetch_policy=resolved_policy,
-            snapshot_dir=snapshot_dir,
-            llm=ForbiddenLLM(),
-            heartbeat_interval_s=heartbeat_interval_s,
-        )
+        app_kwargs: dict[str, Any] = {
+            "db_path": db_path,
+            "bind_port": actual_port,
+            "fetch_policy": resolved_policy,
+            "snapshot_dir": snapshot_dir,
+            "llm": ForbiddenLLM(),
+            "heartbeat_interval_s": heartbeat_interval_s,
+        }
+        if analyst_llm is not _UNSET:
+            app_kwargs["analyst_llm"] = analyst_llm
+        app = create_app(**app_kwargs)
     except Exception:
         sock.close()
         raise
@@ -453,6 +458,7 @@ async def test_l4_baseline_and_v1_to_v2_live_diff_and_sse(tmp_path: Path) -> Non
                 db_path=db_path,
                 fetch_policy=policy,
                 snapshot_dir=snapshot_dir,
+                analyst_llm=None,
             ) as faren,
             httpx.AsyncClient(trust_env=False, timeout=5.0) as client,
             _open_live_sse(faren.base_url) as sse,
@@ -607,7 +613,8 @@ async def test_l4_baseline_and_v1_to_v2_live_diff_and_sse(tmp_path: Path) -> Non
             assert v2_run.health_state == "healthy"
             assert v2_run.is_stale is False
 
-            v2_sse_events = sse.domain_events_for_run(v2_run.run_id)
+            v2_all_sse_events = sse.domain_events_for_run(v2_run.run_id)
+            v2_sse_events = [evt for evt in v2_all_sse_events if evt.type != "analyst.completed"]
             assert [evt.type for evt in v2_sse_events] == [
                 "run.started",
                 "fetch.completed",
@@ -615,6 +622,12 @@ async def test_l4_baseline_and_v1_to_v2_live_diff_and_sse(tmp_path: Path) -> Non
                 "diff.computed",
                 "run.finished",
             ]
+            # Async M3 analyst.completed (if already arrived) must trail run.finished with 0 LLM.
+            for async_evt in v2_all_sse_events[len(v2_sse_events) :]:
+                assert async_evt.type == "analyst.completed"
+                assert async_evt.payload.status == "fallback_host"
+                assert async_evt.payload.llm_calls == 0
+                assert async_evt.payload.total_tokens == 0
             assert all(evt.source_id == source_id for evt in v2_sse_events)
             assert all(evt.run_id == v2_run.run_id for evt in v2_sse_events)
 

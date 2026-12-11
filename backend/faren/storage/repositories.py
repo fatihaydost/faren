@@ -13,10 +13,12 @@ import json
 import math
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Literal, cast
+from datetime import UTC, date, datetime, timedelta
+from enum import Enum
+from typing import Any, Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
@@ -56,6 +58,10 @@ ProbationOutcome = Literal[
     "failed",
 ]
 RecordStatusFilter = Literal["all", "active", "gone"]
+RadarStatus = Literal["active", "paused"]
+BriefStatus = Literal["pending", "ok", "fallback_host"]
+AlertSeverity = Literal["high", "medium", "low"]
+FeedbackVote = Literal["up", "down"]
 
 DEFAULT_STALE_RUN_ERROR_MESSAGE: str = (
     "Run interrupted by unexpected process termination before completion"
@@ -66,12 +72,48 @@ DEFAULT_STALE_EXPLORE_FAILURE_REASON: str = (
 
 _CHANGE_EVENT_CURSOR_VERSION: int = 1
 _RECORD_CURSOR_VERSION: int = 2
+_RADAR_BRIEF_CURSOR_VERSION: int = 1
+_ALERT_CURSOR_VERSION: int = 1
 _MAX_CURSOR_LENGTH: int = 8192
+_MAX_PAGE_LIMIT: int = 200
+_MAX_RADAR_NAME_LENGTH: int = 120
+_MAX_RADAR_DESCRIPTION_LENGTH: int = 500
+_MAX_FEEDBACK_NOTE_LENGTH: int = 280
 _BASE64URL_UNPADDED_RE: re.Pattern[str] = re.compile(r"[A-Za-z0-9_-]+")
+_ISO_DAY_RE: re.Pattern[str] = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 _DELETE_CHUNK_SIZE: int = 500
 _VALID_EXPLORE_SESSION_STATES: frozenset[str] = frozenset(
     {"running", "awaiting_approval", "approved", "rejected", "failed"}
 )
+_SOURCE_SELECT_COLUMNS: str = (
+    "source_id, name, seed_url, active_spec_version, graduation_state, health_state, "
+    "baseline_established, consecutive_suspect_runs, schema_locked, "
+    "probation_verified_runs, probation_required_runs, last_healthy_bundle_id, "
+    "last_run_at, last_healthy_at, created_at, updated_at, "
+    "radar_id, schedule_enabled, schedule_interval_s, next_run_at, "
+    "consecutive_fetch_errors, notify_on_gone"
+)
+_RADAR_BRIEF_SELECT_COLUMNS: str = (
+    "brief_id, radar_id, source_id, run_id, headline, summary, items_json, "
+    "source_ids_json, change_event_ids_json, analyst_model, llm_calls, "
+    "total_tokens, status, created_at"
+)
+_ALERT_SELECT_COLUMNS: str = (
+    "alert_id, brief_id, radar_id, source_id, run_id, severity, title, body, "
+    "links_json, probation_badge, read_at, created_at"
+)
+_FEEDBACK_SELECT_COLUMNS: str = (
+    "feedback_id, source_id, record_key, event_id, brief_id, vote, note, created_at, updated_at"
+)
+
+
+class _UnsetType(Enum):
+    """Sentinel type distinguishing omitted nullable parameters from explicit ``None``."""
+
+    UNSET = "UNSET"
+
+
+_UNSET: Final = _UnsetType.UNSET
 
 
 class InvalidCursorError(ValueError):
@@ -96,6 +138,60 @@ def _validate_positive_limit(limit: int) -> int:
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise ValueError(f"limit must be a positive integer, got {limit!r}")
     return limit
+
+
+def _validate_bounded_limit(limit: int, *, max_limit: int = _MAX_PAGE_LIMIT) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not (1 <= limit <= max_limit):
+        raise ValueError(f"limit must be an integer between 1 and {max_limit}, got {limit!r}")
+    return limit
+
+
+def _validate_non_negative_int(value: Any, field_name: str) -> int:
+    _reject_bool_and_non_finite(value)
+    if not isinstance(value, int) or value < 0:
+        raise ValueError(f"{field_name} must be a non-negative integer, got {value!r}")
+    return value
+
+
+def _validate_positive_int(value: Any, field_name: str) -> int:
+    _reject_bool_and_non_finite(value)
+    if not isinstance(value, int) or value < 1:
+        raise ValueError(f"{field_name} must be an integer >= 1, got {value!r}")
+    return value
+
+
+def _validate_single_line_optional_note(
+    value: str | None,
+    *,
+    max_length: int = _MAX_FEEDBACK_NOTE_LENGTH,
+) -> str | None:
+    if value is None:
+        return None
+    if any(
+        ch in ("\r", "\n")
+        or ord(ch) < 0x20
+        or 0x7F <= ord(ch) <= 0x9F
+        or unicodedata.category(ch) in {"Cc", "Zl", "Zp"}
+        for ch in value
+    ):
+        raise ValueError("note must be single-line and contain no control characters")
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if len(trimmed) > max_length:
+        raise ValueError(f"note must be at most {max_length} characters (got {len(trimmed)})")
+    return trimmed
+
+
+def _parse_utc_day_bounds(day_utc: str) -> tuple[str, str]:
+    if not isinstance(day_utc, str) or _ISO_DAY_RE.fullmatch(day_utc) is None:
+        raise ValueError(f"day_utc must be strictly YYYY-MM-DD, got {day_utc!r}")
+    try:
+        parsed = date.fromisoformat(day_utc)
+    except ValueError as exc:
+        raise ValueError(f"day_utc is not a valid calendar date: {day_utc!r}") from exc
+    next_day = parsed + timedelta(days=1)
+    return f"{day_utc}T00:00:00.000000Z", f"{next_day.isoformat()}T00:00:00.000000Z"
 
 
 def _encode_cursor_payload(payload: dict[str, Any]) -> str:
@@ -183,6 +279,70 @@ def decode_change_event_cursor(cursor: str) -> tuple[datetime, str]:
     return parsed_dt, event_id
 
 
+def encode_radar_brief_cursor(*, created_at: datetime, brief_id: str) -> str:
+    """Encode an opaque base64url cursor for ``RadarBriefRepository.list_page``."""
+    _require_non_blank(brief_id, "brief_id")
+    created_at_utc = format_sqlite_utc(created_at)
+    return _encode_cursor_payload(
+        {
+            "v": _RADAR_BRIEF_CURSOR_VERSION,
+            "t": "radar_briefs",
+            "c": created_at_utc,
+            "b": brief_id,
+        }
+    )
+
+
+def decode_radar_brief_cursor(cursor: str) -> tuple[datetime, str]:
+    """Decode and validate an opaque ``radar_briefs`` cursor into ``(created_at, brief_id)``."""
+    payload = _decode_cursor_payload(cursor, expected_version=_RADAR_BRIEF_CURSOR_VERSION)
+    if set(payload.keys()) != {"v", "t", "c", "b"} or payload.get("t") != "radar_briefs":
+        raise InvalidCursorError("Cursor is not a valid radar_briefs pagination cursor")
+    created_raw = payload.get("c")
+    brief_id = payload.get("b")
+    if not isinstance(created_raw, str) or not isinstance(brief_id, str) or not brief_id.strip():
+        raise InvalidCursorError("Radar briefs cursor fields must be non-blank strings")
+    try:
+        parsed_dt = parse_sqlite_utc(created_raw)
+    except (TypeError, ValueError) as exc:
+        raise InvalidCursorError("Radar briefs cursor timestamp is invalid") from exc
+    if format_sqlite_utc(parsed_dt) != created_raw:
+        raise InvalidCursorError("Radar briefs cursor timestamp must be canonical UTC")
+    return parsed_dt, brief_id
+
+
+def encode_alert_cursor(*, created_at: datetime, alert_id: str) -> str:
+    """Encode an opaque base64url cursor for ``AlertRepository.list_page``."""
+    _require_non_blank(alert_id, "alert_id")
+    created_at_utc = format_sqlite_utc(created_at)
+    return _encode_cursor_payload(
+        {
+            "v": _ALERT_CURSOR_VERSION,
+            "t": "alerts",
+            "c": created_at_utc,
+            "a": alert_id,
+        }
+    )
+
+
+def decode_alert_cursor(cursor: str) -> tuple[datetime, str]:
+    """Decode and validate an opaque ``alerts`` cursor into ``(created_at, alert_id)``."""
+    payload = _decode_cursor_payload(cursor, expected_version=_ALERT_CURSOR_VERSION)
+    if set(payload.keys()) != {"v", "t", "c", "a"} or payload.get("t") != "alerts":
+        raise InvalidCursorError("Cursor is not a valid alerts pagination cursor")
+    created_raw = payload.get("c")
+    alert_id = payload.get("a")
+    if not isinstance(created_raw, str) or not isinstance(alert_id, str) or not alert_id.strip():
+        raise InvalidCursorError("Alerts cursor fields must be non-blank strings")
+    try:
+        parsed_dt = parse_sqlite_utc(created_raw)
+    except (TypeError, ValueError) as exc:
+        raise InvalidCursorError("Alerts cursor timestamp is invalid") from exc
+    if format_sqlite_utc(parsed_dt) != created_raw:
+        raise InvalidCursorError("Alerts cursor timestamp must be canonical UTC")
+    return parsed_dt, alert_id
+
+
 def _dumps_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
@@ -206,6 +366,12 @@ class SourceRow(BaseModel):
     last_healthy_bundle_id: str | None = None
     last_run_at: UtcDatetime | None = None
     last_healthy_at: UtcDatetime | None = None
+    radar_id: str | None = None
+    schedule_enabled: bool = False
+    schedule_interval_s: int = Field(default=1800, ge=60, le=86400)
+    next_run_at: UtcDatetime | None = None
+    consecutive_fetch_errors: int = Field(default=0, ge=0)
+    notify_on_gone: bool = False
     created_at: UtcDatetime
     updated_at: UtcDatetime
 
@@ -221,11 +387,13 @@ class SourceRow(BaseModel):
             raise ValueError(f"seed_url {value!r} must be an absolute http:// or https:// URL")
         return value
 
-    @field_validator("last_healthy_bundle_id")
+    @field_validator("last_healthy_bundle_id", "radar_id")
     @classmethod
-    def _validate_optional_bundle_id(cls, value: str | None) -> str | None:
+    def _validate_optional_non_blank_ids(
+        cls, value: str | None, info: ValidationInfo
+    ) -> str | None:
         if value is not None:
-            return _require_non_blank(value, "last_healthy_bundle_id")
+            return _require_non_blank(value, info.field_name or "value")
         return value
 
     @field_validator(
@@ -233,6 +401,8 @@ class SourceRow(BaseModel):
         "consecutive_suspect_runs",
         "probation_verified_runs",
         "probation_required_runs",
+        "schedule_interval_s",
+        "consecutive_fetch_errors",
         mode="before",
     )
     @classmethod
@@ -551,6 +721,174 @@ class ProbationVerificationRow(BaseModel):
         return _reject_bool_and_non_finite(value)
 
 
+class RadarRow(BaseModel):
+    """Persisted representation of a row in the ``radars`` table."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    radar_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1, max_length=_MAX_RADAR_NAME_LENGTH)
+    description: str = Field(default="", max_length=_MAX_RADAR_DESCRIPTION_LENGTH)
+    status: RadarStatus = "active"
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @field_validator("radar_id", "name")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @model_validator(mode="after")
+    def _validate_timestamps(self) -> RadarRow:
+        if self.updated_at < self.created_at:
+            raise ValueError("updated_at must be greater than or equal to created_at")
+        return self
+
+
+class RadarStats(BaseModel):
+    """Server-computed per-Radar member count, unread alerts, and latest finalized brief."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    member_count: int = Field(default=0, ge=0)
+    unread_alert_count: int = Field(default=0, ge=0)
+    latest_brief_at: UtcDatetime | None = None
+    latest_brief_headline: str | None = None
+
+    @field_validator("member_count", "unread_alert_count", mode="before")
+    @classmethod
+    def _validate_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class RadarBriefRow(BaseModel):
+    """Persisted representation of a row in the ``radar_briefs`` table."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    brief_id: str = Field(..., min_length=1)
+    radar_id: str | None = None
+    source_id: str | None = None
+    run_id: str | None = None
+    headline: str = ""
+    summary: str = ""
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    source_ids: list[str] = Field(default_factory=list)
+    change_event_ids: list[str] = Field(default_factory=list)
+    analyst_model: str | None = None
+    llm_calls: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    status: BriefStatus = "pending"
+    created_at: UtcDatetime
+
+    @field_validator("brief_id")
+    @classmethod
+    def _validate_brief_id(cls, value: str) -> str:
+        return _require_non_blank(value, "brief_id")
+
+    @field_validator("radar_id", "source_id", "run_id", "analyst_model")
+    @classmethod
+    def _validate_optional_non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+    @field_validator("source_ids", "change_event_ids")
+    @classmethod
+    def _validate_id_lists(cls, values: list[str], info: ValidationInfo) -> list[str]:
+        field_name = info.field_name or "identifier"
+        for item in values:
+            _require_non_blank(item, f"{field_name} item")
+        return values
+
+    @field_validator("llm_calls", "total_tokens", mode="before")
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+    @model_validator(mode="after")
+    def _validate_scope(self) -> RadarBriefRow:
+        if self.radar_id is None and self.source_id is None:
+            raise ValueError("RadarBriefRow requires at least one of radar_id or source_id")
+        return self
+
+
+class AlertRow(BaseModel):
+    """Persisted representation of a row in the ``alerts`` table."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    alert_id: str = Field(..., min_length=1)
+    brief_id: str | None = None
+    radar_id: str | None = None
+    source_id: str | None = None
+    run_id: str | None = None
+    severity: AlertSeverity
+    title: str = Field(..., min_length=1)
+    body: str = Field(..., min_length=1)
+    links: list[dict[str, Any]] = Field(default_factory=list)
+    probation_badge: str | None = None
+    read_at: UtcDatetime | None = None
+    created_at: UtcDatetime
+
+    @field_validator("alert_id", "title", "body")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("brief_id", "radar_id", "source_id", "run_id", "probation_badge")
+    @classmethod
+    def _validate_optional_non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_scope(self) -> AlertRow:
+        if self.radar_id is None and self.source_id is None:
+            raise ValueError("AlertRow requires at least one of radar_id or source_id")
+        return self
+
+
+class FeedbackRow(BaseModel):
+    """Persisted representation of a row in the ``feedback`` table."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    feedback_id: str = Field(..., min_length=1)
+    source_id: str = Field(..., min_length=1)
+    record_key: str = Field(..., min_length=1)
+    event_id: str | None = None
+    brief_id: str | None = None
+    vote: FeedbackVote
+    note: str | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @field_validator("feedback_id", "source_id", "record_key")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("event_id", "brief_id")
+    @classmethod
+    def _validate_optional_ids(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+    @field_validator("note")
+    @classmethod
+    def _validate_note(cls, value: str | None) -> str | None:
+        return _validate_single_line_optional_note(value, max_length=_MAX_FEEDBACK_NOTE_LENGTH)
+
+    @model_validator(mode="after")
+    def _validate_timestamps(self) -> FeedbackRow:
+        if self.updated_at < self.created_at:
+            raise ValueError("updated_at must be greater than or equal to created_at")
+        return self
+
+
 @dataclass(frozen=True, slots=True)
 class RecordPage:
     """Cursor-paginated slice of ``Record`` rows for a source."""
@@ -574,6 +912,8 @@ def _row_to_source(row: sqlite3.Row) -> SourceRow:
     last_run_raw = row["last_run_at"]
     last_healthy_raw = row["last_healthy_at"]
     last_bundle_raw = row["last_healthy_bundle_id"]
+    radar_id_raw = row["radar_id"]
+    next_run_raw = row["next_run_at"]
     return SourceRow(
         source_id=str(row["source_id"]),
         name=str(row["name"]),
@@ -591,6 +931,12 @@ def _row_to_source(row: sqlite3.Row) -> SourceRow:
         last_healthy_at=(
             parse_sqlite_utc(str(last_healthy_raw)) if last_healthy_raw is not None else None
         ),
+        radar_id=str(radar_id_raw) if radar_id_raw is not None else None,
+        schedule_enabled=bool(row["schedule_enabled"]),
+        schedule_interval_s=int(row["schedule_interval_s"]),
+        next_run_at=parse_sqlite_utc(str(next_run_raw)) if next_run_raw is not None else None,
+        consecutive_fetch_errors=int(row["consecutive_fetch_errors"]),
+        notify_on_gone=bool(row["notify_on_gone"]),
         created_at=parse_sqlite_utc(str(row["created_at"])),
         updated_at=parse_sqlite_utc(str(row["updated_at"])),
     )
@@ -758,6 +1104,84 @@ def _row_to_probation_verification(row: sqlite3.Row) -> ProbationVerificationRow
     )
 
 
+def _row_to_radar(row: sqlite3.Row) -> RadarRow:
+    return RadarRow(
+        radar_id=str(row["radar_id"]),
+        name=str(row["name"]),
+        description=str(row["description"]),
+        status=cast(RadarStatus, str(row["status"])),
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+        updated_at=parse_sqlite_utc(str(row["updated_at"])),
+    )
+
+
+def _row_to_radar_brief(row: sqlite3.Row) -> RadarBriefRow:
+    radar_id_raw = row["radar_id"]
+    source_id_raw = row["source_id"]
+    run_id_raw = row["run_id"]
+    analyst_model_raw = row["analyst_model"]
+    items_parsed = json.loads(str(row["items_json"]))
+    source_ids_parsed = json.loads(str(row["source_ids_json"]))
+    event_ids_parsed = json.loads(str(row["change_event_ids_json"]))
+    return RadarBriefRow(
+        brief_id=str(row["brief_id"]),
+        radar_id=str(radar_id_raw) if radar_id_raw is not None else None,
+        source_id=str(source_id_raw) if source_id_raw is not None else None,
+        run_id=str(run_id_raw) if run_id_raw is not None else None,
+        headline=str(row["headline"]),
+        summary=str(row["summary"]),
+        items=cast(list[dict[str, Any]], items_parsed),
+        source_ids=cast(list[str], source_ids_parsed),
+        change_event_ids=cast(list[str], event_ids_parsed),
+        analyst_model=str(analyst_model_raw) if analyst_model_raw is not None else None,
+        llm_calls=int(row["llm_calls"]),
+        total_tokens=int(row["total_tokens"]),
+        status=cast(BriefStatus, str(row["status"])),
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+    )
+
+
+def _row_to_alert(row: sqlite3.Row) -> AlertRow:
+    brief_id_raw = row["brief_id"]
+    radar_id_raw = row["radar_id"]
+    source_id_raw = row["source_id"]
+    run_id_raw = row["run_id"]
+    probation_badge_raw = row["probation_badge"]
+    read_at_raw = row["read_at"]
+    links_parsed = json.loads(str(row["links_json"]))
+    return AlertRow(
+        alert_id=str(row["alert_id"]),
+        brief_id=str(brief_id_raw) if brief_id_raw is not None else None,
+        radar_id=str(radar_id_raw) if radar_id_raw is not None else None,
+        source_id=str(source_id_raw) if source_id_raw is not None else None,
+        run_id=str(run_id_raw) if run_id_raw is not None else None,
+        severity=cast(AlertSeverity, str(row["severity"])),
+        title=str(row["title"]),
+        body=str(row["body"]),
+        links=cast(list[dict[str, Any]], links_parsed),
+        probation_badge=str(probation_badge_raw) if probation_badge_raw is not None else None,
+        read_at=parse_sqlite_utc(str(read_at_raw)) if read_at_raw is not None else None,
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+    )
+
+
+def _row_to_feedback(row: sqlite3.Row) -> FeedbackRow:
+    event_id_raw = row["event_id"]
+    brief_id_raw = row["brief_id"]
+    note_raw = row["note"]
+    return FeedbackRow(
+        feedback_id=str(row["feedback_id"]),
+        source_id=str(row["source_id"]),
+        record_key=str(row["record_key"]),
+        event_id=str(event_id_raw) if event_id_raw is not None else None,
+        brief_id=str(brief_id_raw) if brief_id_raw is not None else None,
+        vote=cast(FeedbackVote, str(row["vote"])),
+        note=str(note_raw) if note_raw is not None else None,
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+        updated_at=parse_sqlite_utc(str(row["updated_at"])),
+    )
+
+
 class SourceRepository:
     """Transactional CRUD repository for the ``sources`` table."""
 
@@ -781,9 +1205,15 @@ class SourceRepository:
                 last_healthy_bundle_id,
                 last_run_at,
                 last_healthy_at,
+                radar_id,
+                schedule_enabled,
+                schedule_interval_s,
+                next_run_at,
+                consecutive_fetch_errors,
+                notify_on_gone,
                 created_at,
                 updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 source.source_id,
@@ -804,6 +1234,12 @@ class SourceRepository:
                     if source.last_healthy_at is not None
                     else None
                 ),
+                source.radar_id,
+                int(source.schedule_enabled),
+                source.schedule_interval_s,
+                format_sqlite_utc(source.next_run_at) if source.next_run_at is not None else None,
+                source.consecutive_fetch_errors,
+                int(source.notify_on_gone),
                 format_sqlite_utc(source.created_at),
                 format_sqlite_utc(source.updated_at),
             ),
@@ -814,11 +1250,8 @@ class SourceRepository:
     def get(conn: sqlite3.Connection, source_id: str) -> SourceRow | None:
         """Return a source row by ``source_id``, or ``None`` if not found."""
         row = conn.execute(
-            """
-            SELECT source_id, name, seed_url, active_spec_version, graduation_state, health_state,
-                   baseline_established, consecutive_suspect_runs, schema_locked,
-                   probation_verified_runs, probation_required_runs, last_healthy_bundle_id,
-                   last_run_at, last_healthy_at, created_at, updated_at
+            f"""
+            SELECT {_SOURCE_SELECT_COLUMNS}
             FROM sources
             WHERE source_id = ?
             """,
@@ -830,16 +1263,293 @@ class SourceRepository:
     def list_all(conn: sqlite3.Connection) -> list[SourceRow]:
         """Return all persisted sources ordered by ``created_at ASC, source_id ASC``."""
         rows = conn.execute(
-            """
-            SELECT source_id, name, seed_url, active_spec_version, graduation_state, health_state,
-                   baseline_established, consecutive_suspect_runs, schema_locked,
-                   probation_verified_runs, probation_required_runs, last_healthy_bundle_id,
-                   last_run_at, last_healthy_at, created_at, updated_at
+            f"""
+            SELECT {_SOURCE_SELECT_COLUMNS}
             FROM sources
             ORDER BY created_at ASC, source_id ASC
             """
         ).fetchall()
         return [_row_to_source(row) for row in rows]
+
+    @staticmethod
+    def list_by_radar(conn: sqlite3.Connection, radar_id: str) -> list[SourceRow]:
+        """Return sources attached to ``radar_id`` ordered by ``created_at ASC, source_id ASC``."""
+        rows = conn.execute(
+            f"""
+            SELECT {_SOURCE_SELECT_COLUMNS}
+            FROM sources
+            WHERE radar_id = ?
+            ORDER BY created_at ASC, source_id ASC
+            """,
+            (radar_id,),
+        ).fetchall()
+        return [_row_to_source(row) for row in rows]
+
+    @staticmethod
+    def list_due_for_schedule(
+        conn: sqlite3.Connection,
+        *,
+        now: datetime,
+        limit: int = 20,
+    ) -> list[SourceRow]:
+        """Return scheduled sources due at or before ``now`` in deterministic order.
+
+        Excludes ``schedule_enabled = 0``, ``exploring`` sources, ``needs_attention`` sources,
+        future ``next_run_at``, and sources attached to a paused Radar.
+        """
+        _validate_positive_limit(limit)
+        now_iso = format_sqlite_utc(now)
+        rows = conn.execute(
+            f"""
+            SELECT {_SOURCE_SELECT_COLUMNS}
+            FROM sources
+            WHERE schedule_enabled = 1
+              AND graduation_state IN ('probation', 'scripted')
+              AND health_state != 'needs_attention'
+              AND (next_run_at IS NULL OR next_run_at <= ?)
+              AND (
+                  radar_id IS NULL
+                  OR EXISTS (
+                      SELECT 1
+                      FROM radars r
+                      WHERE r.radar_id = sources.radar_id
+                        AND r.status = 'active'
+                  )
+              )
+            ORDER BY COALESCE(next_run_at, '') ASC, source_id ASC
+            LIMIT ?
+            """,
+            (now_iso, limit),
+        ).fetchall()
+        return [_row_to_source(row) for row in rows]
+
+    @staticmethod
+    def claim_scheduled_run(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        next_run_at: datetime,
+        updated_at: datetime,
+    ) -> bool:
+        """Advance ``next_run_at`` and ``updated_at`` atomically if source is still schedulable."""
+        next_run_iso = format_sqlite_utc(next_run_at)
+        updated_iso = format_sqlite_utc(updated_at)
+        cursor = conn.execute(
+            """
+            UPDATE sources
+            SET next_run_at = ?,
+                updated_at = CASE WHEN created_at > ? THEN created_at ELSE ? END
+            WHERE source_id = ?
+              AND schedule_enabled = 1
+              AND graduation_state IN ('probation', 'scripted')
+              AND health_state != 'needs_attention'
+              AND (
+                  radar_id IS NULL
+                  OR EXISTS (
+                      SELECT 1
+                      FROM radars r
+                      WHERE r.radar_id = sources.radar_id
+                        AND r.status = 'active'
+                  )
+              )
+            """,
+            (next_run_iso, updated_iso, updated_iso, source_id),
+        )
+        return cursor.rowcount > 0
+
+    @staticmethod
+    def update_schedule(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        schedule_enabled: bool | None = None,
+        schedule_interval_s: int | None = None,
+        notify_on_gone: bool | None = None,
+        radar_id: str | None | _UnsetType = _UNSET,
+        next_run_at: datetime | None | _UnsetType = _UNSET,
+        now: datetime | None = None,
+    ) -> SourceRow | None:
+        """Update schedule, ``notify_on_gone``, and/or ``radar_id`` on ``source_id``.
+
+        When ``next_run_at`` is omitted and ``schedule_enabled`` flips ``False -> True``
+        (``n1``) OR ``schedule_interval_s`` changes while already enabled, computes
+        ``next_run_at = now + timedelta(seconds=effective_interval_s)``.
+        When ``schedule_enabled`` flips ``True -> False`` (or is explicitly set ``False``)
+        and ``next_run_at`` is omitted, clears ``next_run_at = None``.
+        """
+        if schedule_enabled is not None and not isinstance(schedule_enabled, bool):
+            raise ValueError(f"schedule_enabled must be a bool, got {schedule_enabled!r}")
+        if notify_on_gone is not None and not isinstance(notify_on_gone, bool):
+            raise ValueError(f"notify_on_gone must be a bool, got {notify_on_gone!r}")
+        if schedule_interval_s is not None:
+            _reject_bool_and_non_finite(schedule_interval_s)
+            if not isinstance(schedule_interval_s, int) or not (60 <= schedule_interval_s <= 86400):
+                raise ValueError(
+                    "schedule_interval_s must be an integer between 60 and 86400, "
+                    f"got {schedule_interval_s!r}"
+                )
+        if radar_id is not _UNSET and radar_id is not None:
+            _require_non_blank(radar_id, "radar_id")
+        if next_run_at is not _UNSET and next_run_at is not None:
+            validate_utc_datetime(next_run_at)
+        effective_now = validate_utc_datetime(now) if now is not None else datetime.now(UTC)
+
+        existing = SourceRepository.get(conn, source_id)
+        if existing is None:
+            return None
+
+        effective_schedule_enabled = (
+            existing.schedule_enabled if schedule_enabled is None else schedule_enabled
+        )
+        effective_interval_s = (
+            existing.schedule_interval_s if schedule_interval_s is None else schedule_interval_s
+        )
+        effective_notify_on_gone = (
+            existing.notify_on_gone if notify_on_gone is None else notify_on_gone
+        )
+        effective_radar_id = existing.radar_id if radar_id is _UNSET else radar_id
+
+        if next_run_at is not _UNSET:
+            effective_next_run_at = (
+                validate_utc_datetime(next_run_at) if next_run_at is not None else None
+            )
+        elif effective_schedule_enabled and (
+            not existing.schedule_enabled or effective_interval_s != existing.schedule_interval_s
+        ):
+            effective_next_run_at = effective_now + timedelta(seconds=effective_interval_s)
+        elif not effective_schedule_enabled and (
+            existing.schedule_enabled or schedule_enabled is False
+        ):
+            effective_next_run_at = None
+        else:
+            effective_next_run_at = existing.next_run_at
+
+        updated = existing.model_copy(
+            update={
+                "radar_id": effective_radar_id,
+                "schedule_enabled": effective_schedule_enabled,
+                "schedule_interval_s": effective_interval_s,
+                "next_run_at": effective_next_run_at,
+                "notify_on_gone": effective_notify_on_gone,
+                "updated_at": max(effective_now, existing.created_at),
+            }
+        )
+        return SourceRepository.update(conn, updated)
+
+    @staticmethod
+    def set_radar_members(
+        conn: sqlite3.Connection,
+        radar_id: str,
+        source_ids: Sequence[str],
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        """Replace ``radar_id`` membership with ``source_ids`` atomically.
+
+        Validates that ``radar_id`` and every requested ``source_id`` exist before mutating
+        any row, raising ``LookupError`` if ``radar_id`` is missing and ``KeyError`` if any
+        ``source_id`` does not exist.
+        """
+        _require_non_blank(radar_id, "radar_id")
+        effective_now = validate_utc_datetime(now) if now is not None else datetime.now(UTC)
+        updated_iso = format_sqlite_utc(effective_now)
+
+        radar_exists = conn.execute(
+            "SELECT 1 FROM radars WHERE radar_id = ?",
+            (radar_id,),
+        ).fetchone()
+        if radar_exists is None:
+            raise LookupError(f"Radar not found: {radar_id}")
+
+        normalized_ids: list[str] = []
+        seen: set[str] = set()
+        for sid in source_ids:
+            _require_non_blank(sid, "source_id")
+            if sid not in seen:
+                seen.add(sid)
+                normalized_ids.append(sid)
+
+        if normalized_ids:
+            existing_ids: set[str] = set()
+            for start in range(0, len(normalized_ids), _DELETE_CHUNK_SIZE):
+                chunk = normalized_ids[start : start + _DELETE_CHUNK_SIZE]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT source_id FROM sources WHERE source_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                existing_ids.update(str(row["source_id"]) for row in rows)
+            missing = [sid for sid in normalized_ids if sid not in existing_ids]
+            if missing:
+                raise KeyError(f"Unknown source_id(s): {', '.join(missing)}")
+
+        current_members = {
+            str(row["source_id"])
+            for row in conn.execute(
+                "SELECT source_id FROM sources WHERE radar_id = ?",
+                (radar_id,),
+            ).fetchall()
+        }
+        desired_set = set(normalized_ids)
+        to_detach = sorted(current_members - desired_set)
+        to_attach = [sid for sid in normalized_ids if sid not in current_members]
+
+        for start in range(0, len(to_detach), _DELETE_CHUNK_SIZE):
+            chunk = to_detach[start : start + _DELETE_CHUNK_SIZE]
+            placeholders = ",".join("?" for _ in chunk)
+            conn.execute(
+                f"""
+                UPDATE sources
+                SET radar_id = NULL,
+                    updated_at = CASE WHEN created_at > ? THEN created_at ELSE ? END
+                WHERE source_id IN ({placeholders})
+                """,
+                [updated_iso, updated_iso, *chunk],
+            )
+
+        for start in range(0, len(to_attach), _DELETE_CHUNK_SIZE):
+            chunk = to_attach[start : start + _DELETE_CHUNK_SIZE]
+            placeholders = ",".join("?" for _ in chunk)
+            conn.execute(
+                f"""
+                UPDATE sources
+                SET radar_id = ?,
+                    updated_at = CASE WHEN created_at > ? THEN created_at ELSE ? END
+                WHERE source_id IN ({placeholders})
+                """,
+                [radar_id, updated_iso, updated_iso, *chunk],
+            )
+
+    @staticmethod
+    def update_run_schedule_outcome(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        consecutive_fetch_errors: int,
+        next_run_at: datetime | None,
+        updated_at: datetime,
+    ) -> None:
+        """Persist post-run ``consecutive_fetch_errors`` and recomputed ``next_run_at``."""
+        _reject_bool_and_non_finite(consecutive_fetch_errors)
+        if not isinstance(consecutive_fetch_errors, int) or consecutive_fetch_errors < 0:
+            raise ValueError(
+                "consecutive_fetch_errors must be a non-negative integer, "
+                f"got {consecutive_fetch_errors!r}"
+            )
+        next_run_iso = format_sqlite_utc(next_run_at) if next_run_at is not None else None
+        updated_iso = format_sqlite_utc(updated_at)
+        cursor = conn.execute(
+            """
+            UPDATE sources
+            SET consecutive_fetch_errors = ?,
+                next_run_at = ?,
+                updated_at = CASE WHEN created_at > ? THEN created_at ELSE ? END
+            WHERE source_id = ?
+            """,
+            (consecutive_fetch_errors, next_run_iso, updated_iso, updated_iso, source_id),
+        )
+        if cursor.rowcount == 0:
+            raise LookupError(f"Source not found: {source_id}")
 
     @staticmethod
     def update(conn: sqlite3.Connection, source: SourceRow) -> SourceRow:
@@ -861,6 +1571,12 @@ class SourceRepository:
                 last_healthy_bundle_id = ?,
                 last_run_at = ?,
                 last_healthy_at = ?,
+                radar_id = ?,
+                schedule_enabled = ?,
+                schedule_interval_s = ?,
+                next_run_at = ?,
+                consecutive_fetch_errors = ?,
+                notify_on_gone = ?,
                 updated_at = ?
             WHERE source_id = ?
             """,
@@ -886,6 +1602,16 @@ class SourceRepository:
                     if validated.last_healthy_at is not None
                     else None
                 ),
+                validated.radar_id,
+                int(validated.schedule_enabled),
+                validated.schedule_interval_s,
+                (
+                    format_sqlite_utc(validated.next_run_at)
+                    if validated.next_run_at is not None
+                    else None
+                ),
+                validated.consecutive_fetch_errors,
+                int(validated.notify_on_gone),
                 format_sqlite_utc(validated.updated_at),
                 validated.source_id,
             ),
@@ -2229,20 +2955,887 @@ class ProbationVerificationRepository:
         ).fetchone()
         return int(row["cnt"]) if row is not None else 0
 
+    @staticmethod
+    def count_inconclusive_for_day(
+        conn: sqlite3.Connection,
+        *,
+        source_id: str,
+        spec_version: int,
+        record_set_fingerprint: str,
+        day_utc: str,
+    ) -> int:
+        """Count ``inconclusive`` Canary rows for ``(source_id, spec_version, fingerprint)`` on ``day_utc`` (C8)."""  # noqa: E501
+        _require_non_blank(source_id, "source_id")
+        validated_version = _validate_positive_int(spec_version, "spec_version")
+        _require_non_blank(record_set_fingerprint, "record_set_fingerprint")
+        day_start_iso, next_day_start_iso = _parse_utc_day_bounds(day_utc)
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM probation_verifications
+            WHERE source_id = ?
+              AND spec_version = ?
+              AND record_set_fingerprint = ?
+              AND outcome = 'inconclusive'
+              AND created_at >= ?
+              AND created_at < ?
+            """,
+            (
+                source_id,
+                validated_version,
+                record_set_fingerprint,
+                day_start_iso,
+                next_day_start_iso,
+            ),
+        ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    @staticmethod
+    def is_latest_unchanged_skipped(
+        conn: sqlite3.Connection,
+        *,
+        source_id: str,
+        spec_version: int,
+        record_set_fingerprint: str,
+    ) -> bool:
+        """Return True iff the latest row for ``(source_id, spec_version)`` is ``unchanged_skipped`` for ``record_set_fingerprint`` (m9)."""  # noqa: E501
+        _require_non_blank(source_id, "source_id")
+        validated_version = _validate_positive_int(spec_version, "spec_version")
+        _require_non_blank(record_set_fingerprint, "record_set_fingerprint")
+        row = conn.execute(
+            """
+            SELECT outcome, record_set_fingerprint
+            FROM probation_verifications
+            WHERE source_id = ?
+              AND spec_version = ?
+            ORDER BY created_at DESC, verification_id DESC
+            LIMIT 1
+            """,
+            (source_id, validated_version),
+        ).fetchone()
+        if row is None:
+            return False
+        return (
+            str(row["outcome"]) == "unchanged_skipped"
+            and str(row["record_set_fingerprint"]) == record_set_fingerprint
+        )
+
+
+class RadarRepository:
+    """Transactional CRUD and stats repository for the ``radars`` table."""
+
+    @staticmethod
+    def insert(conn: sqlite3.Connection, row: RadarRow) -> RadarRow:
+        """Insert a new Radar row; raises ``IntegrityError`` on duplicate ``radar_id``."""
+        conn.execute(
+            """
+            INSERT INTO radars (radar_id, name, description, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row.radar_id,
+                row.name,
+                row.description,
+                row.status,
+                format_sqlite_utc(row.created_at),
+                format_sqlite_utc(row.updated_at),
+            ),
+        )
+        return row
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, radar_id: str) -> RadarRow | None:
+        """Return a ``RadarRow`` by ``radar_id``, or ``None`` if absent."""
+        row = conn.execute(
+            """
+            SELECT radar_id, name, description, status, created_at, updated_at
+            FROM radars
+            WHERE radar_id = ?
+            """,
+            (radar_id,),
+        ).fetchone()
+        return _row_to_radar(row) if row is not None else None
+
+    @staticmethod
+    def list_all(conn: sqlite3.Connection) -> list[RadarRow]:
+        """Return all Radars ordered by ``created_at ASC, radar_id ASC``."""
+        rows = conn.execute(
+            """
+            SELECT radar_id, name, description, status, created_at, updated_at
+            FROM radars
+            ORDER BY created_at ASC, radar_id ASC
+            """
+        ).fetchall()
+        return [_row_to_radar(row) for row in rows]
+
+    @staticmethod
+    def update(conn: sqlite3.Connection, row: RadarRow) -> RadarRow:
+        """Update an existing Radar row; raises ``LookupError`` if ``radar_id`` is missing."""
+        validated = RadarRow.model_validate(row.model_dump())
+        cursor = conn.execute(
+            """
+            UPDATE radars
+            SET name = ?,
+                description = ?,
+                status = ?,
+                updated_at = ?
+            WHERE radar_id = ?
+            """,
+            (
+                validated.name,
+                validated.description,
+                validated.status,
+                format_sqlite_utc(validated.updated_at),
+                validated.radar_id,
+            ),
+        )
+        if cursor.rowcount == 0:
+            raise LookupError(f"Radar not found: {validated.radar_id}")
+        return validated
+
+    @staticmethod
+    def delete(conn: sqlite3.Connection, radar_id: str) -> bool:
+        """Delete a Radar by ``radar_id`` (cascades briefs/alerts, detaches sources)."""
+        cursor = conn.execute("DELETE FROM radars WHERE radar_id = ?", (radar_id,))
+        return cursor.rowcount > 0
+
+    @staticmethod
+    def get_stats_map(conn: sqlite3.Connection) -> dict[str, RadarStats]:
+        """Return member count, unread alert count, and latest non-pending brief per Radar."""
+        radar_rows = conn.execute("SELECT radar_id FROM radars").fetchall()
+        if not radar_rows:
+            return {}
+        radar_ids = [str(row["radar_id"]) for row in radar_rows]
+
+        member_counts = {
+            str(row["radar_id"]): int(row["cnt"])
+            for row in conn.execute(
+                """
+                SELECT radar_id, COUNT(*) AS cnt
+                FROM sources
+                WHERE radar_id IS NOT NULL
+                GROUP BY radar_id
+                """
+            ).fetchall()
+        }
+        unread_counts = {
+            str(row["radar_id"]): int(row["cnt"])
+            for row in conn.execute(
+                """
+                SELECT radar_id, COUNT(*) AS cnt
+                FROM alerts
+                WHERE radar_id IS NOT NULL AND read_at IS NULL
+                GROUP BY radar_id
+                """
+            ).fetchall()
+        }
+        latest_briefs: dict[str, tuple[datetime, str]] = {
+            str(row["radar_id"]): (
+                parse_sqlite_utc(str(row["created_at"])),
+                str(row["headline"]),
+            )
+            for row in conn.execute(
+                """
+                SELECT radar_id, created_at, headline
+                FROM (
+                    SELECT
+                        radar_id,
+                        created_at,
+                        headline,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY radar_id
+                            ORDER BY created_at DESC, brief_id DESC
+                        ) AS rn
+                    FROM radar_briefs
+                    WHERE radar_id IS NOT NULL
+                      AND status != 'pending'
+                )
+                WHERE rn = 1
+                """
+            ).fetchall()
+        }
+
+        stats: dict[str, RadarStats] = {}
+        for radar_id in radar_ids:
+            latest = latest_briefs.get(radar_id)
+            stats[radar_id] = RadarStats(
+                member_count=member_counts.get(radar_id, 0),
+                unread_alert_count=unread_counts.get(radar_id, 0),
+                latest_brief_at=latest[0] if latest is not None else None,
+                latest_brief_headline=latest[1] if latest is not None else None,
+            )
+        return stats
+
+
+class RadarBriefRepository:
+    """Transactional CRUD, crash-safe finalization, cursor pagination, and pruning for ``radar_briefs``."""  # noqa: E501
+
+    @staticmethod
+    def insert(conn: sqlite3.Connection, row: RadarBriefRow) -> RadarBriefRow:
+        """Insert a ``RadarBriefRow``."""
+        conn.execute(
+            """
+            INSERT INTO radar_briefs (
+                brief_id,
+                radar_id,
+                source_id,
+                run_id,
+                headline,
+                summary,
+                items_json,
+                source_ids_json,
+                change_event_ids_json,
+                analyst_model,
+                llm_calls,
+                total_tokens,
+                status,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row.brief_id,
+                row.radar_id,
+                row.source_id,
+                row.run_id,
+                row.headline,
+                row.summary,
+                _dumps_json(row.items),
+                json.dumps(row.source_ids, ensure_ascii=False),
+                json.dumps(row.change_event_ids, ensure_ascii=False),
+                row.analyst_model,
+                row.llm_calls,
+                row.total_tokens,
+                row.status,
+                format_sqlite_utc(row.created_at),
+            ),
+        )
+        return row
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, brief_id: str) -> RadarBriefRow | None:
+        """Return a ``RadarBriefRow`` by ``brief_id``, or ``None`` if absent."""
+        row = conn.execute(
+            f"""
+            SELECT {_RADAR_BRIEF_SELECT_COLUMNS}
+            FROM radar_briefs
+            WHERE brief_id = ?
+            """,
+            (brief_id,),
+        ).fetchone()
+        return _row_to_radar_brief(row) if row is not None else None
+
+    @staticmethod
+    def get_by_run_id(conn: sqlite3.Connection, run_id: str) -> RadarBriefRow | None:
+        """Return the ``RadarBriefRow`` associated with ``run_id``, or ``None``."""
+        row = conn.execute(
+            f"""
+            SELECT {_RADAR_BRIEF_SELECT_COLUMNS}
+            FROM radar_briefs
+            WHERE run_id = ?
+            """,
+            (run_id,),
+        ).fetchone()
+        return _row_to_radar_brief(row) if row is not None else None
+
+    @staticmethod
+    def finalize_pending(
+        conn: sqlite3.Connection,
+        brief_id: str,
+        *,
+        status: Literal["ok", "fallback_host"],
+        headline: str,
+        summary: str,
+        items: Sequence[dict[str, Any]],
+        source_ids: Sequence[str],
+        analyst_model: str | None,
+        llm_calls: int,
+        total_tokens: int,
+    ) -> RadarBriefRow | None:
+        """Transition ``brief_id`` from ``pending`` to ``ok`` or ``fallback_host`` once.
+
+        Returns the updated ``RadarBriefRow``, or ``None`` if ``brief_id`` is missing or was
+        already finalized (prevents double-finalize races).
+        """
+        if status not in ("ok", "fallback_host"):
+            raise ValueError(
+                f"finalize_pending status must be 'ok' or 'fallback_host', got {status!r}"
+            )
+        validated_calls = _validate_non_negative_int(llm_calls, "llm_calls")
+        validated_tokens = _validate_non_negative_int(total_tokens, "total_tokens")
+        if analyst_model is not None:
+            _require_non_blank(analyst_model, "analyst_model")
+        normalized_source_ids = [_require_non_blank(sid, "source_ids item") for sid in source_ids]
+        items_list = list(items)
+        for item in items_list:
+            if not isinstance(item, dict):
+                raise ValueError(f"items elements must be dicts, got {type(item).__name__}")
+        items_json = _dumps_json(items_list)
+        source_ids_json = json.dumps(normalized_source_ids, ensure_ascii=False)
+
+        cursor = conn.execute(
+            """
+            UPDATE radar_briefs
+            SET status = ?,
+                headline = ?,
+                summary = ?,
+                items_json = ?,
+                source_ids_json = ?,
+                analyst_model = ?,
+                llm_calls = ?,
+                total_tokens = ?
+            WHERE brief_id = ?
+              AND status = 'pending'
+            """,
+            (
+                status,
+                headline,
+                summary,
+                items_json,
+                source_ids_json,
+                analyst_model,
+                validated_calls,
+                validated_tokens,
+                brief_id,
+            ),
+        )
+        if cursor.rowcount == 0:
+            return None
+        return RadarBriefRepository.get(conn, brief_id)
+
+    @staticmethod
+    def delete_by_ids(conn: sqlite3.Connection, brief_ids: Sequence[str]) -> int:
+        """Delete multiple ``radar_briefs`` rows by ``brief_id`` (used by Radar batch consolidation ``n2``)."""  # noqa: E501
+        unique_ids = list(dict.fromkeys(brief_ids))
+        if not unique_ids:
+            return 0
+        deleted = 0
+        for start in range(0, len(unique_ids), _DELETE_CHUNK_SIZE):
+            chunk = unique_ids[start : start + _DELETE_CHUNK_SIZE]
+            placeholders = ", ".join("?" for _ in chunk)
+            cursor = conn.execute(
+                f"DELETE FROM radar_briefs WHERE brief_id IN ({placeholders})",
+                chunk,
+            )
+            deleted += cursor.rowcount
+        return deleted
+
+    @staticmethod
+    def list_pending(conn: sqlite3.Connection, *, limit: int = 100) -> list[RadarBriefRow]:
+        """Return unfinalized ``status='pending'`` briefs oldest-first for startup recovery (C3)."""
+        validated_limit = _validate_positive_limit(limit)
+        rows = conn.execute(
+            f"""
+            SELECT {_RADAR_BRIEF_SELECT_COLUMNS}
+            FROM radar_briefs
+            WHERE status = 'pending'
+            ORDER BY created_at ASC, brief_id ASC
+            LIMIT ?
+            """,
+            (validated_limit,),
+        ).fetchall()
+        return [_row_to_radar_brief(row) for row in rows]
+
+    @staticmethod
+    def list_page(
+        conn: sqlite3.Connection,
+        *,
+        radar_id: str | None = None,
+        source_id: str | None = None,
+        include_pending: bool = True,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> tuple[list[RadarBriefRow], str | None]:
+        """Return a newest-first keyset-paginated slice (``created_at DESC, brief_id DESC``)."""
+        if not isinstance(include_pending, bool):
+            raise ValueError(f"include_pending must be a bool, got {include_pending!r}")
+        validated_limit = _validate_bounded_limit(limit, max_limit=_MAX_PAGE_LIMIT)
+        cursor_pair = decode_radar_brief_cursor(cursor) if cursor is not None else None
+
+        conditions: list[str] = []
+        params: list[Any] = []
+        if radar_id is not None:
+            conditions.append("radar_id = ?")
+            params.append(radar_id)
+        if source_id is not None:
+            conditions.append("source_id = ?")
+            params.append(source_id)
+        if not include_pending:
+            conditions.append("status != 'pending'")
+        if cursor_pair is not None:
+            cursor_dt, cursor_brief_id = cursor_pair
+            conditions.append("(created_at, brief_id) < (?, ?)")
+            params.extend([format_sqlite_utc(cursor_dt), cursor_brief_id])
+
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        params.append(validated_limit + 1)
+
+        rows = conn.execute(
+            f"""
+            SELECT {_RADAR_BRIEF_SELECT_COLUMNS}
+            FROM radar_briefs
+            {where_sql}
+            ORDER BY created_at DESC, brief_id DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+
+        has_more = len(rows) > validated_limit
+        items = [_row_to_radar_brief(row) for row in rows[:validated_limit]]
+        next_cursor = (
+            encode_radar_brief_cursor(
+                created_at=items[-1].created_at,
+                brief_id=items[-1].brief_id,
+            )
+            if has_more and items
+            else None
+        )
+        return items, next_cursor
+
+    @staticmethod
+    def get_latest_for_source(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        radar_id: str | None = None,
+    ) -> RadarBriefRow | None:
+        """Return the latest brief for ``source_id`` (or its ``radar_id``), preferring finalized rows."""  # noqa: E501
+        if radar_id is None:
+            row = conn.execute(
+                f"""
+                SELECT {_RADAR_BRIEF_SELECT_COLUMNS}
+                FROM radar_briefs
+                WHERE source_id = ?
+                ORDER BY CASE WHEN status = 'pending' THEN 1 ELSE 0 END ASC,
+                         created_at DESC,
+                         brief_id DESC
+                LIMIT 1
+                """,
+                (source_id,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                f"""
+                SELECT {_RADAR_BRIEF_SELECT_COLUMNS}
+                FROM radar_briefs
+                WHERE source_id = ? OR radar_id = ?
+                ORDER BY CASE WHEN status = 'pending' THEN 1 ELSE 0 END ASC,
+                         created_at DESC,
+                         brief_id DESC
+                LIMIT 1
+                """,
+                (source_id, radar_id),
+            ).fetchone()
+        return _row_to_radar_brief(row) if row is not None else None
+
+    @staticmethod
+    def prune_older_than(conn: sqlite3.Connection, *, cutoff: datetime) -> int:
+        """Delete finalized briefs strictly older than ``cutoff``; never prunes ``pending`` rows (D4/n6)."""  # noqa: E501
+        cutoff_iso = format_sqlite_utc(cutoff)
+        cursor = conn.execute(
+            """
+            DELETE FROM radar_briefs
+            WHERE status != 'pending'
+              AND created_at < ?
+            """,
+            (cutoff_iso,),
+        )
+        return cursor.rowcount
+
+
+class AlertRepository:
+    """Transactional CRUD, read-state, cursor pagination, and retention pruning for ``alerts``."""
+
+    @staticmethod
+    def insert(conn: sqlite3.Connection, row: AlertRow) -> AlertRow:
+        """Insert an ``AlertRow``."""
+        conn.execute(
+            """
+            INSERT INTO alerts (
+                alert_id,
+                brief_id,
+                radar_id,
+                source_id,
+                run_id,
+                severity,
+                title,
+                body,
+                links_json,
+                probation_badge,
+                read_at,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row.alert_id,
+                row.brief_id,
+                row.radar_id,
+                row.source_id,
+                row.run_id,
+                row.severity,
+                row.title,
+                row.body,
+                _dumps_json(row.links),
+                row.probation_badge,
+                format_sqlite_utc(row.read_at) if row.read_at is not None else None,
+                format_sqlite_utc(row.created_at),
+            ),
+        )
+        return row
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, alert_id: str) -> AlertRow | None:
+        """Return an ``AlertRow`` by ``alert_id``, or ``None`` if absent."""
+        row = conn.execute(
+            f"""
+            SELECT {_ALERT_SELECT_COLUMNS}
+            FROM alerts
+            WHERE alert_id = ?
+            """,
+            (alert_id,),
+        ).fetchone()
+        return _row_to_alert(row) if row is not None else None
+
+    @staticmethod
+    def list_page(
+        conn: sqlite3.Connection,
+        *,
+        radar_id: str | None = None,
+        source_id: str | None = None,
+        unread_only: bool = False,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> tuple[list[AlertRow], str | None]:
+        """Return a newest-first keyset-paginated slice (``created_at DESC, alert_id DESC``)."""
+        if not isinstance(unread_only, bool):
+            raise ValueError(f"unread_only must be a bool, got {unread_only!r}")
+        validated_limit = _validate_bounded_limit(limit, max_limit=_MAX_PAGE_LIMIT)
+        cursor_pair = decode_alert_cursor(cursor) if cursor is not None else None
+
+        conditions: list[str] = []
+        params: list[Any] = []
+        if radar_id is not None:
+            conditions.append("radar_id = ?")
+            params.append(radar_id)
+        if source_id is not None:
+            conditions.append("source_id = ?")
+            params.append(source_id)
+        if unread_only:
+            conditions.append("read_at IS NULL")
+        if cursor_pair is not None:
+            cursor_dt, cursor_alert_id = cursor_pair
+            conditions.append("(created_at, alert_id) < (?, ?)")
+            params.extend([format_sqlite_utc(cursor_dt), cursor_alert_id])
+
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        params.append(validated_limit + 1)
+
+        rows = conn.execute(
+            f"""
+            SELECT {_ALERT_SELECT_COLUMNS}
+            FROM alerts
+            {where_sql}
+            ORDER BY created_at DESC, alert_id DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+
+        has_more = len(rows) > validated_limit
+        items = [_row_to_alert(row) for row in rows[:validated_limit]]
+        next_cursor = (
+            encode_alert_cursor(
+                created_at=items[-1].created_at,
+                alert_id=items[-1].alert_id,
+            )
+            if has_more and items
+            else None
+        )
+        return items, next_cursor
+
+    @staticmethod
+    def count_unread(conn: sqlite3.Connection, *, radar_id: str | None = None) -> int:
+        """Count unread alerts globally or scoped to ``radar_id``."""
+        if radar_id is None:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM alerts WHERE read_at IS NULL"
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM alerts WHERE radar_id = ? AND read_at IS NULL",
+                (radar_id,),
+            ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    @staticmethod
+    def mark_read(
+        conn: sqlite3.Connection,
+        alert_id: str,
+        *,
+        read_at: datetime,
+    ) -> AlertRow | None:
+        """Idempotently mark ``alert_id`` read; preserves prior ``read_at`` and returns row or ``None``."""  # noqa: E501
+        read_at_iso = format_sqlite_utc(read_at)
+        conn.execute(
+            """
+            UPDATE alerts
+            SET read_at = ?
+            WHERE alert_id = ?
+              AND read_at IS NULL
+            """,
+            (read_at_iso, alert_id),
+        )
+        return AlertRepository.get(conn, alert_id)
+
+    @staticmethod
+    def mark_all_read(
+        conn: sqlite3.Connection,
+        *,
+        read_at: datetime,
+        radar_id: str | None = None,
+    ) -> int:
+        """Mark all unread alerts (globally or within ``radar_id``) as read; return updated count."""  # noqa: E501
+        read_at_iso = format_sqlite_utc(read_at)
+        if radar_id is None:
+            cursor = conn.execute(
+                "UPDATE alerts SET read_at = ? WHERE read_at IS NULL",
+                (read_at_iso,),
+            )
+        else:
+            cursor = conn.execute(
+                "UPDATE alerts SET read_at = ? WHERE radar_id = ? AND read_at IS NULL",
+                (read_at_iso, radar_id),
+            )
+        return cursor.rowcount
+
+    @staticmethod
+    def get_probation_badges_by_brief_ids(
+        conn: sqlite3.Connection,
+        brief_ids: Sequence[str],
+    ) -> dict[str, str]:
+        """Return ``brief_id -> probation_badge`` for alerts with a non-null badge."""
+        unique_ids = list(dict.fromkeys(bid for bid in brief_ids if bid))
+        if not unique_ids:
+            return {}
+        badges: dict[str, str] = {}
+        for start in range(0, len(unique_ids), _DELETE_CHUNK_SIZE):
+            chunk = unique_ids[start : start + _DELETE_CHUNK_SIZE]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT brief_id, probation_badge
+                FROM alerts
+                WHERE brief_id IN ({placeholders})
+                  AND probation_badge IS NOT NULL
+                ORDER BY created_at DESC, alert_id DESC
+                """,
+                chunk,
+            ).fetchall()
+            for row in rows:
+                bid = str(row["brief_id"])
+                if bid not in badges:
+                    badges[bid] = str(row["probation_badge"])
+        return badges
+
+    @staticmethod
+    def prune_older_than(conn: sqlite3.Connection, *, cutoff: datetime) -> int:
+        """Delete alerts strictly older than ``cutoff`` and return the deleted row count (D4/n6)."""
+        cutoff_iso = format_sqlite_utc(cutoff)
+        cursor = conn.execute(
+            "DELETE FROM alerts WHERE created_at < ?",
+            (cutoff_iso,),
+        )
+        return cursor.rowcount
+
+
+class FeedbackRepository:
+    """Transactional upsert, lookup, and cleanup repository for the ``feedback`` table."""
+
+    @staticmethod
+    def upsert(conn: sqlite3.Connection, row: FeedbackRow) -> FeedbackRow:
+        """Upsert feedback on ``(source_id, record_key)``, preserving ``feedback_id`` and ``created_at``."""  # noqa: E501
+        validated = FeedbackRow.model_validate(row.model_dump())
+        persisted = conn.execute(
+            f"""
+            INSERT INTO feedback (
+                feedback_id,
+                source_id,
+                record_key,
+                event_id,
+                brief_id,
+                vote,
+                note,
+                created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (source_id, record_key) DO UPDATE SET
+                vote = excluded.vote,
+                note = excluded.note,
+                event_id = COALESCE(excluded.event_id, feedback.event_id),
+                brief_id = COALESCE(excluded.brief_id, feedback.brief_id),
+                updated_at = CASE
+                    WHEN feedback.created_at > excluded.updated_at THEN feedback.created_at
+                    ELSE excluded.updated_at
+                END
+            RETURNING {_FEEDBACK_SELECT_COLUMNS}
+            """,
+            (
+                validated.feedback_id,
+                validated.source_id,
+                validated.record_key,
+                validated.event_id,
+                validated.brief_id,
+                validated.vote,
+                validated.note,
+                format_sqlite_utc(validated.created_at),
+                format_sqlite_utc(validated.updated_at),
+            ),
+        ).fetchone()
+        if persisted is None:
+            raise RuntimeError(
+                f"Feedback upsert did not return a persisted row for "
+                f"({validated.source_id!r}, {validated.record_key!r})"
+            )
+        return _row_to_feedback(persisted)
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, feedback_id: str) -> FeedbackRow | None:
+        """Return a ``FeedbackRow`` by ``feedback_id``, or ``None`` if absent."""
+        row = conn.execute(
+            f"""
+            SELECT {_FEEDBACK_SELECT_COLUMNS}
+            FROM feedback
+            WHERE feedback_id = ?
+            """,
+            (feedback_id,),
+        ).fetchone()
+        return _row_to_feedback(row) if row is not None else None
+
+    @staticmethod
+    def get_by_source_and_key(
+        conn: sqlite3.Connection,
+        source_id: str,
+        record_key: str,
+    ) -> FeedbackRow | None:
+        """Return the ``FeedbackRow`` for ``(source_id, record_key)``, or ``None`` if absent."""
+        row = conn.execute(
+            f"""
+            SELECT {_FEEDBACK_SELECT_COLUMNS}
+            FROM feedback
+            WHERE source_id = ? AND record_key = ?
+            """,
+            (source_id, record_key),
+        ).fetchone()
+        return _row_to_feedback(row) if row is not None else None
+
+    @staticmethod
+    def list_for_source(conn: sqlite3.Connection, source_id: str) -> list[FeedbackRow]:
+        """Return all feedback rows for ``source_id`` ordered ``updated_at DESC, feedback_id DESC``."""  # noqa: E501
+        rows = conn.execute(
+            f"""
+            SELECT {_FEEDBACK_SELECT_COLUMNS}
+            FROM feedback
+            WHERE source_id = ?
+            ORDER BY updated_at DESC, feedback_id DESC
+            """,
+            (source_id,),
+        ).fetchall()
+        return [_row_to_feedback(row) for row in rows]
+
+    @staticmethod
+    def list_all(conn: sqlite3.Connection, *, limit: int = 500) -> list[FeedbackRow]:
+        """Return persisted feedback rows ordered ``updated_at DESC, feedback_id DESC``."""
+        validated_limit = _validate_positive_limit(limit)
+        rows = conn.execute(
+            f"""
+            SELECT {_FEEDBACK_SELECT_COLUMNS}
+            FROM feedback
+            ORDER BY updated_at DESC, feedback_id DESC
+            LIMIT ?
+            """,
+            (validated_limit,),
+        ).fetchall()
+        return [_row_to_feedback(row) for row in rows]
+
+    @staticmethod
+    def list_filtered(
+        conn: sqlite3.Connection,
+        *,
+        source_id: str | None = None,
+        radar_id: str | None = None,
+        record_key: str | None = None,
+        limit: int = 200,
+    ) -> list[FeedbackRow]:
+        """Return feedback rows filtered by optional ``source_id``, ``radar_id``, and ``record_key``."""  # noqa: E501
+        validated_limit = _validate_bounded_limit(limit, max_limit=500)
+        conditions: list[str] = []
+        params: list[Any] = []
+        from_sql = "FROM feedback f"
+        if radar_id is not None:
+            from_sql = "FROM feedback f JOIN sources s ON s.source_id = f.source_id"
+            conditions.append("s.radar_id = ?")
+            params.append(radar_id)
+        if source_id is not None:
+            conditions.append("f.source_id = ?")
+            params.append(source_id)
+        if record_key is not None:
+            conditions.append("f.record_key = ?")
+            params.append(record_key)
+
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        params.append(validated_limit)
+        rows = conn.execute(
+            f"""
+            SELECT f.feedback_id, f.source_id, f.record_key, f.event_id, f.brief_id,
+                   f.vote, f.note, f.created_at, f.updated_at
+            {from_sql}
+            {where_sql}
+            ORDER BY f.updated_at DESC, f.feedback_id DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+        return [_row_to_feedback(row) for row in rows]
+
+    @staticmethod
+    def delete_by_id(conn: sqlite3.Connection, feedback_id: str) -> bool:
+        """Delete a single feedback row by ``feedback_id``; return True if deleted."""
+        cursor = conn.execute("DELETE FROM feedback WHERE feedback_id = ?", (feedback_id,))
+        return cursor.rowcount > 0
+
+    @staticmethod
+    def delete_for_source(conn: sqlite3.Connection, source_id: str) -> int:
+        """Delete all feedback rows for ``source_id`` and return the deleted count (D5)."""
+        cursor = conn.execute("DELETE FROM feedback WHERE source_id = ?", (source_id,))
+        return cursor.rowcount
+
 
 __all__ = [
     "DEFAULT_STALE_EXPLORE_FAILURE_REASON",
     "DEFAULT_STALE_RUN_ERROR_MESSAGE",
+    "AlertRepository",
+    "AlertRow",
+    "AlertSeverity",
+    "BriefStatus",
     "ChangeEventPage",
     "ChangeEventRepository",
     "ExploreSessionRepository",
     "ExploreSessionRow",
     "ExploreSessionState",
+    "FeedbackRepository",
+    "FeedbackRow",
+    "FeedbackVote",
     "InvalidCursorError",
     "LatestRunEventSummary",
     "ProbationOutcome",
     "ProbationVerificationRepository",
     "ProbationVerificationRow",
+    "RadarBriefRepository",
+    "RadarBriefRow",
+    "RadarRepository",
+    "RadarRow",
+    "RadarStats",
+    "RadarStatus",
     "RecordPage",
     "RecordRepository",
     "RecordStatusFilter",
@@ -2255,8 +3848,12 @@ __all__ = [
     "SourceRow",
     "SourceSpecRepository",
     "SourceSpecRow",
+    "decode_alert_cursor",
     "decode_change_event_cursor",
+    "decode_radar_brief_cursor",
     "decode_record_cursor",
+    "encode_alert_cursor",
     "encode_change_event_cursor",
+    "encode_radar_brief_cursor",
     "encode_record_cursor",
 ]

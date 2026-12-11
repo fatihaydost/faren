@@ -27,6 +27,25 @@ import {
 } from "./Icons";
 
 type SourceSummaryDTO = components["schemas"]["SourceSummaryDTO"];
+type RadarSummaryDTO = components["schemas"]["RadarSummaryDTO"];
+
+function makeRadar(overrides: Partial<RadarSummaryDTO> = {}): RadarSummaryDTO {
+  return {
+    radar_id: "rad_burs",
+    name: "Burs Radarı",
+    description: "Lisansüstü burs duyuruları",
+    status: "active",
+    enabled: true,
+    batch_running: false,
+    member_count: 2,
+    unread_alert_count: 0,
+    latest_brief_at: "2026-12-10T09:42:00Z",
+    latest_brief_headline: "Yeni burs açıldı",
+    created_at: "2026-12-01T08:00:00Z",
+    updated_at: "2026-12-10T09:42:00Z",
+    ...overrides,
+  };
+}
 
 function makeSource(overrides: Partial<SourceSummaryDTO> = {}): SourceSummaryDTO {
   return {
@@ -47,6 +66,12 @@ function makeSource(overrides: Partial<SourceSummaryDTO> = {}): SourceSummaryDTO
     last_run_at: "2026-12-10T09:42:00Z",
     last_healthy_at: "2026-12-10T09:42:00Z",
     last_run_status: "ok",
+    radar_id: null,
+    schedule_enabled: false,
+    schedule_interval_s: 3600,
+    notify_on_gone: false,
+    next_run_at: null,
+    consecutive_fetch_errors: 0,
     ...overrides,
   };
 }
@@ -956,5 +981,351 @@ describe("AppShell", () => {
 
     expect(btns[8]?.querySelector(".mt")).toHaveTextContent(/^Sandbox erişilemiyor$/);
     expect(btns[8]?.querySelector(".warn svg.i")).not.toBeNull();
+  });
+
+  it("renders M3 Radarlar section above Kaynaklar with + Radar ekle, member count, paused/unread indicators, and aria-current='page'", () => {
+    const onSelectRadar = vi.fn();
+    const onOpenCreateRadar = vi.fn();
+    const onSelectSource = vi.fn();
+    const radars: readonly RadarSummaryDTO[] = [
+      makeRadar({
+        radar_id: "rad_burs",
+        name: "Burs Radarı",
+        member_count: 2,
+        unread_alert_count: 3,
+        status: "active",
+        enabled: true,
+      }),
+      makeRadar({
+        radar_id: "rad_hibe",
+        name: "Hibe Radarı",
+        member_count: 1,
+        unread_alert_count: 0,
+        status: "paused",
+        enabled: false,
+      }),
+    ];
+
+    const { container, rerender } = render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={onSelectSource}
+        sseStatus="connected"
+        onStartCreate={vi.fn()}
+        activeView="radar"
+        radars={radars}
+        selectedRadarId="rad_burs"
+        onSelectRadar={onSelectRadar}
+        onOpenCreateRadar={onOpenCreateRadar}
+        unreadAlertCount={3}
+        onOpenAlerts={vi.fn()}
+      >
+        <div>Radar içeriği</div>
+      </AppShell>,
+    );
+
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const labels = Array.from(sidebar.querySelectorAll("p.nav-label"));
+    expect(labels.map((el) => el.textContent)).toEqual(["Radarlar", "Kaynaklar"]);
+
+    const addRadarBtn = within(sidebar).getByRole("button", { name: "Radar ekle" });
+    expect(addRadarBtn).toHaveClass("nav-add");
+    expect(addRadarBtn).not.toHaveAttribute("aria-current");
+    fireEvent.click(addRadarBtn);
+    expect(onOpenCreateRadar).toHaveBeenCalledTimes(1);
+
+    const radarNav = within(sidebar).getByRole("navigation", { name: "Radarlar" });
+    const radarBtns = within(radarNav).getAllByRole("button");
+    expect(radarBtns).toHaveLength(2);
+
+    // Active Radar has aria-current="page", RadarIcon, member count, unread indicator & dot
+    expect(radarBtns[0]).toHaveAttribute("aria-current", "page");
+    expect(radarBtns[0]?.querySelector("svg.i")).not.toBeNull();
+    expect(radarBtns[0]?.querySelector(".radar-unread-dot")).not.toBeNull();
+    expect(radarBtns[0]?.querySelector(".nm")).toHaveTextContent("Burs Radarı");
+    expect(radarBtns[0]?.querySelector(".mt")).toHaveTextContent("2 kaynak · 3 yeni uyarı");
+
+    // Paused Radar shows Duraklatıldı
+    expect(radarBtns[1]).not.toHaveAttribute("aria-current");
+    expect(radarBtns[1]?.querySelector(".radar-unread-dot")).toBeNull();
+    expect(radarBtns[1]?.querySelector(".nm")).toHaveTextContent("Hibe Radarı");
+    expect(radarBtns[1]?.querySelector(".mt")).toHaveTextContent("1 kaynak · Duraklatıldı");
+
+    fireEvent.click(radarBtns[1]!);
+    expect(onSelectRadar).toHaveBeenCalledWith("rad_hibe");
+
+    // Source nav buttons must NOT claim aria-current="page" while viewing a Radar
+    const sourceNav = within(sidebar).getByRole("navigation", { name: "İzlenen kaynaklar" });
+    for (const btn of within(sourceNav).getAllByRole("button")) {
+      expect(btn).not.toHaveAttribute("aria-current");
+    }
+
+    // Topbar breadcrumb shows Radarlar / Burs Radarı
+    const topbar = container.querySelector<HTMLElement>("header.topbar");
+    expect(topbar?.querySelector(".crumb")).toHaveTextContent("Radarlar");
+    expect(topbar?.querySelector(".crumb b")).toHaveTextContent("Burs Radarı");
+
+    // Create-radar view highlights + Radar ekle
+    rerender(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={onSelectSource}
+        sseStatus="connected"
+        onStartCreate={vi.fn()}
+        activeView="create-radar"
+        radars={radars}
+        selectedRadarId="rad_burs"
+        onSelectRadar={onSelectRadar}
+        onOpenCreateRadar={onOpenCreateRadar}
+        unreadAlertCount={0}
+        onOpenAlerts={vi.fn()}
+      >
+        <div>Yeni radar</div>
+      </AppShell>,
+    );
+    expect(within(sidebar).getByRole("button", { name: "Radar ekle" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(topbar?.querySelector(".crumb b")).toHaveTextContent("Yeni radar ekle");
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
+  });
+
+  it("renders topbar and mobile Uyarılar button with unread badge, aria-current='page', and calm Turkish aria-label", () => {
+    const onOpenAlerts = vi.fn();
+
+    const { container, rerender } = render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+        activeView="source"
+        unreadAlertCount={4}
+        onOpenAlerts={onOpenAlerts}
+      >
+        <div>Body</div>
+      </AppShell>,
+    );
+
+    const topbar = container.querySelector<HTMLElement>("header.topbar");
+    expect(topbar).not.toBeNull();
+    const desktopAlertsBtn = within(topbar!).getByRole("button", {
+      name: "Uyarılar, 4 okunmamış",
+    });
+    expect(desktopAlertsBtn).not.toHaveAttribute("aria-current");
+    expect(desktopAlertsBtn.querySelector("svg.i")).not.toBeNull();
+    expect(desktopAlertsBtn.querySelector(".topbar-alerts-badge")).toHaveTextContent("4");
+    fireEvent.click(desktopAlertsBtn);
+    expect(onOpenAlerts).toHaveBeenCalledTimes(1);
+
+    const mobileBar = container.querySelector<HTMLElement>(".mbar");
+    expect(mobileBar).not.toBeNull();
+    const mobileAlertsBtn = within(mobileBar!).getByRole("button", {
+      name: "Uyarılar, 4 okunmamış",
+    });
+    expect(mobileAlertsBtn.querySelector(".topbar-alerts-badge")).toHaveTextContent("4");
+    fireEvent.click(mobileAlertsBtn);
+    expect(onOpenAlerts).toHaveBeenCalledTimes(2);
+
+    // Active alerts view + zero unread hides badge and sets aria-current="page"
+    rerender(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+        activeView="alerts"
+        unreadAlertCount={0}
+        onOpenAlerts={onOpenAlerts}
+      >
+        <div>Uyarılar</div>
+      </AppShell>,
+    );
+
+    const activeDesktopBtn = within(topbar!).getByRole("button", {
+      name: "Uyarılar",
+    });
+    expect(activeDesktopBtn).toHaveAttribute("aria-current", "page");
+    expect(activeDesktopBtn.querySelector(".topbar-alerts-badge")).toBeNull();
+    expect(topbar?.querySelector(".crumb b")).toHaveTextContent("Web Uyarıları");
+    expect(mobileBar?.querySelector("button.switch")).toHaveTextContent("Web Uyarıları");
+  });
+
+  it("renders valid mobile switcher ARIA with separate Radarlar & Kaynaklar listboxes and + Radar ekle / + Kaynak ekle outside listbox", () => {
+    const onSelectRadar = vi.fn();
+    const onOpenCreateRadar = vi.fn();
+    const onStartCreate = vi.fn();
+    const radars: readonly RadarSummaryDTO[] = [
+      makeRadar({ radar_id: "rad_burs", name: "Burs Radarı", unread_alert_count: 2 }),
+    ];
+
+    const { container } = render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+        onStartCreate={onStartCreate}
+        activeView="radar"
+        radars={radars}
+        selectedRadarId="rad_burs"
+        onSelectRadar={onSelectRadar}
+        onOpenCreateRadar={onOpenCreateRadar}
+        unreadAlertCount={2}
+        onOpenAlerts={vi.fn()}
+      >
+        <div>Radar</div>
+      </AppShell>,
+    );
+
+    const switchBtn = container.querySelector<HTMLButtonElement>(".mbar button.switch")!;
+    expect(switchBtn).toHaveTextContent("Burs Radarı");
+    fireEvent.click(switchBtn);
+
+    const radarsListbox = screen.getByRole("listbox", { name: "Radarlar" });
+    const sourcesListbox = screen.getByRole("listbox", { name: "İzlenen kaynaklar" });
+
+    // Every direct child of BOTH listboxes must strictly have role="option"
+    for (const lb of [radarsListbox, sourcesListbox]) {
+      for (const child of Array.from(lb.children)) {
+        expect(child).toHaveAttribute("role", "option");
+      }
+    }
+
+    const radarOptions = within(radarsListbox).getAllByRole("option");
+    expect(radarOptions).toHaveLength(1);
+    expect(radarOptions[0]).toHaveAttribute("aria-selected", "true");
+    expect(radarOptions[0]).toHaveTextContent("Burs Radarı");
+
+    const addWrap = container.querySelector(".mbar-menu .mbar-add-wrap")!;
+    expect(radarsListbox.contains(addWrap)).toBe(false);
+    expect(sourcesListbox.contains(addWrap)).toBe(false);
+
+    const mobileAddRadar = within(addWrap as HTMLElement).getByRole("button", {
+      name: "Radar ekle",
+    });
+    const mobileAddSource = within(addWrap as HTMLElement).getByRole("button", {
+      name: "Kaynak ekle",
+    });
+    expect(mobileAddRadar).toBeInTheDocument();
+    expect(mobileAddSource).toBeInTheDocument();
+
+    fireEvent.click(mobileAddRadar);
+    expect(onOpenCreateRadar).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("listbox")).toBeNull();
+
+    // Reopen and select radar option
+    fireEvent.click(switchBtn);
+    fireEvent.click(within(screen.getByRole("listbox", { name: "Radarlar" })).getByRole("option"));
+    expect(onSelectRadar).toHaveBeenCalledWith("rad_burs");
+  });
+
+  it("appends schedule interval and fetch error count in source sidebar sublabel per M3 design", () => {
+    const scheduledSources: readonly SourceSummaryDTO[] = [
+      makeSource({
+        source_id: "src_sched",
+        name: "Zamanlı kaynak",
+        health_state: "healthy",
+        active_record_count: 5,
+        schedule_enabled: true,
+        schedule_interval_s: 1800,
+      }),
+      makeSource({
+        source_id: "src_err",
+        name: "Hatalı kaynak",
+        health_state: "healthy",
+        active_record_count: 3,
+        last_run_status: "fetch_error",
+        consecutive_fetch_errors: 2,
+      }),
+    ];
+
+    render(
+      <AppShell
+        sources={scheduledSources}
+        selectedSourceId="src_sched"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+      >
+        <div>Body</div>
+      </AppShell>,
+    );
+
+    const nav = screen.getByRole("navigation", { name: "İzlenen kaynaklar" });
+    const [schedBtn, errBtn] = within(nav).getAllByRole("button");
+    expect(schedBtn?.querySelector(".mt")).toHaveTextContent(
+      "Sağlıklı · 5 kayıt · Her 30 dakika",
+    );
+    expect(errBtn?.querySelector(".mt")).toHaveTextContent("Erişim hatası (2) · 3 kayıt");
+  });
+
+  it("focuses Radar options via ArrowDown/ArrowUp on mobile switch button when viewing a Radar or when sources is empty", () => {
+    const radars: readonly RadarSummaryDTO[] = [
+      makeRadar({ radar_id: "rad_burs", name: "Burs Radarı" }),
+      makeRadar({ radar_id: "rad_hibe", name: "Hibe Radarı" }),
+    ];
+
+    const { container, rerender } = render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+        activeView="radar"
+        radars={radars}
+        selectedRadarId="rad_hibe"
+        onSelectRadar={vi.fn()}
+        onOpenCreateRadar={vi.fn()}
+        onStartCreate={vi.fn()}
+      >
+        <div>Radar</div>
+      </AppShell>,
+    );
+
+    const switchBtn = container.querySelector<HTMLButtonElement>(".mbar button.switch")!;
+    fireEvent.keyDown(switchBtn, { key: "ArrowDown" });
+
+    const radarListbox = screen.getByRole("listbox", { name: "Radarlar" });
+    const radarOptions = within(radarListbox).getAllByRole("option");
+    expect(document.activeElement).toBe(radarOptions[1]);
+
+    // ArrowUp inside radar listbox moves focus to first radar option
+    fireEvent.keyDown(radarListbox, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(radarOptions[0]);
+
+    // ArrowDown on trigger while already open focuses active radar option again
+    switchBtn.focus();
+    fireEvent.keyDown(switchBtn, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(radarOptions[1]);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // When sources is empty but radars exist, ArrowUp opens switcher onto last radar option
+    rerender(
+      <AppShell
+        sources={[]}
+        selectedSourceId={null}
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+        activeView="source"
+        radars={radars}
+        selectedRadarId={null}
+        onSelectRadar={vi.fn()}
+        onOpenCreateRadar={vi.fn()}
+        onStartCreate={vi.fn()}
+      >
+        <div>Boş</div>
+      </AppShell>,
+    );
+
+    const emptySourcesSwitch = container.querySelector<HTMLButtonElement>(".mbar button.switch")!;
+    fireEvent.keyDown(emptySourcesSwitch, { key: "ArrowUp" });
+    const emptyRadarOptions = within(
+      screen.getByRole("listbox", { name: "Radarlar" }),
+    ).getAllByRole("option");
+    expect(document.activeElement).toBe(emptyRadarOptions[1]);
   });
 });

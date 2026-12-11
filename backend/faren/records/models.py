@@ -8,11 +8,11 @@ import unicodedata
 from collections.abc import Sequence
 from datetime import date
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from faren.time import UtcDatetime
+from faren.urls import is_valid_http_url
 
 FieldType = Literal["str", "int", "float", "bool", "date", "url"]
 DISALLOWED_KEY_FIELD_TYPES: frozenset[FieldType] = frozenset({"float", "bool"})
@@ -23,27 +23,6 @@ MAX_FIELD_LABEL_LENGTH: int = 40
 
 _FIELD_NAME_RE: re.Pattern[str] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ISO_DATE_RE: re.Pattern[str] = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_ALLOWED_URL_SCHEMES: frozenset[str] = frozenset({"http", "https"})
-
-
-def is_valid_http_url(value: Any) -> bool:
-    """Return True iff value is a strict absolute ``http://`` or ``https://`` URL (ADR-002 R3)."""
-    if not isinstance(value, str) or not value:
-        return False
-    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
-        return False
-
-    try:
-        parsed = urlsplit(value)
-        hostname = parsed.hostname
-        port = parsed.port
-    except ValueError:
-        return False
-
-    if port is not None and port == 0:
-        return False
-
-    return parsed.scheme in _ALLOWED_URL_SCHEMES and bool(parsed.netloc) and bool(hostname)
 
 
 class FieldDef(BaseModel):

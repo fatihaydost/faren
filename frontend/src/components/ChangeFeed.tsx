@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
 
+import type {
+  FeedbackCreateRequest,
+  FeedbackDTO,
+} from "../api/sourcesClient";
+import { makeFeedbackKey } from "../hooks/useRadarsAndAlerts";
 import { formatFieldValue, formatTimestampTr } from "../lib/format";
 import {
   DEFAULT_SUSPECT_ESCALATION_THRESHOLD,
@@ -16,6 +21,7 @@ import {
   type RunEventGroup,
   type SourceDetailDTO,
 } from "../lib/recordView";
+import { FeedbackControls } from "./FeedbackControls";
 import {
   AlertOctagonIcon,
   ArrowRightIcon,
@@ -33,7 +39,32 @@ export interface ChangeFeedProps {
   readonly hasMore?: boolean;
   readonly isLoadingMore?: boolean;
   readonly onLoadMore?: () => void;
+  readonly sourceRadarId?: string | null;
+  readonly feedbackByKey?: Readonly<Record<string, FeedbackDTO>>;
+  readonly feedbackBusy?: boolean;
+  readonly onSubmitFeedback?: (
+    body: FeedbackCreateRequest,
+  ) => void | Promise<unknown>;
+  readonly onDeleteFeedback?: (
+    feedbackId: string,
+    sourceId: string,
+    recordKey: string,
+  ) => void | Promise<unknown>;
   readonly now?: Date;
+}
+
+interface ChangeFeedFeedbackContext {
+  readonly sourceRadarId: string | null;
+  readonly feedbackByKey: Readonly<Record<string, FeedbackDTO>>;
+  readonly feedbackBusy: boolean;
+  readonly onSubmitFeedback: (
+    body: FeedbackCreateRequest,
+  ) => void | Promise<unknown>;
+  readonly onDeleteFeedback: (
+    feedbackId: string,
+    sourceId: string,
+    recordKey: string,
+  ) => void | Promise<unknown>;
 }
 
 const MAX_INCIDENT_DETAIL_LENGTH = 240;
@@ -301,13 +332,15 @@ function renderRecordEvent(
   columns: DerivedTableColumns,
   schemaFieldMap: ReadonlyMap<string, FieldDef>,
   recordsByKey: ReadonlyMap<string, RecordDTO>,
+  feedbackContext: ChangeFeedFeedbackContext | null,
   now?: Date,
 ): ReactNode {
   const title = getEventRecordTitle(event, columns.titleField, recordsByKey);
-  const recordKey =
+  const rawRecordKey =
     typeof event.record_key === "string" && event.record_key.trim().length > 0
-      ? event.record_key.trim()
+      ? event.record_key
       : null;
+  const recordKey = rawRecordKey !== null ? rawRecordKey.trim() : null;
   const showRecordKey = recordKey !== null && recordKey !== title;
 
   let kindGlyph: ReactNode;
@@ -390,6 +423,26 @@ function renderRecordEvent(
                 <span className="feed-key num">{recordKey}</span>
               ) : null}
               <span className="feed-note">Sayfada artık yok</span>
+            </div>
+          ) : null}
+
+          {feedbackContext !== null && rawRecordKey !== null ? (
+            <div className="feed-item-feedback">
+              <FeedbackControls
+                sourceId={event.source_id}
+                recordKey={rawRecordKey}
+                radarId={feedbackContext.sourceRadarId}
+                eventId={event.event_id}
+                briefId={null}
+                feedback={
+                  feedbackContext.feedbackByKey[
+                    makeFeedbackKey(event.source_id, rawRecordKey)
+                  ] ?? null
+                }
+                busy={feedbackContext.feedbackBusy}
+                onSubmit={feedbackContext.onSubmitFeedback}
+                onDelete={feedbackContext.onDeleteFeedback}
+              />
             </div>
           ) : null}
         </div>
@@ -549,8 +602,25 @@ export function ChangeFeed({
   hasMore = false,
   isLoadingMore = false,
   onLoadMore,
+  sourceRadarId,
+  feedbackByKey,
+  feedbackBusy = false,
+  onSubmitFeedback,
+  onDeleteFeedback,
   now,
 }: ChangeFeedProps) {
+  const feedbackContext: ChangeFeedFeedbackContext | null =
+    feedbackByKey !== undefined &&
+    onSubmitFeedback !== undefined &&
+    onDeleteFeedback !== undefined
+      ? {
+          sourceRadarId: sourceRadarId ?? detail.radar_id ?? null,
+          feedbackByKey,
+          feedbackBusy,
+          onSubmitFeedback,
+          onDeleteFeedback,
+        }
+      : null;
   const loadMoreControl = renderLoadMoreControl(
     hasMore,
     isLoadingMore,
@@ -653,6 +723,7 @@ export function ChangeFeed({
                     columns,
                     schemaFieldMap,
                     recordsByKey,
+                    feedbackContext,
                     now,
                   );
                 case "bulk_summary":

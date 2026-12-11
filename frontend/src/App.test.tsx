@@ -34,6 +34,12 @@ type ExploreApproveResponse = components["schemas"]["ExploreApproveResponse"];
 type ProbationStatusResponse = components["schemas"]["ProbationStatusResponse"];
 type ProbationVerificationDTO = components["schemas"]["ProbationVerificationDTO"];
 type LatestRunSummaryDTO = components["schemas"]["LatestRunSummaryDTO"];
+type RadarSummaryDTO = components["schemas"]["RadarSummaryDTO"];
+type RadarDetailDTO = components["schemas"]["RadarDetailDTO"];
+type RadarBatchStartResponse = components["schemas"]["RadarBatchStartResponse"];
+type BriefDTO = components["schemas"]["BriefDTO"];
+type AlertDTO = components["schemas"]["AlertDTO"];
+type FeedbackDTO = components["schemas"]["FeedbackDTO"];
 
 interface NodeFsModule {
   existsSync(path: string): boolean;
@@ -172,6 +178,12 @@ function makeSummary(overrides: Partial<SourceSummaryDTO> = {}): SourceSummaryDT
     last_run_at: T_V2,
     last_healthy_at: T_V2,
     last_run_status: "ok",
+    radar_id: null,
+    schedule_enabled: false,
+    schedule_interval_s: 3600,
+    notify_on_gone: false,
+    next_run_at: null,
+    consecutive_fetch_errors: 0,
     ...overrides,
   };
 }
@@ -287,6 +299,48 @@ interface MockBackendHandlers {
     sourceId: string,
     init: RequestInit | undefined,
   ) => Promise<Response> | Response;
+  onFetchRadars?: () => Promise<Response> | Response;
+  onCreateRadar?: (
+    body: unknown,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onUpdateRadar?: (
+    radarId: string,
+    body: unknown,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onDeleteRadar?: (
+    radarId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onTriggerRadarRun?: (
+    radarId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onUpdateSourceSchedule?: (
+    sourceId: string,
+    body: unknown,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onFetchAlerts?: (
+    params: URLSearchParams,
+  ) => Promise<Response> | Response;
+  onMarkAlertRead?: (
+    alertId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onMarkAllAlertsRead?: (
+    body: unknown,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onSubmitFeedback?: (
+    body: unknown,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  onDeleteFeedback?: (
+    feedbackId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
 }
 
 interface MockBackendHarness {
@@ -296,17 +350,42 @@ interface MockBackendHarness {
   setSources(next: SourceSummaryDTO[]): void;
   setSourceState(sourceId: string, state: SourceFixtureState): void;
   deleteSourceState(sourceId: string): void;
+  setRadars(next: RadarSummaryDTO[]): void;
+  setRadarDetail(radarId: string, detail: RadarDetailDTO): void;
+  deleteRadarState(radarId: string): void;
+  setBriefs(next: BriefDTO[]): void;
+  setAlerts(next: AlertDTO[], nextCursor?: string | null): void;
+  setFeedback(next: FeedbackDTO[]): void;
 }
 
 function createMockBackend(initial: {
   sources: SourceSummaryDTO[];
   bySource: Record<string, SourceFixtureState>;
+  radars?: RadarSummaryDTO[];
+  byRadar?: Record<string, RadarDetailDTO>;
+  briefs?: BriefDTO[];
+  alerts?: AlertDTO[];
+  alertsNextCursor?: string | null;
+  alertsByCursor?: Record<
+    string,
+    { items: AlertDTO[]; unread_count: number; next_cursor: string | null }
+  >;
+  feedback?: FeedbackDTO[];
   handlers?: MockBackendHandlers;
 }): MockBackendHarness {
   let sources = [...initial.sources];
   const bySource = new Map<string, SourceFixtureState>(
     Object.entries(initial.bySource),
   );
+  let radars = [...(initial.radars ?? [])];
+  const byRadar = new Map<string, RadarDetailDTO>(
+    Object.entries(initial.byRadar ?? {}),
+  );
+  let briefs = [...(initial.briefs ?? [])];
+  let alerts = [...(initial.alerts ?? [])];
+  let alertsNextCursor: string | null = initial.alertsNextCursor ?? null;
+  const alertsByCursor = initial.alertsByCursor ?? {};
+  let feedbackItems = [...(initial.feedback ?? [])];
   const handlers = initial.handlers ?? {};
   const eventSources: MockEventSource[] = [];
   const runRequests: Array<{ url: string; init: RequestInit | undefined }> = [];
@@ -491,6 +570,275 @@ function createMockBackend(initial: {
       return makeJsonResponse(state.detail);
     }
 
+    const scheduleMatch = /^\/api\/sources\/([^/]+)\/schedule$/.exec(
+      parsed.pathname,
+    );
+    if (method === "PATCH" && scheduleMatch !== null) {
+      const sourceId = decodeURIComponent(scheduleMatch[1] ?? "");
+      if (handlers.onUpdateSourceSchedule !== undefined) {
+        return handlers.onUpdateSourceSchedule(
+          sourceId,
+          parseJsonBody(init),
+          init,
+        );
+      }
+      const state = bySource.get(sourceId);
+      if (state === undefined) {
+        return makeJsonResponse({ detail: "Source not found" }, 404);
+      }
+      const patch = (parseJsonBody(init) ?? {}) as Record<string, unknown>;
+      const updatedDetail: SourceDetailDTO = {
+        ...state.detail,
+        ...(typeof patch["schedule_enabled"] === "boolean"
+          ? { schedule_enabled: patch["schedule_enabled"] }
+          : {}),
+        ...(typeof patch["schedule_interval_s"] === "number"
+          ? { schedule_interval_s: patch["schedule_interval_s"] }
+          : {}),
+        ...(typeof patch["notify_on_gone"] === "boolean"
+          ? { notify_on_gone: patch["notify_on_gone"] }
+          : {}),
+        ...("radar_id" in patch
+          ? { radar_id: (patch["radar_id"] as string | null) ?? null }
+          : {}),
+      };
+      state.detail = updatedDetail;
+      sources = sources.map((item) =>
+        item.source_id === sourceId
+          ? {
+              ...item,
+              schedule_enabled: updatedDetail.schedule_enabled,
+              schedule_interval_s: updatedDetail.schedule_interval_s,
+              notify_on_gone: updatedDetail.notify_on_gone,
+              radar_id: updatedDetail.radar_id,
+              next_run_at: updatedDetail.next_run_at,
+            }
+          : item,
+      );
+      return makeJsonResponse(updatedDetail);
+    }
+
+    if (method === "GET" && parsed.pathname === "/api/radars") {
+      if (handlers.onFetchRadars !== undefined) {
+        return handlers.onFetchRadars();
+      }
+      return makeJsonResponse({ radars });
+    }
+
+    if (method === "POST" && parsed.pathname === "/api/radars") {
+      if (handlers.onCreateRadar !== undefined) {
+        return handlers.onCreateRadar(parseJsonBody(init), init);
+      }
+      return makeJsonResponse({ detail: "onCreateRadar not configured" }, 500);
+    }
+
+    const radarRunMatch = /^\/api\/radars\/([^/]+)\/run$/.exec(
+      parsed.pathname,
+    );
+    if (method === "POST" && radarRunMatch !== null) {
+      const radarId = decodeURIComponent(radarRunMatch[1] ?? "");
+      if (handlers.onTriggerRadarRun !== undefined) {
+        return handlers.onTriggerRadarRun(radarId, init);
+      }
+      const detail = byRadar.get(radarId);
+      const response: RadarBatchStartResponse = {
+        status: "accepted",
+        radar_id: radarId,
+        accepted_source_ids: detail?.sources.map((s) => s.source_id) ?? [],
+        skipped_source_ids: [],
+        started_at: T_V3,
+      };
+      return makeJsonResponse(response, 202);
+    }
+
+    const radarDetailMatch = /^\/api\/radars\/([^/]+)$/.exec(parsed.pathname);
+    if (radarDetailMatch !== null) {
+      const radarId = decodeURIComponent(radarDetailMatch[1] ?? "");
+      if (method === "GET") {
+        const detail = byRadar.get(radarId);
+        if (detail === undefined) {
+          return makeJsonResponse({ detail: "Radar not found" }, 404);
+        }
+        return makeJsonResponse(detail);
+      }
+      if (method === "PATCH") {
+        if (handlers.onUpdateRadar !== undefined) {
+          return handlers.onUpdateRadar(radarId, parseJsonBody(init), init);
+        }
+        return makeJsonResponse({ detail: "onUpdateRadar not configured" }, 500);
+      }
+      if (method === "DELETE") {
+        if (handlers.onDeleteRadar !== undefined) {
+          return handlers.onDeleteRadar(radarId, init);
+        }
+        radars = radars.filter((r) => r.radar_id !== radarId);
+        byRadar.delete(radarId);
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    if (method === "GET" && parsed.pathname === "/api/briefs") {
+      const radarId = parsed.searchParams.get("radar_id");
+      const sourceId = parsed.searchParams.get("source_id");
+      const filtered = briefs.filter((brief) => {
+        if (radarId !== null && brief.radar_id !== radarId) {
+          return false;
+        }
+        if (
+          sourceId !== null &&
+          brief.source_id !== sourceId &&
+          !brief.source_ids.includes(sourceId)
+        ) {
+          return false;
+        }
+        return true;
+      });
+      return makeJsonResponse({ items: filtered, next_cursor: null });
+    }
+
+    if (method === "POST" && parsed.pathname === "/api/alerts/read-all") {
+      if (handlers.onMarkAllAlertsRead !== undefined) {
+        return handlers.onMarkAllAlertsRead(parseJsonBody(init), init);
+      }
+      const body = (parseJsonBody(init) ?? {}) as { radar_id?: string | null };
+      const targetRadarId = body.radar_id ?? null;
+      let markedCount = 0;
+      alerts = alerts.map((alert) => {
+        if (
+          alert.read_at === null &&
+          (targetRadarId === null || alert.radar_id === targetRadarId)
+        ) {
+          markedCount += 1;
+          return { ...alert, read_at: T_V3 };
+        }
+        return alert;
+      });
+      const remainingUnread = alerts.filter((a) => a.read_at === null).length;
+      return makeJsonResponse({
+        updated_count: markedCount,
+        unread_count: remainingUnread,
+      });
+    }
+
+    const alertReadMatch = /^\/api\/alerts\/([^/]+)\/read$/.exec(
+      parsed.pathname,
+    );
+    if (method === "POST" && alertReadMatch !== null) {
+      const alertId = decodeURIComponent(alertReadMatch[1] ?? "");
+      if (handlers.onMarkAlertRead !== undefined) {
+        return handlers.onMarkAlertRead(alertId, init);
+      }
+      let updated: AlertDTO | null = null;
+      alerts = alerts.map((alert) => {
+        if (alert.alert_id === alertId) {
+          updated = { ...alert, read_at: alert.read_at ?? T_V3 };
+          return updated;
+        }
+        return alert;
+      });
+      if (updated === null) {
+        return makeJsonResponse({ detail: "Alert not found" }, 404);
+      }
+      return makeJsonResponse(updated);
+    }
+
+    if (method === "GET" && parsed.pathname === "/api/alerts") {
+      if (handlers.onFetchAlerts !== undefined) {
+        return handlers.onFetchAlerts(parsed.searchParams);
+      }
+      const cursor = parsed.searchParams.get("cursor");
+      if (cursor !== null && alertsByCursor[cursor] !== undefined) {
+        return makeJsonResponse(alertsByCursor[cursor]);
+      }
+      const radarId = parsed.searchParams.get("radar_id");
+      const unreadOnly = parsed.searchParams.get("unread_only") === "true";
+      const scoped = alerts.filter(
+        (alert) => radarId === null || alert.radar_id === radarId,
+      );
+      const unreadCount = scoped.filter((a) => a.read_at === null).length;
+      const items = unreadOnly
+        ? scoped.filter((a) => a.read_at === null)
+        : scoped;
+      return makeJsonResponse({
+        items,
+        unread_count: unreadCount,
+        next_cursor: alertsNextCursor,
+      });
+    }
+
+    const feedbackDeleteMatch = /^\/api\/feedback\/([^/]+)$/.exec(
+      parsed.pathname,
+    );
+    if (method === "DELETE" && feedbackDeleteMatch !== null) {
+      const feedbackId = decodeURIComponent(feedbackDeleteMatch[1] ?? "");
+      if (handlers.onDeleteFeedback !== undefined) {
+        return handlers.onDeleteFeedback(feedbackId, init);
+      }
+      feedbackItems = feedbackItems.filter(
+        (item) => item.feedback_id !== feedbackId,
+      );
+      return new Response(null, { status: 204 });
+    }
+
+    if (method === "GET" && parsed.pathname === "/api/feedback") {
+      const sourceId = parsed.searchParams.get("source_id");
+      const radarId = parsed.searchParams.get("radar_id");
+      const filtered = feedbackItems.filter((item) => {
+        if (sourceId !== null && item.source_id !== sourceId) {
+          return false;
+        }
+        if (radarId !== null) {
+          const rDetail = byRadar.get(radarId);
+          if (
+            rDetail !== undefined &&
+            !rDetail.sources.some((s) => s.source_id === item.source_id)
+          ) {
+            return false;
+          }
+        }
+        return true;
+      });
+      return makeJsonResponse({ items: filtered });
+    }
+
+    if (method === "POST" && parsed.pathname === "/api/feedback") {
+      if (handlers.onSubmitFeedback !== undefined) {
+        return handlers.onSubmitFeedback(parseJsonBody(init), init);
+      }
+      const body = (parseJsonBody(init) ?? {}) as {
+        source_id: string;
+        record_key: string;
+        vote: "up" | "down";
+        note?: string | null;
+        event_id?: string | null;
+        brief_id?: string | null;
+      };
+      const existing = feedbackItems.find(
+        (item) =>
+          item.source_id === body.source_id &&
+          item.record_key === body.record_key,
+      );
+      const saved: FeedbackDTO = {
+        feedback_id:
+          existing?.feedback_id ?? `fb_${feedbackItems.length + 1}`,
+        source_id: body.source_id,
+        record_key: body.record_key,
+        event_id: body.event_id ?? null,
+        brief_id: body.brief_id ?? null,
+        vote: body.vote,
+        note: body.note ?? null,
+        created_at: existing?.created_at ?? T_V3,
+        updated_at: T_V3,
+      };
+      feedbackItems = [
+        ...feedbackItems.filter(
+          (item) => item.feedback_id !== saved.feedback_id,
+        ),
+        saved,
+      ];
+      return makeJsonResponse(saved);
+    }
+
     return makeJsonResponse({ detail: `Unhandled route: ${method} ${rawUrl}` }, 404);
   });
 
@@ -509,6 +857,26 @@ function createMockBackend(initial: {
     deleteSourceState(sourceId) {
       sources = sources.filter((item) => item.source_id !== sourceId);
       bySource.delete(sourceId);
+    },
+    setRadars(next) {
+      radars = [...next];
+    },
+    setRadarDetail(radarId, detail) {
+      byRadar.set(radarId, detail);
+    },
+    deleteRadarState(radarId) {
+      radars = radars.filter((r) => r.radar_id !== radarId);
+      byRadar.delete(radarId);
+    },
+    setBriefs(next) {
+      briefs = [...next];
+    },
+    setAlerts(next, nextCursor = null) {
+      alerts = [...next];
+      alertsNextCursor = nextCursor;
+    },
+    setFeedback(next) {
+      feedbackItems = [...next];
     },
   };
 }
@@ -2720,6 +3088,781 @@ describe("App M2c Explore & Graduation integration", () => {
   });
 });
 
+describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integration", () => {
+  const FORBIDDEN_EN_JARGON_RE =
+    /\b(?:probation|canary|scripted|quarantined|fallback|batch|cursor|webhook|digest|polling|schema\s+lock|explorer|scheduler|analyst)\b/i;
+
+  function makeBrief(overrides: Partial<BriefDTO> = {}): BriefDTO {
+    return {
+      brief_id: "brf_01",
+      radar_id: "rad_burs",
+      source_id: "src_burs",
+      run_id: "run_v2",
+      status: "ok",
+      headline: "Kuantum bursu açıldı ve enerji desteği arttı",
+      summary: "Burs duyuruları kaynağında iki önemli değişiklik saptandı.",
+      items: [
+        {
+          source_id: "src_burs",
+          record_key: "SCH-2026-07",
+          event_id: "evt_new_07",
+          title: "Kuantum Ağları Bursu",
+          priority: "high",
+          score: 0.94,
+          reason: "Yeni açılan yüksek tutarlı burs programı.",
+          url: "http://127.0.0.1:8765/announcements/SCH-2026-07",
+        },
+      ],
+      source_ids: ["src_burs"],
+      change_event_ids: ["evt_new_07", "evt_chg_02"],
+      model_used: "openrouter/free-model",
+      llm_calls: 1,
+      total_tokens: 720,
+      probation_badge: null,
+      created_at: T_V3,
+      ...overrides,
+    };
+  }
+
+  function makeAlert(overrides: Partial<AlertDTO> = {}): AlertDTO {
+    return {
+      alert_id: "alt_01",
+      brief_id: "brf_01",
+      radar_id: "rad_burs",
+      source_id: "src_burs",
+      run_id: "run_v2",
+      severity: "high",
+      title: "Burs Radarı: Kuantum Ağları Bursu açıldı",
+      body: "Yeni açılan Kuantum Ağları Bursu için son başvuru 15 Ara 2026.",
+      links: [
+        {
+          source_id: "src_burs",
+          record_key: "SCH-2026-07",
+          label: "Kuantum Ağları Bursu",
+          url: "http://127.0.0.1:8765/announcements/SCH-2026-07",
+        },
+        {
+          source_id: "src_burs",
+          record_key: "SCH-BAD",
+          label: "Yasaklı bağlantı",
+          url: "javascript:alert(1)",
+        },
+      ],
+      probation_badge: null,
+      read_at: null,
+      created_at: T_V3,
+      ...overrides,
+    };
+  }
+
+  it("executes full M3 end-to-end flow: create Radar -> assign source -> 202 batch -> live analyst.completed SSE -> BriefCard & Uyarılar -> ScheduleBar -> Feedback submit/note/delete -> zero English jargon", async () => {
+    const fixture = buildStandardV2Fixture();
+    const createdRadars: RadarSummaryDTO[] = [];
+    const schedulePatches: Array<{ sourceId: string; body: unknown }> = [];
+    const submittedFeedbacks: unknown[] = [];
+    const deletedFeedbackIds: string[] = [];
+
+    const initialOlderBrief = makeBrief({
+      brief_id: "brf_old",
+      radar_id: null,
+      status: "fallback_host",
+      headline: "Önceki kontrol özeti",
+      summary: "Önceki kontrolde bir kayıt güncellendi.",
+      items: [],
+      created_at: T_V2,
+    });
+
+    const page2Alert = makeAlert({
+      alert_id: "alt_02",
+      severity: "medium",
+      title: "Burs Radarı: Temiz Enerji Desteği güncellendi",
+      body: "Aylık burs tutarı 1.500 -> 1.850 olarak güncellendi.",
+      links: [
+        {
+          source_id: "src_burs",
+          record_key: "SCH-2026-02",
+          label: "Temiz Enerji Araştırma Desteği",
+          url: "http://127.0.0.1:8765/announcements/SCH-2026-02",
+        },
+      ],
+      created_at: T_V2,
+    });
+
+    const harness = createMockBackend({
+      ...fixture,
+      radars: [],
+      byRadar: {},
+      briefs: [initialOlderBrief],
+      alerts: [],
+      alertsByCursor: {
+        alt_cursor_2: {
+          items: [page2Alert],
+          unread_count: 1,
+          next_cursor: null,
+        },
+      },
+      handlers: {
+        onCreateRadar: (body) => {
+          const payload = body as {
+            name: string;
+            description: string;
+            source_ids: string[];
+          };
+          const memberSources = fixture.sources
+            .filter((s) => payload.source_ids.includes(s.source_id))
+            .map((s) => ({ ...s, radar_id: "rad_burs" }));
+
+          const updatedSources = fixture.sources.map((s) =>
+            payload.source_ids.includes(s.source_id)
+              ? { ...s, radar_id: "rad_burs" }
+              : s,
+          );
+          harness.setSources(updatedSources);
+          for (const src of updatedSources) {
+            const existingState = fixture.bySource[src.source_id];
+            if (existingState !== undefined) {
+              existingState.detail = {
+                ...existingState.detail,
+                radar_id: src.radar_id,
+              };
+              harness.setSourceState(src.source_id, existingState);
+            }
+          }
+
+          const summary: RadarSummaryDTO = {
+            radar_id: "rad_burs",
+            name: payload.name,
+            description: payload.description,
+            status: "active",
+            enabled: true,
+            batch_running: false,
+            member_count: memberSources.length,
+            unread_alert_count: 0,
+            latest_brief_at: null,
+            latest_brief_headline: null,
+            created_at: T_V3,
+            updated_at: T_V3,
+          };
+          const detail: RadarDetailDTO = {
+            ...summary,
+            sources: memberSources,
+            recent_briefs: [],
+          };
+          createdRadars.push(summary);
+          harness.setRadars([summary]);
+          harness.setRadarDetail("rad_burs", detail);
+          return makeJsonResponse(detail, 201);
+        },
+        onTriggerRadarRun: (radarId) => {
+          const current = createdRadars[0]!;
+          const runningSummary: RadarSummaryDTO = {
+            ...current,
+            batch_running: true,
+          };
+          const runningDetail: RadarDetailDTO = {
+            ...runningSummary,
+            sources: [{ ...fixture.sources[0]!, radar_id: "rad_burs" }],
+            recent_briefs: [],
+          };
+          harness.setRadars([runningSummary]);
+          harness.setRadarDetail(radarId, runningDetail);
+          const response: RadarBatchStartResponse = {
+            status: "accepted",
+            radar_id: radarId,
+            accepted_source_ids: ["src_burs"],
+            skipped_source_ids: [],
+            started_at: T_V3,
+          };
+          return makeJsonResponse(response, 202);
+        },
+        onUpdateSourceSchedule: (sourceId, body) => {
+          schedulePatches.push({ sourceId, body });
+          const patch = body as Record<string, unknown>;
+          const st = fixture.bySource[sourceId]!;
+          st.detail = {
+            ...st.detail,
+            ...(typeof patch["schedule_enabled"] === "boolean"
+              ? {
+                  schedule_enabled: patch["schedule_enabled"],
+                  next_run_at: patch["schedule_enabled"]
+                    ? "2026-12-10T11:30:00Z"
+                    : null,
+                }
+              : {}),
+            ...(typeof patch["schedule_interval_s"] === "number"
+              ? { schedule_interval_s: patch["schedule_interval_s"] }
+              : {}),
+            ...(typeof patch["notify_on_gone"] === "boolean"
+              ? { notify_on_gone: patch["notify_on_gone"] }
+              : {}),
+            ...("radar_id" in patch
+              ? { radar_id: (patch["radar_id"] as string | null) ?? null }
+              : {}),
+          };
+          harness.setSourceState(sourceId, st);
+          harness.setSources(
+            fixture.sources.map((s) =>
+              s.source_id === sourceId
+                ? {
+                    ...s,
+                    schedule_enabled: st.detail.schedule_enabled,
+                    schedule_interval_s: st.detail.schedule_interval_s,
+                    notify_on_gone: st.detail.notify_on_gone,
+                    radar_id: st.detail.radar_id,
+                    next_run_at: st.detail.next_run_at,
+                  }
+                : s,
+            ),
+          );
+          return makeJsonResponse(st.detail);
+        },
+        onSubmitFeedback: (body) => {
+          submittedFeedbacks.push(body);
+          const payload = body as {
+            source_id: string;
+            record_key: string;
+            vote: "up" | "down";
+            note?: string | null;
+            event_id?: string | null;
+            brief_id?: string | null;
+          };
+          const saved: FeedbackDTO = {
+            feedback_id: `fb_${payload.record_key}`,
+            source_id: payload.source_id,
+            record_key: payload.record_key,
+            event_id: payload.event_id ?? null,
+            brief_id: payload.brief_id ?? null,
+            vote: payload.vote,
+            note: payload.note ?? null,
+            created_at: T_V3,
+            updated_at: T_V3,
+          };
+          harness.setFeedback([saved]);
+          return makeJsonResponse(saved);
+        },
+        onDeleteFeedback: (feedbackId) => {
+          deletedFeedbackIds.push(feedbackId);
+          harness.setFeedback([]);
+          return new Response(null, { status: 204 });
+        },
+      },
+    });
+
+    const { container } = render(
+      <App invalidationDebounceMs={0} now={FIXED_NOW} />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+    });
+
+    // Only ONE single SSE connection shared between useSourceMonitor and useRadarsAndAlerts
+    expect(harness.eventSources).toHaveLength(1);
+    act(() => {
+      harness.eventSources[0]?.emitOpen();
+    });
+
+    // D1: RecordsTable must have ZERO feedback controls
+    const recordsTable = screen.getByRole("table");
+    expect(
+      within(recordsTable).queryByRole("group", {
+        name: "İlgililik geri bildirimi",
+      }),
+    ).toBeNull();
+
+    // Step 1: Open + Radar ekle in sidebar -> create Radar assigning src_burs
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Radar ekle" }));
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Yeni radar oluştur" }),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Radar adı"), {
+      target: { value: "Burs Radarı" },
+    });
+    fireEvent.change(screen.getByLabelText("Kısa açıklama (isteğe bağlı)"), {
+      target: { value: "Önemli lisansüstü burs değişiklikleri" },
+    });
+    fireEvent.click(screen.getByLabelText("Burs duyuruları"));
+    fireEvent.click(screen.getByRole("button", { name: "Radarı oluştur" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs Radarı" }),
+      ).toBeInTheDocument();
+    });
+    expect(createdRadars).toHaveLength(1);
+    expect(
+      within(sidebar).getByRole("button", { name: /Burs Radarı/ }),
+    ).toHaveAttribute("aria-current", "page");
+
+    // Step 2: Trigger 202 Radar batch run
+    fireEvent.click(screen.getByRole("button", { name: "Şimdi kontrol et" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Kontrol sürüyor…" }),
+      ).toBeDisabled();
+    });
+
+    // Step 3: Backend finishes Analyst -> emits live analyst.completed SSE on the SINGLE EventSource
+    const liveBrief = makeBrief();
+    const liveAlert = makeAlert();
+    const updatedRadarSummary: RadarSummaryDTO = {
+      ...createdRadars[0]!,
+      batch_running: false,
+      unread_alert_count: 2,
+      latest_brief_at: T_V3,
+      latest_brief_headline: liveBrief.headline,
+    };
+    const updatedRadarDetail: RadarDetailDTO = {
+      ...updatedRadarSummary,
+      sources: [{ ...fixture.sources[0]!, radar_id: "rad_burs" }],
+      recent_briefs: [liveBrief],
+    };
+    harness.setRadars([updatedRadarSummary]);
+    harness.setRadarDetail("rad_burs", updatedRadarDetail);
+    harness.setBriefs([liveBrief, initialOlderBrief]);
+    harness.setAlerts([liveAlert], "alt_cursor_2");
+
+    act(() => {
+      harness.eventSources[0]?.emitEvent({
+        v: 1,
+        event_id: "sse_analyst_01",
+        type: "analyst.completed",
+        ts: T_V3,
+        source_id: "src_burs",
+        radar_id: "rad_burs",
+        run_id: "run_v2",
+        payload: {
+          brief_id: "brf_01",
+          alert_id: "alt_01",
+          status: "ok",
+          headline: liveBrief.headline,
+          item_count: 1,
+          llm_calls: 1,
+          total_tokens: 720,
+        },
+      });
+    });
+
+    // BriefCard ("Model özeti") & topbar Uyarılar unread badge update live!
+    await waitFor(() => {
+      expect(
+        screen.getByText("Kuantum bursu açıldı ve enerji desteği arttı"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Model özeti")).toBeInTheDocument();
+    });
+
+    const topbar = container.querySelector<HTMLElement>("header.topbar")!;
+    const alertsTopBtn = within(topbar).getByRole("button", {
+      name: /Uyarılar, 1 okunmamış/,
+    });
+    expect(alertsTopBtn).toBeInTheDocument();
+
+    // Zero English jargon in Radar view
+    expect(container.textContent ?? "").not.toMatch(FORBIDDEN_EN_JARGON_RE);
+
+    // Step 4: Open Uyarılar -> verify safe links (javascript: stripped), paginate, mark Okundu, open source
+    fireEvent.click(alertsTopBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Web Uyarıları" }),
+      ).toBeInTheDocument();
+    });
+
+    const verifiedLink = screen.getByRole("link", {
+      name: "Kuantum Ağları Bursu",
+    });
+    expect(verifiedLink).toHaveAttribute(
+      "href",
+      "http://127.0.0.1:8765/announcements/SCH-2026-07",
+    );
+    expect(screen.queryByText("Yasaklı bağlantı")).not.toBeInTheDocument();
+
+    // Cursor pagination loads page 2
+    fireEvent.click(screen.getByRole("button", { name: "Daha fazla yükle" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("Burs Radarı: Temiz Enerji Desteği güncellendi"),
+      ).toBeInTheDocument();
+    });
+
+    // Mark first alert read
+    const alertCard1 = container.querySelector<HTMLElement>(
+      '[data-alert-id="alt_01"]',
+    )!;
+    fireEvent.click(within(alertCard1).getByRole("button", { name: "Okundu" }));
+    await waitFor(() => {
+      expect(alertCard1).toHaveAttribute("data-unread", "false");
+    });
+
+    // Jump back to source via Kaynağı aç
+    fireEvent.click(
+      within(alertCard1).getByRole("button", { name: "Kaynağı aç" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+    });
+
+    // Step 5: Source view renders ScheduleBar + latest BriefCard + brief history toggle
+    const scheduleCheckbox = screen.getByLabelText("Otomatik kontrol");
+    expect(scheduleCheckbox).not.toBeChecked();
+    fireEvent.click(scheduleCheckbox);
+    await waitFor(() => {
+      expect(schedulePatches).toContainEqual({
+        sourceId: "src_burs",
+        body: { schedule_enabled: true },
+      });
+      expect(screen.getByLabelText("Otomatik kontrol")).toBeChecked();
+    });
+
+    // Latest brief shown with history toggle for older brief
+    expect(screen.getByText("Değişiklik Özeti")).toBeInTheDocument();
+    expect(screen.getByText("Model özeti")).toBeInTheDocument();
+    expect(screen.queryByText("Önceki kontrol özeti")).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Önceki özetleri göster (1)" }),
+    );
+    expect(screen.getByText("Önceki kontrol özeti")).toBeInTheDocument();
+    expect(screen.getByText("Otomatik özet")).toBeInTheDocument();
+
+    // Step 6: Submit 👍 İlgili + optional note on BriefCard, then toggle off on ChangeFeed via DELETE /api/feedback/{id}
+    const briefCard = container.querySelector<HTMLElement>(
+      '[data-brief-id="brf_01"]',
+    )!;
+    fireEvent.click(within(briefCard).getByRole("button", { name: "İlgili" }));
+    await waitFor(() => {
+      const noteInput = within(briefCard).getByPlaceholderText(
+        "Kısa not (isteğe bağlı)…",
+      );
+      expect(noteInput).toBeInTheDocument();
+      expect(noteInput).toBeEnabled();
+    });
+    // Flush passive FeedbackControls sync effect before typing a note
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const briefNoteInput = within(briefCard).getByPlaceholderText(
+      "Kısa not (isteğe bağlı)…",
+    );
+    fireEvent.change(briefNoteInput, { target: { value: "Mutlaka başvur" } });
+    expect(briefNoteInput).toHaveValue("Mutlaka başvur");
+    fireEvent.click(within(briefCard).getByRole("button", { name: "Kaydet" }));
+    await waitFor(() => {
+      expect(submittedFeedbacks).toContainEqual({
+        source_id: "src_burs",
+        record_key: "SCH-2026-07",
+        vote: "up",
+        note: "Mutlaka başvur",
+        event_id: "evt_new_07",
+        brief_id: "brf_01",
+      });
+    });
+
+    // Switch to Değişiklikler tab -> same record shows active 👍 İlgili on ChangeFeed card, click toggles off via DELETE
+    fireEvent.click(screen.getByRole("tab", { name: /Değişiklikler/ }));
+    const feedItem = container.querySelector<HTMLElement>(
+      '[data-event-id="evt_new_07"]',
+    )!;
+    const feedUpBtn = within(feedItem).getByRole("button", { name: "İlgili" });
+    expect(feedUpBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(feedUpBtn);
+    await waitFor(() => {
+      expect(deletedFeedbackIds).toEqual(["fb_SCH-2026-07"]);
+      expect(
+        within(feedItem).getByRole("button", { name: "İlgili" }),
+      ).toHaveAttribute("aria-pressed", "false");
+    });
+
+    // Step 7: Navigate back to Radar -> two-step D3 delete navigates cleanly back to source view
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Burs Radarı/ }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs Radarı" }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sil" }));
+    expect(
+      screen.getByText(/Bağlı kaynaklar ve kayıtlar korunur/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Radarı sil" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+    });
+
+    // Final hygiene check: zero inline styles, zero English jargon, still single SSE connection
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
+    expect(container.textContent ?? "").not.toMatch(FORBIDDEN_EN_JARGON_RE);
+    expect(harness.eventSources).toHaveLength(1);
+  });
+
+  it("never flashes radar-missing empty state while post-delete refresh fetches are in flight", async () => {
+    const fixture = buildStandardV2Fixture();
+    const radarSummary: RadarSummaryDTO = {
+      radar_id: "rad_del",
+      name: "Silinecek Radar",
+      description: "Geçici radar",
+      status: "active",
+      enabled: true,
+      batch_running: false,
+      member_count: 1,
+      unread_alert_count: 0,
+      latest_brief_at: null,
+      latest_brief_headline: null,
+      created_at: T_V2,
+      updated_at: T_V2,
+    };
+    const radarDetail: RadarDetailDTO = {
+      ...radarSummary,
+      sources: [fixture.sources[0]!],
+      recent_briefs: [],
+    };
+
+    let deleteTriggered = false;
+    let resolveDeferredRadars: ((res: Response) => void) | null = null;
+    let resolveDeferredAlerts: ((res: Response) => void) | null = null;
+
+    const harness = createMockBackend({
+      ...fixture,
+      radars: [radarSummary],
+      byRadar: { rad_del: radarDetail },
+      handlers: {
+        onDeleteRadar: (radarId) => {
+          deleteTriggered = true;
+          harness.deleteRadarState(radarId);
+          return new Response(null, { status: 204 });
+        },
+        onFetchRadars: () => {
+          if (!deleteTriggered) {
+            return makeJsonResponse({ radars: [radarSummary] });
+          }
+          return new Promise<Response>((resolve) => {
+            resolveDeferredRadars = resolve;
+          });
+        },
+        onFetchAlerts: () => {
+          if (!deleteTriggered) {
+            return makeJsonResponse({
+              items: [],
+              unread_count: 0,
+              next_cursor: null,
+            });
+          }
+          return new Promise<Response>((resolve) => {
+            resolveDeferredAlerts = resolve;
+          });
+        },
+      },
+    });
+
+    const { container } = render(
+      <App invalidationDebounceMs={0} now={FIXED_NOW} />,
+    );
+
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    await waitFor(() => {
+      expect(
+        within(sidebar).getByRole("button", { name: /Silinecek Radar/ }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      within(sidebar).getByRole("button", { name: /Silinecek Radar/ }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Silinecek Radar" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Sil" }));
+    fireEvent.click(screen.getByRole("button", { name: "Radarı sil" }));
+
+    // While post-delete refresh promises are STILL unresolved, App must transition cleanly
+    // to source view and NEVER render data-empty="radar-missing"
+    await waitFor(() => {
+      expect(resolveDeferredRadars).not.toBeNull();
+      expect(resolveDeferredAlerts).not.toBeNull();
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-empty="radar-missing"]')).toBeNull();
+
+    // Resolve deferred post-delete refreshes cleanly
+    await act(async () => {
+      resolveDeferredRadars?.(makeJsonResponse({ radars: [] }));
+      resolveDeferredAlerts?.(
+        makeJsonResponse({ items: [], unread_count: 0, next_cursor: null }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[data-empty="radar-missing"]')).toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+    ).toBeInTheDocument();
+  });
+
+  it("clears stale feedbackError across Radar/Source navigation and resets Radar alerts filter when leaving Uyarılar", async () => {
+    const fixture = buildStandardV2Fixture();
+    const radarA: RadarSummaryDTO = {
+      radar_id: "rad_a",
+      name: "Burs Radarı",
+      description: "Burslar",
+      status: "active",
+      enabled: true,
+      batch_running: false,
+      member_count: 1,
+      unread_alert_count: 2,
+      latest_brief_at: T_V3,
+      latest_brief_headline: "Yeni burs",
+      created_at: T_V2,
+      updated_at: T_V3,
+    };
+    const radarB: RadarSummaryDTO = {
+      radar_id: "rad_b",
+      name: "Sessiz Radar",
+      description: "Uyarı yok",
+      status: "active",
+      enabled: true,
+      batch_running: false,
+      member_count: 1,
+      unread_alert_count: 0,
+      latest_brief_at: null,
+      latest_brief_headline: null,
+      created_at: T_V2,
+      updated_at: T_V2,
+    };
+    const briefA = makeBrief({ radar_id: "rad_a", source_id: "src_burs" });
+    const radarADetail: RadarDetailDTO = {
+      ...radarA,
+      sources: [{ ...fixture.sources[0]!, radar_id: "rad_a" }],
+      recent_briefs: [briefA],
+    };
+    const radarBDetail: RadarDetailDTO = {
+      ...radarB,
+      sources: [{ ...fixture.sources[1]!, radar_id: "rad_b" }],
+      recent_briefs: [],
+    };
+    const alertA1 = makeAlert({ alert_id: "alt_a1", radar_id: "rad_a" });
+    const alertA2 = makeAlert({
+      alert_id: "alt_a2",
+      radar_id: "rad_a",
+      title: "İkinci burs uyarısı",
+    });
+
+    createMockBackend({
+      ...fixture,
+      radars: [radarA, radarB],
+      byRadar: { rad_a: radarADetail, rad_b: radarBDetail },
+      briefs: [briefA],
+      alerts: [alertA1, alertA2],
+      handlers: {
+        onSubmitFeedback: () =>
+          makeJsonResponse({ detail: "Geri bildirim sunucu hatası" }, 500),
+      },
+    });
+
+    const { container } = render(
+      <App invalidationDebounceMs={0} now={FIXED_NOW} />,
+    );
+
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const topbar = container.querySelector<HTMLElement>("header.topbar")!;
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+      expect(
+        within(topbar).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
+      ).toBeInTheDocument();
+      expect(
+        container.querySelector('[data-brief-id="brf_01"]'),
+      ).not.toBeNull();
+    });
+
+    // 1. Trigger feedback error on Source -> navigate to Radar -> stale error must be cleared
+    const sourceBrief = container.querySelector<HTMLElement>(
+      '[data-brief-id="brf_01"]',
+    )!;
+    fireEvent.click(within(sourceBrief).getByRole("button", { name: "İlgili" }));
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="feedback-error"]'),
+      ).toHaveTextContent("Geri bildirim kaydedilemedi");
+    });
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Burs Radarı/ }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs Radarı" }),
+      ).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-banner="radar-error"]')).toBeNull();
+
+    // 2. Trigger feedback error on Radar -> return to the SAME already-selected Source -> stale error must be cleared
+    const radarBrief = container.querySelector<HTMLElement>(
+      '[data-brief-id="brf_01"]',
+    )!;
+    fireEvent.click(within(radarBrief).getByRole("button", { name: "İlgili" }));
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="radar-error"]'),
+      ).toHaveTextContent("Geri bildirim kaydedilemedi");
+    });
+
+    fireEvent.click(
+      within(sidebar).getByRole("button", { name: /Burs duyuruları/ }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-banner="feedback-error"]')).toBeNull();
+
+    // 3. Open Uyarılar -> filter to Sessiz Radar (0 unread) -> close Uyarılar -> global badge restores 2 okunmamış
+    fireEvent.click(
+      within(topbar).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Web Uyarıları" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Radar filtresi"), {
+      target: { value: "rad_b" },
+    });
+    await waitFor(() => {
+      expect(
+        within(topbar).getByRole("button", { name: "Uyarılar" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Kapat" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+      expect(
+        within(topbar).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
+      ).toBeInTheDocument();
+      expect(
+        container.querySelector('[data-brief-id="brf_01"]'),
+      ).not.toBeNull();
+    });
+  });
+});
+
 describe("Static CSS & Component Hygiene Audit", () => {
   it("imports both tokens.css and app.css from main.tsx and verifies app.css has zero hex/rgb/hsl/font/CDN literals and required layout contracts", async () => {
     const { fs, path, srcDir } = await loadNodeModules();
@@ -2762,6 +3905,22 @@ describe("Static CSS & Component Hygiene Audit", () => {
     expect(css).toContain(".explore-create-panel");
     expect(css).toContain(".explore-workspace");
     expect(css).toContain(".explore-diff-tbl");
+    // M3 component selectors & specificity invariants
+    expect(css).toContain(".topbar-alerts");
+    expect(css).toContain(".topbar-alerts-badge");
+    expect(css).toContain(".mbar-alerts");
+    expect(css).toContain(".radar-unread-dot");
+    expect(css).toContain(".schedule-bar");
+    expect(css).toContain(".brief-card");
+    expect(css).toContain(".feedback-controls");
+    expect(css).toContain(".alerts-panel");
+    expect(css).toContain(".alert-card--unread");
+    expect(css).toContain(".radar-workspace");
+    expect(css).toContain(".radar-create-panel");
+    expect(css).toMatch(
+      /\.btn\.quiet\.radar-btn-danger\s*\{[^}]*color\s*:\s*var\(--danger\)/,
+    );
+    expect(css).not.toMatch(/(?:^|[\s,}])\.radar-btn-danger\b/);
 
     // Specific layout & accessibility invariants verified in review:
     // 1. Table cell helpers outrank `.tbl tbody td` / `.tbl thead th` specificity
@@ -2781,6 +3940,10 @@ describe("Static CSS & Component Hygiene Audit", () => {
     const mobileBlock = css.split(/@media\s*\(\s*max-width\s*:\s*720px\s*\)/)[1] ?? "";
     expect(mobileBlock).toMatch(/\.seg\s*\{[^}]*display\s*:\s*flex/);
     expect(mobileBlock).not.toMatch(/grid-template-columns\s*:\s*repeat\(3/);
+    // 5b. Mobile column feedback note input resets flex-basis so input stays compact (>= 44px, not 200px tall)
+    expect(mobileBlock).toMatch(
+      /\.feedback-note-input\s*\{[^}]*flex\s*:\s*0\s+0\s+auto/,
+    );
     // 6. Desktop table row accent bar uses ::before pseudo-element (avoids Chromium border-collapse inset shadow artifact)
     expect(css).toMatch(
       /\.tbl\s+tbody\s+tr\.row--new\s+td:first-child::before[\s\S]*background-color\s*:\s*var\(--mark\)/,
@@ -2823,10 +3986,10 @@ describe("Static CSS & Component Hygiene Audit", () => {
     }
   });
 
-  it("enforces ZERO hardcoded hex/rgb/hsl colors, inline style= attributes, hardcoded font names, or external URLs across all non-test src/**/*.tsx files", async () => {
+  it("enforces ZERO hardcoded hex/rgb/hsl colors, inline style= attributes, hardcoded font names, or external URLs across all non-test src/**/*.{ts,tsx} files", async () => {
     const { fs, path, srcDir } = await loadNodeModules();
 
-    const tsxFiles: string[] = [];
+    const sourceFiles: string[] = [];
     const walk = (dir: string): void => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const fullPath = path.join(dir, entry.name);
@@ -2834,16 +3997,18 @@ describe("Static CSS & Component Hygiene Audit", () => {
           walk(fullPath);
         } else if (
           entry.isFile() &&
-          entry.name.endsWith(".tsx") &&
-          !entry.name.endsWith(".test.tsx")
+          (entry.name.endsWith(".tsx") || entry.name.endsWith(".ts")) &&
+          !entry.name.endsWith(".test.tsx") &&
+          !entry.name.endsWith(".test.ts") &&
+          entry.name !== "generated.ts"
         ) {
-          tsxFiles.push(fullPath);
+          sourceFiles.push(fullPath);
         }
       }
     };
     walk(srcDir);
 
-    expect(tsxFiles.length).toBeGreaterThanOrEqual(7);
+    expect(sourceFiles.length).toBeGreaterThanOrEqual(14);
 
     const stripJsCommentsPreservingUrls = (source: string): string =>
       source.replace(
@@ -2874,7 +4039,7 @@ describe("Static CSS & Component Hygiene Audit", () => {
       [],
     );
 
-    for (const filePath of tsxFiles) {
+    for (const filePath of sourceFiles) {
       const rel = path.relative(srcDir, filePath);
       const raw = fs.readFileSync(filePath, "utf8");
       const stripped = stripJsCommentsPreservingUrls(raw);

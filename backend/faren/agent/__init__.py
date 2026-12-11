@@ -1,5 +1,20 @@
-"""Host-side Explorer Agent, DOM inspection, expectation clamping, memorization gate, and Canary."""
+"""Host-side Explorer, Canary, and change-triggered Analyst agents and helpers."""
 
+from faren.agent.analyst import (
+    DEFAULT_ANALYST_DEADLINE_S,
+    MAX_ANALYST_EVENTS_FOR_LLM,
+    MAX_ANALYST_HEADLINE_CHARS,
+    MAX_ANALYST_PROMPT_CONTEXT_CHARS,
+    MAX_ANALYST_REASON_CHARS,
+    MAX_ANALYST_SUMMARY_CHARS,
+    MAX_SIBLING_RECORDS_PER_SOURCE,
+    MAX_SIBLING_SOURCES,
+    AnalystLLMItem,
+    AnalystOutputEnvelope,
+    AnalystResult,
+    AnalystService,
+    select_actionable_events,
+)
 from faren.agent.canary import (
     CANARY_MIN_GROUNDED_RECORDS,
     CANARY_SAMPLE_LIMIT,
@@ -91,6 +106,7 @@ from faren.agent.service import (
 __all__ = [
     "CANARY_MIN_GROUNDED_RECORDS",
     "CANARY_SAMPLE_LIMIT",
+    "DEFAULT_ANALYST_DEADLINE_S",
     "DEFAULT_CANARY_CALL_DEADLINE_S",
     "DEFAULT_CANARY_MIN_OVERLAP",
     "DEFAULT_EXPLORE_SHUTDOWN_TIMEOUT_S",
@@ -103,6 +119,11 @@ __all__ = [
     "FAREN_GLOBAL_DAILY_TOKEN_BUDGET_ENV",
     "INSPECT_TIMEOUT_S",
     "MAX_AGENT_FEEDBACK_CHARS",
+    "MAX_ANALYST_EVENTS_FOR_LLM",
+    "MAX_ANALYST_HEADLINE_CHARS",
+    "MAX_ANALYST_PROMPT_CONTEXT_CHARS",
+    "MAX_ANALYST_REASON_CHARS",
+    "MAX_ANALYST_SUMMARY_CHARS",
     "MAX_EXPECTATIONS_SAMPLE_RECORDS",
     "MAX_EXPLORER_CHURN_RATIO",
     "MAX_EXPLORER_DEADLINE_S",
@@ -115,6 +136,8 @@ __all__ = [
     "MAX_INSPECT_SELECTOR_CHARS",
     "MAX_INSPECT_SERIALIZE_CHARS",
     "MAX_PREVIEW_RECORDS",
+    "MAX_SIBLING_RECORDS_PER_SOURCE",
+    "MAX_SIBLING_SOURCES",
     "MAX_SOURCE_NAME_CHARS",
     "MAX_USER_NOTE_CHARS",
     "MIN_EXPLORER_FILL_RATE",
@@ -122,6 +145,10 @@ __all__ = [
     "SHUTDOWN_CANCEL_FAILURE_REASON",
     "UNTRUSTED_END",
     "UNTRUSTED_START",
+    "AnalystLLMItem",
+    "AnalystOutputEnvelope",
+    "AnalystResult",
+    "AnalystService",
     "CanaryDiffRow",
     "CanaryDiffStatus",
     "CanaryExtractionResponse",
@@ -160,6 +187,7 @@ __all__ = [
     "sanitize_agent_feedback",
     "sanitize_single_line_summary",
     "sanitize_user_note",
+    "select_actionable_events",
     "select_primary_content_subtree",
     "wrap_untrusted_snapshot",
 ]

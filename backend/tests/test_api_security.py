@@ -106,7 +106,7 @@ async def test_health_endpoint_accepts_localhost_and_127_and_reports_wal(tmp_pat
             assert parsed.status == "ok"
             assert parsed.version == __version__
             assert parsed.db_journal_mode == "wal"
-            assert parsed.schema_version == "0004_graduation_explorer.sql"
+            assert parsed.schema_version == "0005_radar_analyst_scheduler.sql"
 
 
 @pytest.mark.parametrize(
@@ -764,3 +764,91 @@ async def test_m2c_mutating_routes_enforce_localhost_write_guard(tmp_path: Path)
             assert allowed.status_code not in (403, 415), (
                 f"{method} {path} -> {allowed.status_code}"
             )
+
+
+async def test_m3_mutating_routes_enforce_localhost_write_guard(tmp_path: Path) -> None:
+    """All M3 mutating POST/PATCH/DELETE routes reject missing/foreign Origin (403) and non-JSON (415)."""  # noqa: E501
+    app = create_app(db_path=tmp_path / "m3_guard.db")
+    routes: list[tuple[str, str, bytes]] = [
+        ("POST", "/api/radars", b'{"name":"Burs Radari"}'),
+        ("PATCH", "/api/radars/rad_1", b'{"name":"Guncel"}'),
+        ("DELETE", "/api/radars/rad_1", b""),
+        ("POST", "/api/radars/rad_1/run", b"{}"),
+        ("PATCH", "/api/sources/src_1/schedule", b'{"schedule_enabled":true}'),
+        ("POST", "/api/alerts/alt_1/read", b"{}"),
+        ("POST", "/api/alerts/read-all", b"{}"),
+        ("POST", "/api/feedback", b'{"source_id":"src_1","record_key":"k1","vote":"up"}'),
+        ("DELETE", "/api/feedback/fbk_1", b""),
+    ]
+
+    async with _lifespan_client(app) as client:
+        for method, path, body in routes:
+            spoofed_host = await client.request(
+                method,
+                path,
+                headers={
+                    "Host": "evil.example",
+                    "Origin": "http://127.0.0.1:5173",
+                    "Content-Type": "application/json",
+                },
+                content=body,
+            )
+            assert spoofed_host.status_code == 403, f"{method} {path} spoofed Host"
+            assert not any(
+                k.lower().startswith("access-control-allow-") for k in spoofed_host.headers
+            )
+
+            no_origin = await client.request(
+                method,
+                path,
+                headers={"Sec-Fetch-Site": "same-site", "Content-Type": "application/json"},
+                content=body,
+            )
+            assert no_origin.status_code == 403, f"{method} {path} missing Origin"
+            assert not any(k.lower().startswith("access-control-allow-") for k in no_origin.headers)
+
+            foreign_origin = await client.request(
+                method,
+                path,
+                headers={"Origin": "http://evil.example", "Content-Type": "application/json"},
+                content=body,
+            )
+            assert foreign_origin.status_code == 403, f"{method} {path} foreign Origin"
+            assert not any(
+                k.lower().startswith("access-control-allow-") for k in foreign_origin.headers
+            )
+
+            no_ct = await client.request(
+                method,
+                path,
+                headers={"Origin": "http://127.0.0.1:5173"},
+                content=body,
+            )
+            assert no_ct.status_code == 415, f"{method} {path} missing Content-Type"
+            assert not any(k.lower().startswith("access-control-allow-") for k in no_ct.headers)
+
+            bad_ct = await client.request(
+                method,
+                path,
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "Content-Type": "text/plain",
+                },
+                content=body,
+            )
+            assert bad_ct.status_code == 415, f"{method} {path} non-JSON Content-Type"
+            assert not any(k.lower().startswith("access-control-allow-") for k in bad_ct.headers)
+
+            allowed = await client.request(
+                method,
+                path,
+                headers={
+                    "Origin": "http://127.0.0.1:5173",
+                    "Content-Type": "application/json",
+                },
+                content=body,
+            )
+            assert allowed.status_code not in (403, 415, 405), (
+                f"{method} {path} -> {allowed.status_code}"
+            )
+            assert not any(k.lower().startswith("access-control-allow-") for k in allowed.headers)

@@ -48,6 +48,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "health.changed": "#/components/schemas/HealthChangedEvent",
         "explore.updated": "#/components/schemas/ExploreUpdatedEvent",
         "graduation.changed": "#/components/schemas/GraduationChangedEvent",
+        "analyst.completed": "#/components/schemas/AnalystCompletedEvent",
         "run.finished": "#/components/schemas/RunFinishedEvent",
     }
     expected_payload_by_event = {
@@ -59,6 +60,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "HealthChangedEvent": "#/components/schemas/HealthChangedPayload",
         "ExploreUpdatedEvent": "#/components/schemas/ExploreUpdatedPayload",
         "GraduationChangedEvent": "#/components/schemas/GraduationChangedPayload",
+        "AnalystCompletedEvent": "#/components/schemas/AnalystCompletedPayload",
         "RunFinishedEvent": "#/components/schemas/RunFinishedPayload",
     }
 
@@ -101,6 +103,23 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "ReplayRequest",
         "ReplayVerificationResponse",
         "ProbationStatusResponse",
+        "RadarSummaryDTO",
+        "RadarDetailDTO",
+        "RadarsListResponse",
+        "RadarCreateRequest",
+        "RadarUpdateRequest",
+        "RadarBatchStartResponse",
+        "SourceScheduleUpdateRequest",
+        "BriefItemScoreDTO",
+        "BriefDTO",
+        "BriefsListResponse",
+        "AlertLinkDTO",
+        "AlertDTO",
+        "AlertsListResponse",
+        "AlertsReadAllResponse",
+        "FeedbackDTO",
+        "FeedbackCreateRequest",
+        "FeedbackListResponse",
         "RecordSchema",
         "FieldDef",
         "Expectations",
@@ -116,9 +135,25 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "/api/sources/{source_id}/re-explore",
         "/api/sources/{source_id}/replay",
         "/api/sources/{source_id}/probation",
+        "/api/sources/{source_id}/schedule",
+        "/api/radars",
+        "/api/radars/{radar_id}",
+        "/api/radars/{radar_id}/run",
+        "/api/briefs",
+        "/api/alerts",
+        "/api/alerts/{alert_id}/read",
+        "/api/alerts/read-all",
+        "/api/feedback",
+        "/api/feedback/{feedback_id}",
     ):
         assert expected_path in schema["paths"], f"Missing OpenAPI path {expected_path!r}"
     assert "delete" in schema["paths"]["/api/sources/{source_id}"]
+    assert "patch" in schema["paths"]["/api/sources/{source_id}/schedule"]
+    assert "post" in schema["paths"]["/api/radars"]
+    assert "patch" in schema["paths"]["/api/radars/{radar_id}"]
+    assert "delete" in schema["paths"]["/api/radars/{radar_id}"]
+    assert "post" in schema["paths"]["/api/radars/{radar_id}/run"]
+    assert "delete" in schema["paths"]["/api/feedback/{feedback_id}"]
 
     assert "dev_loopback_allow" in schemas["HealthResponse"]["properties"]
     assert schemas["HealthResponse"]["properties"]["dev_loopback_allow"].get("default") == []
@@ -138,6 +173,12 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
     assert "probation_verified_runs" in schemas["SourceSummaryDTO"]["properties"]
     assert "probation_required_runs" in schemas["SourceSummaryDTO"]["properties"]
     assert "latest_explore_state" in schemas["SourceSummaryDTO"]["properties"]
+    assert "radar_id" in schemas["SourceSummaryDTO"]["properties"]
+    assert "schedule_enabled" in schemas["SourceSummaryDTO"]["properties"]
+    assert "schedule_interval_s" in schemas["SourceSummaryDTO"]["properties"]
+    assert "notify_on_gone" in schemas["SourceSummaryDTO"]["properties"]
+    assert "next_run_at" in schemas["SourceSummaryDTO"]["properties"]
+    assert "consecutive_fetch_errors" in schemas["SourceSummaryDTO"]["properties"]
     assert "last_run_status" in schemas["SourceDetailDTO"]["properties"]
     assert "last_error_message" in schemas["SourceDetailDTO"]["properties"]
     assert "is_stale" in schemas["SourceDetailDTO"]["properties"]

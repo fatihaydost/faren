@@ -5,7 +5,10 @@ import {
   compareTimestampsDesc,
   formatFieldValue,
   isSafeHttpUrl,
+  parseUtcTimestampParts,
 } from "./format";
+
+export { isSafeHttpUrl };
 
 export type SourceSummaryDTO = components["schemas"]["SourceSummaryDTO"];
 export type SourceDetailDTO = components["schemas"]["SourceDetailDTO"];
@@ -15,6 +18,10 @@ export type ChangeEventDTO = components["schemas"]["ChangeEventDTO"];
 export type RecordSchema = components["schemas"]["RecordSchema"];
 export type FieldDef = components["schemas"]["FieldDef"];
 export type HealthState = SourceDetailDTO["health_state"];
+export type BriefDTO = components["schemas"]["BriefDTO"];
+export type AlertDTO = components["schemas"]["AlertDTO"];
+export type AlertSeverity = AlertDTO["severity"];
+export type BriefStatus = BriefDTO["status"];
 
 export const DEFAULT_SUSPECT_ESCALATION_THRESHOLD = 3;
 
@@ -856,4 +863,217 @@ export function getGraduationBadgeLabelTr(
       return "İnceleme bekleniyor";
     }
   }
+}
+
+export interface BriefProvenance {
+  readonly label: string;
+  readonly tone: "llm" | "fallback" | "pending";
+}
+
+/**
+ * Formats a schedule interval in seconds into calm Turkish copy (D1).
+ */
+export function formatScheduleInterval(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    return "—";
+  }
+
+  const totalSeconds = Math.round(seconds);
+  if (totalSeconds <= 0) {
+    return "—";
+  }
+  if (totalSeconds < 60) {
+    return `${totalSeconds} saniye`;
+  }
+  if (totalSeconds % 3600 === 0) {
+    return `${totalSeconds / 3600} saat`;
+  }
+  if (totalSeconds % 60 === 0) {
+    if (totalSeconds < 3600) {
+      return `${totalSeconds / 60} dakika`;
+    }
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    return `${hours} saat ${minutes} dakika`;
+  }
+
+  if (totalSeconds < 3600) {
+    const minutes = Math.floor(totalSeconds / 60);
+    const remSeconds = totalSeconds % 60;
+    return `${minutes} dakika ${remSeconds} saniye`;
+  }
+
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.round((totalSeconds % 3600) / 60);
+  if (minutes === 60) {
+    return `${hours + 1} saat`;
+  }
+  return minutes > 0 ? `${hours} saat ${minutes} dakika` : `${hours} saat`;
+}
+
+/**
+ * Maps BriefDTO provenance status to Turkish D2 labels distinguishing LLM-authored text
+ * ("Model özeti") from deterministic host fallback ("Otomatik özet") and transient pending state.
+ */
+export function formatBriefProvenance(
+  brief: Pick<BriefDTO, "status" | "model_used">,
+): BriefProvenance {
+  switch (brief.status) {
+    case "ok":
+      return { label: "Model özeti", tone: "llm" };
+    case "fallback_host":
+      return { label: "Otomatik özet", tone: "fallback" };
+    case "pending":
+      return { label: "Özet hazırlanıyor…", tone: "pending" };
+  }
+}
+
+/**
+ * Formats AlertDTO severity / BriefItemScoreDTO priority in strict Turkish (D1).
+ */
+export function formatAlertSeverity(severity: AlertDTO["severity"]): string {
+  switch (severity) {
+    case "high":
+      return "Yüksek";
+    case "medium":
+      return "Orta";
+    case "low":
+      return "Düşük";
+  }
+}
+
+/**
+ * Formats an upcoming next_run_at ISO timestamp as a calm Turkish relative time
+ * (e.g., "Yakında", "12 dk sonra", "2 saat sonra").
+ */
+export function formatRelativeSchedule(
+  iso: string | null | undefined,
+  now?: Date,
+): string {
+  if (typeof iso !== "string") {
+    return "—";
+  }
+  const trimmed = iso.trim();
+  if (trimmed.length === 0) {
+    return "—";
+  }
+
+  const utcParts = parseUtcTimestampParts(trimmed);
+  const targetMs =
+    utcParts !== null ? utcParts.epochMs : Date.parse(trimmed);
+  if (!Number.isFinite(targetMs)) {
+    return "—";
+  }
+
+  const referenceMs = (now ?? new Date()).getTime();
+  const diffMs = targetMs - referenceMs;
+
+  if (diffMs <= 60_000) {
+    return "Yakında";
+  }
+
+  if (diffMs < 3_600_000) {
+    const minutes = Math.round(diffMs / 60_000);
+    if (minutes >= 60) {
+      return "1 saat sonra";
+    }
+    return `${Math.max(1, minutes)} dk sonra`;
+  }
+
+  if (diffMs < 86_400_000) {
+    const hours = Math.round(diffMs / 3_600_000);
+    if (hours >= 24) {
+      return "1 gün sonra";
+    }
+    return `${Math.max(1, hours)} saat sonra`;
+  }
+
+  const days = Math.round(diffMs / 86_400_000);
+  return `${Math.max(1, days)} gün sonra`;
+}
+
+/**
+ * Localizes backend English API/network error details into calm Turkish UI copy (D1).
+ * Never surfaces raw English backend strings or internal entity IDs to the user.
+ */
+export function localizeApiErrorDetailTr(
+  status: number | null,
+  detail: string | null | undefined,
+  fallback: string,
+): string {
+  const normalized =
+    typeof detail === "string"
+      ? detail
+          .replace(/[\u0000-\u001F\u007F]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+      : "";
+
+  if (normalized.length > 0) {
+    if (/radar batch run is already in progress/i.test(normalized)) {
+      return "Bu radar için kontrol zaten sürüyor.";
+    }
+    if (/cannot modify radar .* while a batch run is in progress/i.test(normalized)) {
+      return "Toplu kontrol sürerken radar düzenlenemez.";
+    }
+    if (/cannot delete radar .* while a batch run is in progress/i.test(normalized)) {
+      return "Toplu kontrol sürerken radar silinemez.";
+    }
+    if (
+      /cannot (?:detach|reassign|move|assign|change).*batch run|while radar .* has an active batch run/i.test(
+        normalized,
+      )
+    ) {
+      return "İlgili radarda toplu kontrol sürerken kaynak üyeliği değiştirilemez.";
+    }
+    if (/run is already in progress/i.test(normalized)) {
+      return "Bu kaynak için kontrol zaten sürüyor.";
+    }
+    if (/radar not found/i.test(normalized)) {
+      return "Seçili radar bulunamadı.";
+    }
+    if (/source not found/i.test(normalized)) {
+      return "Seçili kaynak bulunamadı.";
+    }
+    if (/alert not found/i.test(normalized)) {
+      return "Uyarı artık mevcut değil.";
+    }
+    if (/feedback not found/i.test(normalized)) {
+      return "Geri bildirim kaydı bulunamadı.";
+    }
+    if (/(?:brief|changeevent|change event|record) not found/i.test(normalized)) {
+      return "İlgili kayıt artık mevcut değil.";
+    }
+    if (/\bcursor\b/i.test(normalized)) {
+      return "Sayfa bilgisi geçersiz; liste yenilenerek tekrar denenebilir.";
+    }
+    if (
+      /(?:database|radar batch service|run orchestrator) is not initialized/i.test(
+        normalized,
+      )
+    ) {
+      return "Yerel servis henüz hazır değil; biraz sonra yeniden deneyin.";
+    }
+    if (/\bsandbox\b/i.test(normalized)) {
+      return "Çıkarıcı ortamı şu anda kullanılamıyor.";
+    }
+    if (/failed to fetch|networkerror|load failed/i.test(normalized)) {
+      return "Yerel sunucuya ulaşılamadı; bağlantıyı kontrol edin.";
+    }
+  }
+
+  if (status === 409) {
+    return "İşlem başka bir kontrolle çakıştı; bitince yeniden deneyin.";
+  }
+  if (status === 404) {
+    return "İstenen kayıt bulunamadı.";
+  }
+  if (status === 400 || status === 422) {
+    return "Girilen bilgiler geçersiz; alanları kontrol edip yeniden deneyin.";
+  }
+  if (status === 503) {
+    return "Yerel servis şu anda kullanılamıyor.";
+  }
+
+  return fallback;
 }

@@ -28,6 +28,15 @@ def _copy_migrations_up_to_0003(dest: Path) -> Path:
     return dest
 
 
+def _copy_migrations_up_to_0004(dest: Path) -> Path:
+    _copy_migrations_up_to_0003(dest)
+    shutil.copy2(
+        DEFAULT_MIGRATIONS_DIR / "0004_graduation_explorer.sql",
+        dest / "0004_graduation_explorer.sql",
+    )
+    return dest
+
+
 def _strip_sql_comments_and_strings(sql: str) -> str:
     return re.sub(
         r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'",
@@ -360,8 +369,9 @@ def test_migration_0004_preserves_all_child_rows_on_populated_db(tmp_path: Path)
         wal_path = tmp_path / "faren.db-wal"
         assert wal_path.is_file() and wal_path.stat().st_size > 0
 
-        # Apply real 0004_graduation_explorer.sql
-        applied = run_migrations(conn, migrations_dir=DEFAULT_MIGRATIONS_DIR)
+        # Apply real 0004_graduation_explorer.sql (scoped to 0001..0004 to isolate from 0005+).
+        migs_0004 = _copy_migrations_up_to_0004(tmp_path / "migs_0004")
+        applied = run_migrations(conn, migrations_dir=migs_0004)
         assert applied == ["0004_graduation_explorer.sql"]
         assert get_schema_version(conn) == "0004_graduation_explorer.sql"
         assert conn.autocommit is False
@@ -571,7 +581,8 @@ def test_migration_0004_preserves_all_child_rows_on_populated_db(tmp_path: Path)
     # In-memory DB runs 0004 cleanly without writing any backup files.
     mem_conn = open_connection(Path(":memory:"))
     try:
-        applied_mem = run_migrations(mem_conn, migrations_dir=DEFAULT_MIGRATIONS_DIR)
+        migs_0004_mem = _copy_migrations_up_to_0004(tmp_path / "migs_0004_mem")
+        applied_mem = run_migrations(mem_conn, migrations_dir=migs_0004_mem)
         assert applied_mem == [
             "0001_initial.sql",
             "0002_core_tables.sql",

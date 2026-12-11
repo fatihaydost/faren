@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from faren.events import (
+    AnalystCompletedEvent,
+    AnalystCompletedPayload,
+    AnalystCompletedStatus,
     DiffComputedEvent,
     DiffComputedPayload,
     EventPublisher,
@@ -28,6 +31,7 @@ from faren.events import (
     SSEEvent,
     SSEEventType,
     SystemHeartbeatEvent,
+    make_analyst_completed_event,
     make_diff_computed_event,
     make_explore_updated_event,
     make_extract_completed_event,
@@ -54,6 +58,9 @@ __all__ = [
     "MAX_ULID_TIMESTAMP_MS",
     "ULID_LENGTH",
     "ULID_PATTERN",
+    "AnalystCompletedEvent",
+    "AnalystCompletedPayload",
+    "AnalystCompletedStatus",
     "DiffComputedEvent",
     "DiffComputedPayload",
     "EventPublisher",
@@ -81,6 +88,7 @@ __all__ = [
     "SSEEventType",
     "SystemHeartbeatEvent",
     "is_valid_ulid",
+    "make_analyst_completed_event",
     "make_diff_computed_event",
     "make_explore_updated_event",
     "make_extract_completed_event",

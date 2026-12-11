@@ -4,6 +4,74 @@
  */
 
 export interface paths {
+    "/api/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Alerts */
+        get: operations["list_alerts_api_alerts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/read-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark All Alerts Read */
+        post: operations["mark_all_alerts_read_api_alerts_read_all_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alerts/{alert_id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark Alert Read */
+        post: operations["mark_alert_read_api_alerts__alert_id__read_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/briefs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Briefs */
+        get: operations["list_briefs_api_briefs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/events": {
         parameters: {
             query?: never;
@@ -72,6 +140,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Feedback */
+        get: operations["list_feedback_api_feedback_get"];
+        put?: never;
+        /** Upsert Feedback */
+        post: operations["upsert_feedback_api_feedback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/feedback/{feedback_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Feedback */
+        delete: operations["delete_feedback_api_feedback__feedback_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -83,6 +186,60 @@ export interface paths {
         get: operations["health_api_health_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/radars": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Radars */
+        get: operations["list_radars_api_radars_get"];
+        put?: never;
+        /** Create Radar */
+        post: operations["create_radar_api_radars_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/radars/{radar_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Radar */
+        get: operations["get_radar_api_radars__radar_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Radar */
+        delete: operations["delete_radar_api_radars__radar_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Radar */
+        patch: operations["update_radar_api_radars__radar_id__patch"];
+        trace?: never;
+    };
+    "/api/radars/{radar_id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger Radar Batch Run */
+        post: operations["trigger_radar_batch_run_api_radars__radar_id__run_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -260,10 +417,282 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources/{source_id}/schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Source Schedule */
+        patch: operations["update_source_schedule_api_sources__source_id__schedule_patch"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AlertDTO
+         * @description Host-templated Web alert returned by ``GET /api/alerts`` and ``POST /api/alerts/{id}/read``.
+         */
+        AlertDTO: {
+            /** Alert Id */
+            alert_id: string;
+            /** Body */
+            body: string;
+            /** Brief Id */
+            brief_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Links
+             * @default []
+             */
+            links: components["schemas"]["AlertLinkDTO"][];
+            /** Probation Badge */
+            probation_badge?: string | null;
+            /** Radar Id */
+            radar_id?: string | null;
+            /** Read At */
+            read_at?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "high" | "medium" | "low";
+            /** Source Id */
+            source_id?: string | null;
+            /** Title */
+            title: string;
+        };
+        /**
+         * AlertLinkDTO
+         * @description Host-verified clickable record link attached to a Web alert.
+         */
+        AlertLinkDTO: {
+            /** Label */
+            label: string;
+            /** Record Key */
+            record_key: string;
+            /** Source Id */
+            source_id: string;
+            /** Url */
+            url: string;
+        };
+        /**
+         * AlertReadAllRequest
+         * @description Request payload for ``POST /api/alerts/read-all`` (accepts ``{}``).
+         */
+        AlertReadAllRequest: Record<string, never>;
+        /**
+         * AlertReadRequest
+         * @description Request payload for ``POST /api/alerts/{alert_id}/read`` (accepts ``{}``).
+         */
+        AlertReadRequest: Record<string, never>;
+        /**
+         * AlertsListResponse
+         * @description Cursor-paginated alerts page returned by ``GET /api/alerts`` (D4).
+         */
+        AlertsListResponse: {
+            /** Items */
+            items: components["schemas"]["AlertDTO"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Unread Count */
+            unread_count: number;
+        };
+        /**
+         * AlertsReadAllResponse
+         * @description Result payload returned by ``POST /api/alerts/read-all``.
+         */
+        AlertsReadAllResponse: {
+            /** Unread Count */
+            unread_count: number;
+            /** Updated Count */
+            updated_count: number;
+        };
+        /**
+         * AnalystCompletedEvent
+         * @description Typed ``analyst.completed`` SSE event envelope (radar-scoped and/or source-scoped).
+         */
+        AnalystCompletedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["AnalystCompletedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: string | null;
+            /**
+             * Source Id
+             * @default null
+             */
+            source_id: string | null;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "analyst.completed";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * AnalystCompletedPayload
+         * @description Typed payload for ``analyst.completed`` SSE events (spec §3.9, M3).
+         */
+        AnalystCompletedPayload: {
+            /**
+             * Alert Id
+             * @default null
+             */
+            alert_id: string | null;
+            /** Brief Id */
+            brief_id: string;
+            /** Headline */
+            headline: string;
+            /** Item Count */
+            item_count: number;
+            /**
+             * Llm Calls
+             * @default 0
+             */
+            llm_calls: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "fallback_host";
+            /**
+             * Total Tokens
+             * @default 0
+             */
+            total_tokens: number;
+        };
+        /**
+         * BriefDTO
+         * @description Synthesized Analyst or host-fallback change brief returned by ``GET /api/briefs``.
+         */
+        BriefDTO: {
+            /** Brief Id */
+            brief_id: string;
+            /**
+             * Change Event Ids
+             * @default []
+             */
+            change_event_ids: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Headline
+             * @default
+             */
+            headline: string;
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["BriefItemScoreDTO"][];
+            /**
+             * Llm Calls
+             * @default 0
+             */
+            llm_calls: number;
+            /** Model Used */
+            model_used?: string | null;
+            /** Probation Badge */
+            probation_badge?: string | null;
+            /** Radar Id */
+            radar_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Source Id */
+            source_id?: string | null;
+            /**
+             * Source Ids
+             * @default []
+             */
+            source_ids: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "ok" | "fallback_host";
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Total Tokens
+             * @default 0
+             */
+            total_tokens: number;
+        };
+        /**
+         * BriefItemScoreDTO
+         * @description Host-verified scored change item inside a ``BriefDTO``.
+         */
+        BriefItemScoreDTO: {
+            /** Event Id */
+            event_id?: string | null;
+            /**
+             * Priority
+             * @enum {string}
+             */
+            priority: "high" | "medium" | "low";
+            /** Reason */
+            reason: string;
+            /** Record Key */
+            record_key: string;
+            /** Score */
+            score: number;
+            /** Source Id */
+            source_id: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url?: string | null;
+        };
+        /**
+         * BriefsListResponse
+         * @description Cursor-paginated briefs list returned by ``GET /api/briefs`` (D4).
+         */
+        BriefsListResponse: {
+            /** Items */
+            items: components["schemas"]["BriefDTO"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+        };
         /**
          * CanaryDiffRowDTO
          * @description Single field-level comparison row emitted by the independent Canary verifier.
@@ -683,6 +1112,68 @@ export interface components {
             status: "ok" | "extractor_error" | "validation_error" | "timeout";
         };
         /**
+         * FeedbackCreateRequest
+         * @description Request payload for ``POST /api/feedback`` (upsert on ``(source_id, record_key)``).
+         */
+        FeedbackCreateRequest: {
+            /** Brief Id */
+            brief_id?: string | null;
+            /** Event Id */
+            event_id?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Record Key */
+            record_key: string;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Vote
+             * @enum {string}
+             */
+            vote: "up" | "down";
+        };
+        /**
+         * FeedbackDTO
+         * @description Persisted relevance vote and optional note returned by ``/api/feedback``.
+         */
+        FeedbackDTO: {
+            /** Brief Id */
+            brief_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Event Id */
+            event_id?: string | null;
+            /** Feedback Id */
+            feedback_id: string;
+            /** Note */
+            note?: string | null;
+            /** Record Key */
+            record_key: string;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Vote
+             * @enum {string}
+             */
+            vote: "up" | "down";
+        };
+        /**
+         * FeedbackListResponse
+         * @description Collection payload returned by ``GET /api/feedback``.
+         */
+        FeedbackListResponse: {
+            /** Items */
+            items: components["schemas"]["FeedbackDTO"][];
+        };
+        /**
          * FetchCompletedEvent
          * @description Typed ``fetch.completed`` SSE event envelope.
          */
@@ -1028,6 +1519,202 @@ export interface components {
             verification_id: string;
         };
         /**
+         * RadarBatchRunRequest
+         * @description Request payload for ``POST /api/radars/{radar_id}/run`` (accepts ``{}``).
+         */
+        RadarBatchRunRequest: Record<string, never>;
+        /**
+         * RadarBatchStartResponse
+         * @description Accepted response payload returned by ``POST /api/radars/{radar_id}/run`` (HTTP 202).
+         */
+        RadarBatchStartResponse: {
+            /**
+             * Accepted Source Ids
+             * @default []
+             */
+            accepted_source_ids: string[];
+            /** Radar Id */
+            radar_id: string;
+            /**
+             * Skipped Source Ids
+             * @default []
+             */
+            skipped_source_ids: string[];
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Status
+             * @default accepted
+             * @constant
+             */
+            status: "accepted";
+        };
+        /**
+         * RadarCreateRequest
+         * @description Request payload for ``POST /api/radars``.
+         */
+        RadarCreateRequest: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Name */
+            name: string;
+            /**
+             * Source Ids
+             * @default []
+             */
+            source_ids: string[];
+        };
+        /**
+         * RadarDetailDTO
+         * @description Detailed Radar projection returned by ``GET /api/radars/{radar_id}``.
+         */
+        RadarDetailDTO: {
+            /**
+             * Batch Running
+             * @default false
+             */
+            batch_running: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Latest Brief At */
+            latest_brief_at?: string | null;
+            /** Latest Brief Headline */
+            latest_brief_headline?: string | null;
+            /**
+             * Member Count
+             * @default 0
+             */
+            member_count: number;
+            /** Name */
+            name: string;
+            /** Radar Id */
+            radar_id: string;
+            /**
+             * Recent Briefs
+             * @default []
+             */
+            recent_briefs: components["schemas"]["BriefDTO"][];
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["SourceSummaryDTO"][];
+            /**
+             * Status
+             * @default active
+             * @enum {string}
+             */
+            status: "active" | "paused";
+            /**
+             * Unread Alert Count
+             * @default 0
+             */
+            unread_alert_count: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * RadarSummaryDTO
+         * @description Summary projection of a multi-source Radar returned by ``GET /api/radars``.
+         */
+        RadarSummaryDTO: {
+            /**
+             * Batch Running
+             * @default false
+             */
+            batch_running: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Latest Brief At */
+            latest_brief_at?: string | null;
+            /** Latest Brief Headline */
+            latest_brief_headline?: string | null;
+            /**
+             * Member Count
+             * @default 0
+             */
+            member_count: number;
+            /** Name */
+            name: string;
+            /** Radar Id */
+            radar_id: string;
+            /**
+             * Status
+             * @default active
+             * @enum {string}
+             */
+            status: "active" | "paused";
+            /**
+             * Unread Alert Count
+             * @default 0
+             */
+            unread_alert_count: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * RadarUpdateRequest
+         * @description Request payload for ``PATCH /api/radars/{radar_id}``.
+         */
+        RadarUpdateRequest: {
+            /** Description */
+            description?: string | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Name */
+            name?: string | null;
+            /** Source Ids */
+            source_ids?: string[] | null;
+            /** Status */
+            status?: ("active" | "paused") | null;
+        };
+        /**
+         * RadarsListResponse
+         * @description Collection payload returned by ``GET /api/radars``.
+         */
+        RadarsListResponse: {
+            /** Radars */
+            radars: components["schemas"]["RadarSummaryDTO"][];
+        };
+        /**
          * ReExploreRequest
          * @description Request payload for ``POST /api/sources/{source_id}/re-explore``.
          */
@@ -1249,9 +1936,9 @@ export interface components {
             /**
              * Trigger
              * @default manual
-             * @constant
+             * @enum {string}
              */
-            trigger: "manual";
+            trigger: "manual" | "scheduled";
         };
         /**
          * RunTriggerRequest
@@ -1287,7 +1974,7 @@ export interface components {
             status: "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted" | "sandbox_unavailable";
         };
         /** SSEEvent */
-        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["ExploreUpdatedEvent"] | components["schemas"]["GraduationChangedEvent"] | components["schemas"]["RunFinishedEvent"];
+        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["ExploreUpdatedEvent"] | components["schemas"]["GraduationChangedEvent"] | components["schemas"]["AnalystCompletedEvent"] | components["schemas"]["RunFinishedEvent"];
         /**
          * SourceDetailDTO
          * @description Detailed source projection returned by ``GET /api/sources/{source_id}``.
@@ -1299,6 +1986,11 @@ export interface components {
             active_spec_version?: number | null;
             /** Baseline Established */
             baseline_established: boolean;
+            /**
+             * Consecutive Fetch Errors
+             * @default 0
+             */
+            consecutive_fetch_errors: number;
             /** Consecutive Suspect Runs */
             consecutive_suspect_runs: number;
             /** Extractor Kind */
@@ -1329,6 +2021,13 @@ export interface components {
             latest_run_summary?: components["schemas"]["LatestRunSummaryDTO"] | null;
             /** Name */
             name: string;
+            /** Next Run At */
+            next_run_at?: string | null;
+            /**
+             * Notify On Gone
+             * @default false
+             */
+            notify_on_gone: boolean;
             /**
              * Probation Required Runs
              * @default 2
@@ -1339,12 +2038,24 @@ export interface components {
              * @default 0
              */
             probation_verified_runs: number;
+            /** Radar Id */
+            radar_id?: string | null;
             /**
              * Record Key
              * @default []
              */
             record_key: string[];
             record_schema?: components["schemas"]["RecordSchema"] | null;
+            /**
+             * Schedule Enabled
+             * @default false
+             */
+            schedule_enabled: boolean;
+            /**
+             * Schedule Interval S
+             * @default 1800
+             */
+            schedule_interval_s: number;
             /**
              * Schema Locked
              * @default false
@@ -1354,6 +2065,20 @@ export interface components {
             seed_url: string;
             /** Source Id */
             source_id: string;
+        };
+        /**
+         * SourceScheduleUpdateRequest
+         * @description Request payload for ``PATCH /api/sources/{source_id}/schedule``.
+         */
+        SourceScheduleUpdateRequest: {
+            /** Notify On Gone */
+            notify_on_gone?: boolean | null;
+            /** Radar Id */
+            radar_id?: string | null;
+            /** Schedule Enabled */
+            schedule_enabled?: boolean | null;
+            /** Schedule Interval S */
+            schedule_interval_s?: number | null;
         };
         /**
          * SourceSummaryDTO
@@ -1366,6 +2091,11 @@ export interface components {
             active_spec_version?: number | null;
             /** Baseline Established */
             baseline_established: boolean;
+            /**
+             * Consecutive Fetch Errors
+             * @default 0
+             */
+            consecutive_fetch_errors: number;
             /** Consecutive Suspect Runs */
             consecutive_suspect_runs: number;
             /** Extractor Kind */
@@ -1392,6 +2122,13 @@ export interface components {
             latest_explore_state?: ("running" | "awaiting_approval" | "approved" | "rejected" | "failed") | null;
             /** Name */
             name: string;
+            /** Next Run At */
+            next_run_at?: string | null;
+            /**
+             * Notify On Gone
+             * @default false
+             */
+            notify_on_gone: boolean;
             /**
              * Probation Required Runs
              * @default 2
@@ -1402,6 +2139,18 @@ export interface components {
              * @default 0
              */
             probation_verified_runs: number;
+            /** Radar Id */
+            radar_id?: string | null;
+            /**
+             * Schedule Enabled
+             * @default false
+             */
+            schedule_enabled: boolean;
+            /**
+             * Schedule Interval S
+             * @default 1800
+             */
+            schedule_interval_s: number;
             /** Seed Url */
             seed_url: string;
             /** Source Id */
@@ -1469,6 +2218,165 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_alerts_api_alerts_get: {
+        parameters: {
+            query?: {
+                radar_id?: string | null;
+                unread_only?: boolean;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertsListResponse"];
+                };
+            };
+            /** @description Malformed pagination cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_all_alerts_read_api_alerts_read_all_post: {
+        parameters: {
+            query?: {
+                radar_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AlertReadAllRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertsReadAllResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_alert_read_api_alerts__alert_id__read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alert_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AlertReadRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlertDTO"];
+                };
+            };
+            /** @description Alert not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_briefs_api_briefs_get: {
+        parameters: {
+            query?: {
+                radar_id?: string | null;
+                source_id?: string | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BriefsListResponse"];
+                };
+            };
+            /** @description Malformed pagination cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     stream_events_api_events_get: {
         parameters: {
             query?: {
@@ -1645,6 +2553,116 @@ export interface operations {
             };
         };
     };
+    list_feedback_api_feedback_get: {
+        parameters: {
+            query?: {
+                source_id?: string | null;
+                radar_id?: string | null;
+                record_key?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedbackListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upsert_feedback_api_feedback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeedbackCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedbackDTO"];
+                };
+            };
+            /** @description Target record (source_id, record_key) or referenced event/brief not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_feedback_api_feedback__feedback_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                feedback_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Feedback not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     health_api_health_get: {
         parameters: {
             query?: never;
@@ -1661,6 +2679,252 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    list_radars_api_radars_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RadarsListResponse"];
+                };
+            };
+        };
+    };
+    create_radar_api_radars_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RadarCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RadarDetailDTO"];
+                };
+            };
+            /** @description One or more requested source_ids do not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cannot reassign a source whose current Radar has an active batch run. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_radar_api_radars__radar_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                radar_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RadarDetailDTO"];
+                };
+            };
+            /** @description Radar not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_radar_api_radars__radar_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                radar_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Radar not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Radar has an active batch run in progress. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_radar_api_radars__radar_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                radar_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RadarUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RadarDetailDTO"];
+                };
+            };
+            /** @description Radar or requested source not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Radar (or a moved source's current Radar) has an active batch run. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    trigger_radar_batch_run_api_radars__radar_id__run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                radar_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RadarBatchRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RadarBatchStartResponse"];
+                };
+            };
+            /** @description Radar not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A manual batch run is already in progress for this Radar. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2071,6 +3335,13 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Sandbox runner is misconfigured or unavailable for this extractor. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     trigger_source_run_api_sources__source_id__run_post: {
@@ -2105,6 +3376,62 @@ export interface operations {
                 content?: never;
             };
             /** @description Source is in 'exploring' state or a run is already in progress for this source. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Sandbox runner is misconfigured or unavailable for this extractor. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_source_schedule_api_sources__source_id__schedule_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceScheduleUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceDetailDTO"];
+                };
+            };
+            /** @description Source or target Radar not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cannot change Radar membership while the source's current or target Radar has an active batch run. */
             409: {
                 headers: {
                     [name: string]: unknown;

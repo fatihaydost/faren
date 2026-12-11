@@ -10,15 +10,19 @@ import {
   EVENT_SOURCE_CLOSED,
   EVENT_SOURCE_CONNECTING,
   EVENT_SOURCE_OPEN,
+  buildSSEStreamUrl,
   createSSEConnection,
   parseHealthResponse,
   parseHeartbeatPayload,
   parseSSEEvent,
+  type AnalystCompletedPayload,
   type ConnectionStatus,
   type EventSourceLike,
   type ExploreUpdatedPayload,
+  type FarenSSEEvent,
   type GraduationChangedPayload,
   type HeartbeatPayload,
+  type RunTriggerKind,
   type SSEEvent,
 } from "./sseClient";
 
@@ -194,7 +198,7 @@ describe("parseSSEEvent", () => {
     expect(parsed?.run_id).toBe("run-01");
     if (parsed !== null && parsed.type === "run.started") {
       const specVersion: number = parsed.payload.spec_version;
-      const trigger: "manual" = parsed.payload.trigger;
+      const trigger: RunTriggerKind = parsed.payload.trigger;
       expect(specVersion).toBe(2);
       expect(trigger).toBe("manual");
     }
@@ -635,6 +639,196 @@ describe("parseSSEEvent", () => {
         }),
       ),
     ).toBeNull();
+  });
+
+  it("parses M3 analyst.completed (source-scoped and radar-scoped with null source_id) and run.started with trigger='scheduled'", () => {
+    const scheduledStartRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000040",
+      ts: "2026-12-11T08:00:00Z",
+      radar_id: "rad_01",
+      source_id: "src_alpha",
+      run_id: "run_sched_1",
+      type: "run.started",
+      payload: { spec_version: 1, trigger: "scheduled" },
+    });
+
+    const scheduledStart = parseSSEEvent(scheduledStartRaw);
+    expect(scheduledStart).not.toBeNull();
+    if (scheduledStart !== null && scheduledStart.type === "run.started") {
+      expect(scheduledStart.payload.trigger).toBe("scheduled");
+    }
+
+    const sourceAnalystRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000041",
+      ts: "2026-12-11T08:01:00Z",
+      radar_id: "rad_01",
+      source_id: "src_alpha",
+      run_id: "run_sched_1",
+      type: "analyst.completed",
+      payload: {
+        brief_id: "brf_01",
+        alert_id: "alt_01",
+        status: "ok",
+        headline: "Yeni burs ilanı eklendi",
+        item_count: 2,
+        llm_calls: 1,
+        total_tokens: 820,
+      },
+    });
+    const radarBatchAnalystRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000042",
+      ts: "2026-12-11T08:02:00Z",
+      radar_id: "rad_01",
+      source_id: null,
+      run_id: null,
+      type: "analyst.completed",
+      payload: {
+        brief_id: "brf_batch_01",
+        alert_id: null,
+        status: "fallback_host",
+        headline: "2 kaynakta değişiklik tespit edildi",
+        item_count: 3,
+      },
+    });
+
+    const srcEvt: FarenSSEEvent | null = parseSSEEvent(sourceAnalystRaw);
+    expect(srcEvt).not.toBeNull();
+    if (srcEvt !== null && srcEvt.type === "analyst.completed") {
+      const payload: AnalystCompletedPayload = srcEvt.payload;
+      expect(srcEvt.radar_id).toBe("rad_01");
+      expect(srcEvt.source_id).toBe("src_alpha");
+      expect(srcEvt.run_id).toBe("run_sched_1");
+      expect(payload.brief_id).toBe("brf_01");
+      expect(payload.alert_id).toBe("alt_01");
+      expect(payload.status).toBe("ok");
+      expect(payload.item_count).toBe(2);
+      expect(payload.llm_calls).toBe(1);
+      expect(payload.total_tokens).toBe(820);
+    }
+
+    const batchEvt = parseSSEEvent(radarBatchAnalystRaw);
+    expect(batchEvt).not.toBeNull();
+    if (batchEvt !== null && batchEvt.type === "analyst.completed") {
+      expect(batchEvt.radar_id).toBe("rad_01");
+      expect(batchEvt.source_id).toBeNull();
+      expect(batchEvt.run_id).toBeNull();
+      expect(batchEvt.payload.status).toBe("fallback_host");
+      expect(batchEvt.payload.alert_id).toBeNull();
+      expect(batchEvt.payload.llm_calls).toBe(0);
+      expect(batchEvt.payload.total_tokens).toBe(0);
+    }
+
+    // Reject analyst.completed when BOTH radar_id and source_id are null
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000043",
+          ts: "2026-12-11T08:03:00Z",
+          radar_id: null,
+          source_id: null,
+          run_id: null,
+          type: "analyst.completed",
+          payload: {
+            brief_id: "brf_02",
+            alert_id: null,
+            status: "ok",
+            headline: "Orphan event",
+            item_count: 1,
+          },
+        }),
+      ),
+    ).toBeNull();
+
+    // Reject invalid status or blank headline on analyst.completed and invalid run.started trigger
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000044",
+          ts: "2026-12-11T08:03:00Z",
+          radar_id: "rad_01",
+          source_id: null,
+          run_id: null,
+          type: "analyst.completed",
+          payload: {
+            brief_id: "brf_02",
+            alert_id: null,
+            status: "pending",
+            headline: "Not finished",
+            item_count: 1,
+          },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000045",
+          ts: "2026-12-11T08:03:00Z",
+          radar_id: null,
+          source_id: "src_alpha",
+          run_id: "run_1",
+          type: "run.started",
+          payload: { spec_version: 1, trigger: "cron" },
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("buildSSEStreamUrl appends encoded radar_id query param and createSSEConnection listens for analyst.completed", () => {
+    expect(buildSSEStreamUrl()).toBe("/api/events");
+    expect(buildSSEStreamUrl("/api/events", { radarId: null })).toBe("/api/events");
+    expect(buildSSEStreamUrl("/api/events", { radarId: "rad/01" })).toBe(
+      "/api/events?radar_id=rad%2F01",
+    );
+    expect(() => buildSSEStreamUrl("/api/events", { radarId: "   " })).toThrow(
+      /radarId/i,
+    );
+
+    const sources: MockEventSource[] = [];
+    const received: SSEEvent[] = [];
+    const handle = createSSEConnection(
+      "/api/events",
+      { onEvent: (evt) => received.push(evt) },
+      (url) => {
+        const es = new MockEventSource(url);
+        sources.push(es);
+        return es;
+      },
+      { radarId: "rad_01" },
+    );
+
+    expect(sources[0]?.url).toBe("/api/events?radar_id=rad_01");
+    sources[0]?.emitEvent(
+      "analyst.completed",
+      JSON.stringify({
+        v: 1,
+        event_id: "01JFA000000000000000000046",
+        ts: "2026-12-11T08:04:00Z",
+        radar_id: "rad_01",
+        source_id: null,
+        run_id: null,
+        type: "analyst.completed",
+        payload: {
+          brief_id: "brf_live",
+          alert_id: "alt_live",
+          status: "ok",
+          headline: "Canlı özet hazır",
+          item_count: 1,
+          llm_calls: 1,
+          total_tokens: 450,
+        },
+      }),
+    );
+
+    expect(received).toHaveLength(1);
+    expect(received[0]?.type).toBe("analyst.completed");
+    handle.close();
   });
 });
 
@@ -1148,12 +1342,61 @@ describe("createSSEConnection", () => {
 });
 
 describe("App SSE lifecycle integration", () => {
+  function countCallsForPath(
+    fetchMock: ReturnType<typeof vi.fn<typeof fetch>>,
+    pathname: string,
+  ): number {
+    return fetchMock.mock.calls.filter(([input]) => {
+      const rawUrl =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      return new URL(rawUrl, "http://127.0.0.1:5173").pathname === pathname;
+    }).length;
+  }
+
+  function createAppLifecycleFetchMock(
+    sourcesResponses: ReadonlyArray<() => Response>,
+  ): ReturnType<typeof vi.fn<typeof fetch>> {
+    let sourcesIndex = 0;
+    return vi.fn<typeof fetch>(async (input) => {
+      const rawUrl =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const parsed = new URL(rawUrl, "http://127.0.0.1:5173");
+      if (parsed.pathname === "/api/sources") {
+        const factory =
+          sourcesResponses[
+            Math.min(sourcesIndex, sourcesResponses.length - 1)
+          ];
+        sourcesIndex += 1;
+        return factory !== undefined ? factory() : makeJsonResponse([]);
+      }
+      if (parsed.pathname === "/api/radars") {
+        return makeJsonResponse({ radars: [] });
+      }
+      if (parsed.pathname === "/api/alerts") {
+        return makeJsonResponse({
+          items: [],
+          unread_count: 0,
+          next_cursor: null,
+        });
+      }
+      return makeJsonResponse({ detail: "Not found" }, 404);
+    });
+  }
+
   it("renders connecting/connected/disconnected SSE indicators and refreshes REST state on reconnect (C7)", async () => {
     const sources: MockEventSource[] = [];
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(makeJsonResponse([]))
-      .mockResolvedValueOnce(makeJsonResponse([]));
+    const fetchMock = createAppLifecycleFetchMock([
+      () => makeJsonResponse([]),
+      () => makeJsonResponse([]),
+    ]);
     vi.stubGlobal("fetch", fetchMock);
 
     class StubEventSource extends MockEventSource {
@@ -1172,7 +1415,9 @@ describe("App SSE lifecycle integration", () => {
     await waitFor(() => {
       expect(screen.getByText(/Henüz izlenen kaynak yok/i)).toBeInTheDocument();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(countCallsForPath(fetchMock, "/api/sources")).toBe(1);
+    expect(countCallsForPath(fetchMock, "/api/radars")).toBe(1);
+    expect(countCallsForPath(fetchMock, "/api/alerts")).toBe(1);
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/sources",
       expect.objectContaining({ cache: "no-store" }),
@@ -1194,7 +1439,7 @@ describe("App SSE lifecycle integration", () => {
     });
 
     expect(within(topbar).getByRole("status")).toHaveTextContent("Canlı");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(countCallsForPath(fetchMock, "/api/sources")).toBe(1);
 
     act(() => {
       sources[0]?.emitEvent(
@@ -1206,7 +1451,7 @@ describe("App SSE lifecycle integration", () => {
         ),
       );
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(countCallsForPath(fetchMock, "/api/sources")).toBe(1);
 
     // Stream errors out -> Bağlantı kesildi indicator + disconnect banner rendered
     act(() => {
@@ -1215,23 +1460,25 @@ describe("App SSE lifecycle integration", () => {
     expect(within(topbar).getByRole("status")).toHaveTextContent("Bağlantı kesildi");
     expect(screen.getByText(/Canlı güncelleme durdu\./)).toBeInTheDocument();
 
-    // Stream reconnects -> Canlı restored AND C7 full REST refresh runs
+    // Stream reconnects -> Canlı restored AND C7 full REST refresh runs for sources + radars + alerts
     act(() => {
       sources[0]?.emitOpen();
     });
     expect(within(topbar).getByRole("status")).toHaveTextContent("Canlı");
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(countCallsForPath(fetchMock, "/api/sources")).toBe(2);
+      expect(countCallsForPath(fetchMock, "/api/radars")).toBe(2);
+      expect(countCallsForPath(fetchMock, "/api/alerts")).toBe(2);
       expect(screen.queryByText(/Canlı güncelleme durdu\./)).not.toBeInTheDocument();
     });
   });
 
   it("closes EventSource and aborts in-flight fetch on unmount", () => {
     const sources: MockEventSource[] = [];
-    let capturedSignal: AbortSignal | null | undefined;
+    const capturedSignals: Array<AbortSignal | null | undefined> = [];
     const fetchMock = vi.fn<typeof fetch>((_input, init) => {
-      capturedSignal = init?.signal;
+      capturedSignals.push(init?.signal);
       return new Promise<Response>(() => {
         // Intentionally never resolves to simulate slow in-flight fetch on unmount
       });
@@ -1248,22 +1495,27 @@ describe("App SSE lifecycle integration", () => {
 
     const { unmount } = render(createElement(App));
     expect(sources).toHaveLength(1);
-    expect(capturedSignal?.aborted).toBe(false);
+    expect(capturedSignals.length).toBeGreaterThanOrEqual(1);
+    for (const signal of capturedSignals) {
+      expect(signal?.aborted).toBe(false);
+    }
 
     unmount();
 
     expect(sources[0]?.closed).toBe(true);
     expect(sources[0]?.listenerCount()).toBe(0);
-    expect(capturedSignal?.aborted).toBe(true);
+    for (const signal of capturedSignals) {
+      expect(signal?.aborted).toBe(true);
+    }
   });
 
   it("recovers automatically and refreshes REST state when EventSource closes during backend restart", async () => {
     vi.useFakeTimers();
     const sources: MockEventSource[] = [];
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(makeJsonResponse([]))
-      .mockResolvedValueOnce(makeJsonResponse([]));
+    const fetchMock = createAppLifecycleFetchMock([
+      () => makeJsonResponse([]),
+      () => makeJsonResponse([]),
+    ]);
     vi.stubGlobal("fetch", fetchMock);
 
     class StubEventSource extends MockEventSource {
@@ -1279,7 +1531,7 @@ describe("App SSE lifecycle integration", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(countCallsForPath(fetchMock, "/api/sources")).toBe(1);
 
     const topbar = screen.getByRole("banner");
     act(() => {
@@ -1309,15 +1561,17 @@ describe("App SSE lifecycle integration", () => {
     });
 
     expect(within(topbar).getByRole("status")).toHaveTextContent("Canlı");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(countCallsForPath(fetchMock, "/api/sources")).toBe(2);
+    expect(countCallsForPath(fetchMock, "/api/radars")).toBe(2);
+    expect(countCallsForPath(fetchMock, "/api/alerts")).toBe(2);
   });
 
   it("displays an error alert on failed /api/sources and clears it after reconnect refresh", async () => {
     const sources: MockEventSource[] = [];
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(makeJsonResponse({ detail: "Database is not initialized" }, 503))
-      .mockResolvedValueOnce(makeJsonResponse([]));
+    const fetchMock = createAppLifecycleFetchMock([
+      () => makeJsonResponse({ detail: "Database is not initialized" }, 503),
+      () => makeJsonResponse([]),
+    ]);
     vi.stubGlobal("fetch", fetchMock);
 
     class StubEventSource extends MockEventSource {

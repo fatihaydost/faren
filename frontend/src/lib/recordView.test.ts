@@ -14,7 +14,11 @@ import {
   deriveSourceOperationalState,
   deriveTableColumns,
   filterRecords,
+  formatAlertSeverity,
+  formatBriefProvenance,
   formatLatestRunSummaryTr,
+  formatRelativeSchedule,
+  formatScheduleInterval,
   getConnectionStatusLabelTr,
   getFieldLabel,
   getGraduationBadgeLabelTr,
@@ -23,6 +27,8 @@ import {
   getRecordTitle,
   getRecordUrl,
   groupEventsByRun,
+  isSafeHttpUrl as isSafeHttpUrlFromRecordView,
+  localizeApiErrorDetailTr,
   parseBulkSummaryCounts,
 } from "./recordView";
 
@@ -64,6 +70,12 @@ function makeSourceDetail(
     last_run_at: "2026-12-10T09:42:00.123456Z",
     last_healthy_at: "2026-12-10T09:42:00.123456Z",
     last_run_status: "ok",
+    radar_id: null,
+    schedule_enabled: false,
+    schedule_interval_s: 3600,
+    notify_on_gone: false,
+    next_run_at: null,
+    consecutive_fetch_errors: 0,
     record_key: ["id"],
     record_schema: FIXTURE_SCHEMA,
     schema_locked: true,
@@ -1560,5 +1572,141 @@ describe("M2c recordView extensions (m2, m3, m12, D1, D2)", () => {
         latest_explore_state: null,
       }),
     ).toBe("İnceleme bekleniyor");
+  });
+});
+
+describe("M3 Turkish formatting helpers (D1, D2)", () => {
+  it("formatScheduleInterval formats standard presets and custom durations cleanly in Turkish", () => {
+    expect(formatScheduleInterval(60)).toBe("1 dakika");
+    expect(formatScheduleInterval(300)).toBe("5 dakika");
+    expect(formatScheduleInterval(900)).toBe("15 dakika");
+    expect(formatScheduleInterval(1800)).toBe("30 dakika");
+    expect(formatScheduleInterval(3600)).toBe("1 saat");
+    expect(formatScheduleInterval(10800)).toBe("3 saat");
+    expect(formatScheduleInterval(21600)).toBe("6 saat");
+    expect(formatScheduleInterval(43200)).toBe("12 saat");
+    expect(formatScheduleInterval(86400)).toBe("24 saat");
+
+    expect(formatScheduleInterval(45)).toBe("45 saniye");
+    expect(formatScheduleInterval(90)).toBe("1 dakika 30 saniye");
+    expect(formatScheduleInterval(5400)).toBe("1 saat 30 dakika");
+    expect(formatScheduleInterval(0)).toBe("—");
+    expect(formatScheduleInterval(-10)).toBe("—");
+    expect(formatScheduleInterval(Number.NaN)).toBe("—");
+  });
+
+  it("formatBriefProvenance maps ok, fallback_host, and pending to D2 Turkish labels and tones", () => {
+    expect(
+      formatBriefProvenance({ status: "ok", model_used: "openrouter/free" }),
+    ).toEqual({
+      label: "Model özeti",
+      tone: "llm",
+    });
+    expect(
+      formatBriefProvenance({ status: "fallback_host", model_used: null }),
+    ).toEqual({
+      label: "Otomatik özet",
+      tone: "fallback",
+    });
+    expect(
+      formatBriefProvenance({ status: "pending", model_used: null }),
+    ).toEqual({
+      label: "Özet hazırlanıyor…",
+      tone: "pending",
+    });
+  });
+
+  it("formatAlertSeverity returns strict Turkish severity labels", () => {
+    expect(formatAlertSeverity("high")).toBe("Yüksek");
+    expect(formatAlertSeverity("medium")).toBe("Orta");
+    expect(formatAlertSeverity("low")).toBe("Düşük");
+  });
+
+  it("formatRelativeSchedule formats upcoming next_run_at timestamps calmly in Turkish", () => {
+    const now = new Date("2026-12-11T10:00:00Z");
+
+    expect(formatRelativeSchedule(null, now)).toBe("—");
+    expect(formatRelativeSchedule("", now)).toBe("—");
+    expect(formatRelativeSchedule("invalid-ts", now)).toBe("—");
+    expect(formatRelativeSchedule("2026-12-11T09:55:00Z", now)).toBe("Yakında");
+    expect(formatRelativeSchedule("2026-12-11T10:00:45Z", now)).toBe("Yakında");
+    expect(formatRelativeSchedule("2026-12-11T10:12:00Z", now)).toBe("12 dk sonra");
+    expect(formatRelativeSchedule("2026-12-11T12:00:00Z", now)).toBe("2 saat sonra");
+    expect(formatRelativeSchedule("2026-12-12T10:00:00Z", now)).toBe("1 gün sonra");
+    expect(formatRelativeSchedule("2026-12-11T10:12:00.123456Z", now)).toBe(
+      "12 dk sonra",
+    );
+  });
+
+  it("re-exports isSafeHttpUrl from recordView for link validation in UI components", () => {
+    expect(isSafeHttpUrlFromRecordView).toBe(isSafeHttpUrl);
+    expect(isSafeHttpUrlFromRecordView("https://example.edu.tr/burs/1")).toBe(
+      true,
+    );
+    expect(isSafeHttpUrlFromRecordView("javascript:alert(1)")).toBe(false);
+  });
+
+  it("localizeApiErrorDetailTr maps real backend English 409/404/400/503 details to Turkish without leaking English or IDs (D1)", () => {
+    const cases: Array<[number | null, string, string]> = [
+      [
+        409,
+        "Radar batch run is already in progress for radar 'rad_01'",
+        "Bu radar için kontrol zaten sürüyor.",
+      ],
+      [
+        409,
+        "Cannot modify Radar 'rad_01' while a batch run is in progress",
+        "Toplu kontrol sürerken radar düzenlenemez.",
+      ],
+      [
+        409,
+        "Cannot delete Radar 'rad_01' while a batch run is in progress",
+        "Toplu kontrol sürerken radar silinemez.",
+      ],
+      [
+        409,
+        "Cannot detach source 'src_1' while Radar 'rad_01' has an active batch run",
+        "İlgili radarda toplu kontrol sürerken kaynak üyeliği değiştirilemez.",
+      ],
+      [404, "Brief not found: 'brf_99'", "İlgili kayıt artık mevcut değil."],
+      [
+        404,
+        "ChangeEvent not found: 'evt_99'",
+        "İlgili kayıt artık mevcut değil.",
+      ],
+      [404, "Record not found for source 'src_1'", "İlgili kayıt artık mevcut değil."],
+      [404, "Alert not found: 'alt_99'", "Uyarı artık mevcut değil."],
+      [404, "Feedback not found: 'fbk_99'", "Geri bildirim kaydı bulunamadı."],
+      [404, "Radar not found: 'rad_99'", "Seçili radar bulunamadı."],
+      [404, "Source not found: 'src_99'", "Seçili kaynak bulunamadı."],
+      [
+        400,
+        "Invalid cursor value",
+        "Sayfa bilgisi geçersiz; liste yenilenerek tekrar denenebilir.",
+      ],
+      [
+        503,
+        "Database is not initialized",
+        "Yerel servis henüz hazır değil; biraz sonra yeniden deneyin.",
+      ],
+      [
+        null,
+        "Failed to fetch",
+        "Yerel sunucuya ulaşılamadı; bağlantıyı kontrol edin.",
+      ],
+      [500, "Unexpected internal scheduler crash", "İşlem tamamlanamadı."],
+    ];
+
+    for (const [status, detail, expected] of cases) {
+      const actual = localizeApiErrorDetailTr(
+        status,
+        detail,
+        "İşlem tamamlanamadı.",
+      );
+      expect(actual).toBe(expected);
+      expect(actual).not.toMatch(
+        /\b(Brief|Analyst|Scheduler|Alert|ChangeEvent|batch run|not found|rad_|brf_|evt_|alt_|fbk_|src_)\b/i,
+      );
+    }
   });
 });

@@ -1,6 +1,604 @@
 {
   "components": {
     "schemas": {
+      "AlertDTO": {
+        "additionalProperties": false,
+        "description": "Host-templated Web alert returned by ``GET /api/alerts`` and ``POST /api/alerts/{id}/read``.",
+        "properties": {
+          "alert_id": {
+            "minLength": 1,
+            "title": "Alert Id",
+            "type": "string"
+          },
+          "body": {
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "brief_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brief Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "links": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AlertLinkDTO"
+            },
+            "title": "Links",
+            "type": "array"
+          },
+          "probation_badge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probation Badge"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radar Id"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read At"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "severity": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alert_id",
+          "severity",
+          "title",
+          "body",
+          "created_at"
+        ],
+        "title": "AlertDTO",
+        "type": "object"
+      },
+      "AlertLinkDTO": {
+        "additionalProperties": false,
+        "description": "Host-verified clickable record link attached to a Web alert.",
+        "properties": {
+          "label": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "record_key": {
+            "minLength": 1,
+            "title": "Record Key",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "url": {
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "url",
+          "source_id",
+          "record_key"
+        ],
+        "title": "AlertLinkDTO",
+        "type": "object"
+      },
+      "AlertReadAllRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/alerts/read-all`` (accepts ``{}``).",
+        "properties": {},
+        "title": "AlertReadAllRequest",
+        "type": "object"
+      },
+      "AlertReadRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/alerts/{alert_id}/read`` (accepts ``{}``).",
+        "properties": {},
+        "title": "AlertReadRequest",
+        "type": "object"
+      },
+      "AlertsListResponse": {
+        "additionalProperties": false,
+        "description": "Cursor-paginated alerts page returned by ``GET /api/alerts`` (D4).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AlertDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "unread_count": {
+            "minimum": 0.0,
+            "title": "Unread Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "unread_count"
+        ],
+        "title": "AlertsListResponse",
+        "type": "object"
+      },
+      "AlertsReadAllResponse": {
+        "additionalProperties": false,
+        "description": "Result payload returned by ``POST /api/alerts/read-all``.",
+        "properties": {
+          "unread_count": {
+            "minimum": 0.0,
+            "title": "Unread Count",
+            "type": "integer"
+          },
+          "updated_count": {
+            "minimum": 0.0,
+            "title": "Updated Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "updated_count",
+          "unread_count"
+        ],
+        "title": "AlertsReadAllResponse",
+        "type": "object"
+      },
+      "AnalystCompletedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``analyst.completed`` SSE event envelope (radar-scoped and/or source-scoped).",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/AnalystCompletedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Id"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "analyst.completed",
+            "default": "analyst.completed",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "payload"
+        ],
+        "title": "AnalystCompletedEvent",
+        "type": "object"
+      },
+      "AnalystCompletedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``analyst.completed`` SSE events (spec §3.9, M3).",
+        "properties": {
+          "alert_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Alert Id"
+          },
+          "brief_id": {
+            "minLength": 1,
+            "title": "Brief Id",
+            "type": "string"
+          },
+          "headline": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Headline",
+            "type": "string"
+          },
+          "item_count": {
+            "minimum": 0,
+            "title": "Item Count",
+            "type": "integer"
+          },
+          "llm_calls": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Llm Calls",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "fallback_host"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total_tokens": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "brief_id",
+          "status",
+          "headline",
+          "item_count"
+        ],
+        "title": "AnalystCompletedPayload",
+        "type": "object"
+      },
+      "BriefDTO": {
+        "additionalProperties": false,
+        "description": "Synthesized Analyst or host-fallback change brief returned by ``GET /api/briefs``.",
+        "properties": {
+          "brief_id": {
+            "minLength": 1,
+            "title": "Brief Id",
+            "type": "string"
+          },
+          "change_event_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Change Event Ids",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "headline": {
+            "default": "",
+            "title": "Headline",
+            "type": "string"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/BriefItemScoreDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "llm_calls": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Llm Calls",
+            "type": "integer"
+          },
+          "model_used": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Used"
+          },
+          "probation_badge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probation Badge"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "source_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "ok",
+              "fallback_host"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
+          "total_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "brief_id",
+          "status",
+          "created_at"
+        ],
+        "title": "BriefDTO",
+        "type": "object"
+      },
+      "BriefItemScoreDTO": {
+        "additionalProperties": false,
+        "description": "Host-verified scored change item inside a ``BriefDTO``.",
+        "properties": {
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "priority": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Priority",
+            "type": "string"
+          },
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "record_key": {
+            "minLength": 1,
+            "title": "Record Key",
+            "type": "string"
+          },
+          "score": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Score",
+            "type": "number"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "source_id",
+          "record_key",
+          "title",
+          "priority",
+          "score",
+          "reason"
+        ],
+        "title": "BriefItemScoreDTO",
+        "type": "object"
+      },
+      "BriefsListResponse": {
+        "additionalProperties": false,
+        "description": "Cursor-paginated briefs list returned by ``GET /api/briefs`` (D4).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BriefDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "BriefsListResponse",
+        "type": "object"
+      },
       "CanaryDiffRowDTO": {
         "additionalProperties": false,
         "description": "Single field-level comparison row emitted by the independent Canary verifier.",
@@ -890,6 +1488,171 @@
         "title": "ExtractCompletedPayload",
         "type": "object"
       },
+      "FeedbackCreateRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/feedback`` (upsert on ``(source_id, record_key)``).",
+        "properties": {
+          "brief_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brief Id"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 280,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "record_key": {
+            "minLength": 1,
+            "title": "Record Key",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "vote": {
+            "enum": [
+              "up",
+              "down"
+            ],
+            "title": "Vote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "record_key",
+          "vote"
+        ],
+        "title": "FeedbackCreateRequest",
+        "type": "object"
+      },
+      "FeedbackDTO": {
+        "additionalProperties": false,
+        "description": "Persisted relevance vote and optional note returned by ``/api/feedback``.",
+        "properties": {
+          "brief_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brief Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "feedback_id": {
+            "minLength": 1,
+            "title": "Feedback Id",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "record_key": {
+            "minLength": 1,
+            "title": "Record Key",
+            "type": "string"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "vote": {
+            "enum": [
+              "up",
+              "down"
+            ],
+            "title": "Vote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feedback_id",
+          "source_id",
+          "record_key",
+          "vote",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "FeedbackDTO",
+        "type": "object"
+      },
+      "FeedbackListResponse": {
+        "additionalProperties": false,
+        "description": "Collection payload returned by ``GET /api/feedback``.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "FeedbackListResponse",
+        "type": "object"
+      },
       "FetchCompletedEvent": {
         "additionalProperties": false,
         "description": "Typed ``fetch.completed`` SSE event envelope.",
@@ -1621,6 +2384,385 @@
         "title": "ProbationVerificationDTO",
         "type": "object"
       },
+      "RadarBatchRunRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/radars/{radar_id}/run`` (accepts ``{}``).",
+        "properties": {},
+        "title": "RadarBatchRunRequest",
+        "type": "object"
+      },
+      "RadarBatchStartResponse": {
+        "additionalProperties": false,
+        "description": "Accepted response payload returned by ``POST /api/radars/{radar_id}/run`` (HTTP 202).",
+        "properties": {
+          "accepted_source_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Accepted Source Ids",
+            "type": "array"
+          },
+          "radar_id": {
+            "minLength": 1,
+            "title": "Radar Id",
+            "type": "string"
+          },
+          "skipped_source_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Skipped Source Ids",
+            "type": "array"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "const": "accepted",
+            "default": "accepted",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "radar_id",
+          "started_at"
+        ],
+        "title": "RadarBatchStartResponse",
+        "type": "object"
+      },
+      "RadarCreateRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/radars``.",
+        "properties": {
+          "description": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Description",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "source_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "RadarCreateRequest",
+        "type": "object"
+      },
+      "RadarDetailDTO": {
+        "additionalProperties": false,
+        "description": "Detailed Radar projection returned by ``GET /api/radars/{radar_id}``.",
+        "properties": {
+          "batch_running": {
+            "default": false,
+            "title": "Batch Running",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "latest_brief_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Brief At"
+          },
+          "latest_brief_headline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Brief Headline"
+          },
+          "member_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Member Count",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "radar_id": {
+            "minLength": 1,
+            "title": "Radar Id",
+            "type": "string"
+          },
+          "recent_briefs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/BriefDTO"
+            },
+            "title": "Recent Briefs",
+            "type": "array"
+          },
+          "sources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SourceSummaryDTO"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "status": {
+            "default": "active",
+            "enum": [
+              "active",
+              "paused"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "unread_alert_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Unread Alert Count",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "radar_id",
+          "name",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "RadarDetailDTO",
+        "type": "object"
+      },
+      "RadarSummaryDTO": {
+        "additionalProperties": false,
+        "description": "Summary projection of a multi-source Radar returned by ``GET /api/radars``.",
+        "properties": {
+          "batch_running": {
+            "default": false,
+            "title": "Batch Running",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "latest_brief_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Brief At"
+          },
+          "latest_brief_headline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Brief Headline"
+          },
+          "member_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Member Count",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "radar_id": {
+            "minLength": 1,
+            "title": "Radar Id",
+            "type": "string"
+          },
+          "status": {
+            "default": "active",
+            "enum": [
+              "active",
+              "paused"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "unread_alert_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Unread Alert Count",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "radar_id",
+          "name",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "RadarSummaryDTO",
+        "type": "object"
+      },
+      "RadarUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``PATCH /api/radars/{radar_id}``.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "source_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ids"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "paused"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "title": "RadarUpdateRequest",
+        "type": "object"
+      },
+      "RadarsListResponse": {
+        "additionalProperties": false,
+        "description": "Collection payload returned by ``GET /api/radars``.",
+        "properties": {
+          "radars": {
+            "items": {
+              "$ref": "#/components/schemas/RadarSummaryDTO"
+            },
+            "title": "Radars",
+            "type": "array"
+          }
+        },
+        "required": [
+          "radars"
+        ],
+        "title": "RadarsListResponse",
+        "type": "object"
+      },
       "ReExploreRequest": {
         "additionalProperties": false,
         "description": "Request payload for ``POST /api/sources/{source_id}/re-explore``.",
@@ -2065,8 +3207,11 @@
             "type": "integer"
           },
           "trigger": {
-            "const": "manual",
             "default": "manual",
+            "enum": [
+              "manual",
+              "scheduled"
+            ],
             "title": "Trigger",
             "type": "string"
           }
@@ -2159,6 +3304,7 @@
       "SSEEvent": {
         "discriminator": {
           "mapping": {
+            "analyst.completed": "#/components/schemas/AnalystCompletedEvent",
             "diff.computed": "#/components/schemas/DiffComputedEvent",
             "explore.updated": "#/components/schemas/ExploreUpdatedEvent",
             "extract.completed": "#/components/schemas/ExtractCompletedEvent",
@@ -2197,6 +3343,9 @@
             "$ref": "#/components/schemas/GraduationChangedEvent"
           },
           {
+            "$ref": "#/components/schemas/AnalystCompletedEvent"
+          },
+          {
             "$ref": "#/components/schemas/RunFinishedEvent"
           }
         ],
@@ -2226,6 +3375,12 @@
           "baseline_established": {
             "title": "Baseline Established",
             "type": "boolean"
+          },
+          "consecutive_fetch_errors": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Consecutive Fetch Errors",
+            "type": "integer"
           },
           "consecutive_suspect_runs": {
             "minimum": 0.0,
@@ -2371,6 +3526,23 @@
             "title": "Name",
             "type": "string"
           },
+          "next_run_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run At"
+          },
+          "notify_on_gone": {
+            "default": false,
+            "title": "Notify On Gone",
+            "type": "boolean"
+          },
           "probation_required_runs": {
             "default": 2,
             "minimum": 1.0,
@@ -2382,6 +3554,17 @@
             "minimum": 0.0,
             "title": "Probation Verified Runs",
             "type": "integer"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radar Id"
           },
           "record_key": {
             "default": [],
@@ -2400,6 +3583,18 @@
                 "type": "null"
               }
             ]
+          },
+          "schedule_enabled": {
+            "default": false,
+            "title": "Schedule Enabled",
+            "type": "boolean"
+          },
+          "schedule_interval_s": {
+            "default": 1800,
+            "maximum": 86400.0,
+            "minimum": 60.0,
+            "title": "Schedule Interval S",
+            "type": "integer"
           },
           "schema_locked": {
             "default": false,
@@ -2431,6 +3626,60 @@
         "title": "SourceDetailDTO",
         "type": "object"
       },
+      "SourceScheduleUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``PATCH /api/sources/{source_id}/schedule``.",
+        "properties": {
+          "notify_on_gone": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Gone"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radar Id"
+          },
+          "schedule_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Enabled"
+          },
+          "schedule_interval_s": {
+            "anyOf": [
+              {
+                "maximum": 86400.0,
+                "minimum": 60.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Interval S"
+          }
+        },
+        "title": "SourceScheduleUpdateRequest",
+        "type": "object"
+      },
       "SourceSummaryDTO": {
         "additionalProperties": false,
         "description": "Summary projection of a monitored source returned by ``GET /api/sources``.",
@@ -2455,6 +3704,12 @@
           "baseline_established": {
             "title": "Baseline Established",
             "type": "boolean"
+          },
+          "consecutive_fetch_errors": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Consecutive Fetch Errors",
+            "type": "integer"
           },
           "consecutive_suspect_runs": {
             "minimum": 0.0,
@@ -2569,6 +3824,23 @@
             "title": "Name",
             "type": "string"
           },
+          "next_run_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run At"
+          },
+          "notify_on_gone": {
+            "default": false,
+            "title": "Notify On Gone",
+            "type": "boolean"
+          },
           "probation_required_runs": {
             "default": 2,
             "minimum": 1.0,
@@ -2579,6 +3851,29 @@
             "default": 0,
             "minimum": 0.0,
             "title": "Probation Verified Runs",
+            "type": "integer"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Radar Id"
+          },
+          "schedule_enabled": {
+            "default": false,
+            "title": "Schedule Enabled",
+            "type": "boolean"
+          },
+          "schedule_interval_s": {
+            "default": 1800,
+            "maximum": 86400.0,
+            "minimum": 60.0,
+            "title": "Schedule Interval S",
             "type": "integer"
           },
           "seed_url": {
@@ -2709,6 +4004,310 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/alerts": {
+      "get": {
+        "operationId": "list_alerts_api_alerts_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "radar_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Radar Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unread_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Unread Only",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Malformed pagination cursor."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Alerts",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/api/alerts/read-all": {
+      "post": {
+        "operationId": "mark_all_alerts_read_api_alerts_read_all_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "radar_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Radar Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertReadAllRequest",
+                "default": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertsReadAllResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mark All Alerts Read",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/api/alerts/{alert_id}/read": {
+      "post": {
+        "operationId": "mark_alert_read_api_alerts__alert_id__read_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "alert_id",
+            "required": true,
+            "schema": {
+              "title": "Alert Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertReadRequest",
+                "default": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Alert not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mark Alert Read",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/api/briefs": {
+      "get": {
+        "operationId": "list_briefs_api_briefs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "radar_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Radar Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BriefsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Malformed pagination cursor."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Briefs",
+        "tags": [
+          "briefs"
+        ]
+      }
+    },
     "/api/events": {
       "get": {
         "operationId": "stream_events_api_events_get",
@@ -2936,6 +4535,182 @@
         ]
       }
     },
+    "/api/feedback": {
+      "get": {
+        "operationId": "list_feedback_api_feedback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "source_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "radar_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Radar Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "record_key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Record Key"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Feedback",
+        "tags": [
+          "feedback"
+        ]
+      },
+      "post": {
+        "operationId": "upsert_feedback_api_feedback_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Target record (source_id, record_key) or referenced event/brief not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upsert Feedback",
+        "tags": [
+          "feedback"
+        ]
+      }
+    },
+    "/api/feedback/{feedback_id}": {
+      "delete": {
+        "operationId": "delete_feedback_api_feedback__feedback_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "feedback_id",
+            "required": true,
+            "schema": {
+              "title": "Feedback Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Feedback not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Feedback",
+        "tags": [
+          "feedback"
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "operationId": "health_api_health_get",
@@ -2954,6 +4729,270 @@
         "summary": "Health",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/radars": {
+      "get": {
+        "operationId": "list_radars_api_radars_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RadarsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Radars",
+        "tags": [
+          "radars"
+        ]
+      },
+      "post": {
+        "operationId": "create_radar_api_radars_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RadarCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RadarDetailDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "One or more requested source_ids do not exist."
+          },
+          "409": {
+            "description": "Cannot reassign a source whose current Radar has an active batch run."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Radar",
+        "tags": [
+          "radars"
+        ]
+      }
+    },
+    "/api/radars/{radar_id}": {
+      "delete": {
+        "operationId": "delete_radar_api_radars__radar_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "radar_id",
+            "required": true,
+            "schema": {
+              "title": "Radar Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Radar not found."
+          },
+          "409": {
+            "description": "Radar has an active batch run in progress."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Radar",
+        "tags": [
+          "radars"
+        ]
+      },
+      "get": {
+        "operationId": "get_radar_api_radars__radar_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "radar_id",
+            "required": true,
+            "schema": {
+              "title": "Radar Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RadarDetailDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Radar not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Radar",
+        "tags": [
+          "radars"
+        ]
+      },
+      "patch": {
+        "operationId": "update_radar_api_radars__radar_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "radar_id",
+            "required": true,
+            "schema": {
+              "title": "Radar Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RadarUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RadarDetailDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Radar or requested source not found."
+          },
+          "409": {
+            "description": "Radar (or a moved source's current Radar) has an active batch run."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Radar",
+        "tags": [
+          "radars"
+        ]
+      }
+    },
+    "/api/radars/{radar_id}/run": {
+      "post": {
+        "operationId": "trigger_radar_batch_run_api_radars__radar_id__run_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "radar_id",
+            "required": true,
+            "schema": {
+              "title": "Radar Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RadarBatchRunRequest",
+                "default": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RadarBatchStartResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Radar not found."
+          },
+          "409": {
+            "description": "A manual batch run is already in progress for this Radar."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Trigger Radar Batch Run",
+        "tags": [
+          "radars"
         ]
       }
     },
@@ -3461,6 +5500,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Sandbox runner is misconfigured or unavailable for this extractor."
           }
         },
         "summary": "Replay Source Verification",
@@ -3519,9 +5561,70 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Sandbox runner is misconfigured or unavailable for this extractor."
           }
         },
         "summary": "Trigger Source Run",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/schedule": {
+      "patch": {
+        "operationId": "update_source_schedule_api_sources__source_id__schedule_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceScheduleUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceDetailDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source or target Radar not found."
+          },
+          "409": {
+            "description": "Cannot change Radar membership while the source's current or target Radar has an active batch run."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Source Schedule",
         "tags": [
           "sources"
         ]

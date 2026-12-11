@@ -3,6 +3,8 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { FeedbackDTO } from "../api/sourcesClient";
+import { makeFeedbackKey } from "../hooks/useRadarsAndAlerts";
 import { formatTimestampTr } from "../lib/format";
 import type {
   ChangeEventDTO,
@@ -50,6 +52,12 @@ function makeSourceDetail(
     last_run_at: RUN_NEW_TS,
     last_healthy_at: RUN_NEW_TS,
     last_run_status: "ok",
+    radar_id: null,
+    schedule_enabled: false,
+    schedule_interval_s: 3600,
+    notify_on_gone: false,
+    next_run_at: null,
+    consecutive_fetch_errors: 0,
     last_error_message: null,
     record_key: ["id"],
     record_schema: FIXTURE_SCHEMA,
@@ -815,5 +823,129 @@ describe("ChangeFeed", () => {
     expect(
       screen.queryByRole("button", { name: /Daha fazla yükle|Yükleniyor/ }),
     ).toBeNull();
+  });
+
+  it("renders FeedbackControls on new/changed/gone cards with record_key, omits them on bulk_summary/incident, and forwards submit/delete", () => {
+    const detail = makeSourceDetail({ radar_id: "rad_burs" });
+    const onSubmitFeedback = vi.fn();
+    const onDeleteFeedback = vi.fn();
+
+    const existingFeedback: FeedbackDTO = {
+      feedback_id: "fb_changed_02",
+      source_id: "src_burs",
+      record_key: "SCH-2026-02",
+      event_id: "evt_chg_fb",
+      brief_id: null,
+      vote: "up",
+      note: "Takip edelim",
+      created_at: RUN_NEW_TS,
+      updated_at: RUN_NEW_TS,
+    };
+
+    const events: ChangeEventDTO[] = [
+      makeChangeEvent({
+        event_id: "evt_new_fb",
+        run_id: "run_fb_test",
+        record_key: "SCH-2026-07",
+        kind: "new",
+        changed_fields: [],
+        before: null,
+        after: { id: "SCH-2026-07", title: "Yeni Burs" },
+        created_at: RUN_NEW_TS,
+      }),
+      makeChangeEvent({
+        event_id: "evt_chg_fb",
+        run_id: "run_fb_test",
+        record_key: "SCH-2026-02",
+        kind: "changed",
+        changed_fields: ["stipend"],
+        created_at: RUN_NEW_TS,
+      }),
+      makeChangeEvent({
+        event_id: "evt_gone_fb",
+        run_id: "run_fb_test",
+        record_key: "SCH-2026-06",
+        kind: "gone",
+        changed_fields: [],
+        before: { id: "SCH-2026-06", title: "Kalkan Burs" },
+        after: null,
+        created_at: RUN_NEW_TS,
+      }),
+      makeChangeEvent({
+        event_id: "evt_bulk_fb",
+        run_id: "run_bulk_fb",
+        record_key: null,
+        kind: "bulk_summary",
+        changed_fields: [],
+        before: null,
+        after: { gone_count: 4, new_count: 5, changed_count: 0 },
+        created_at: RUN_BULK_TS,
+      }),
+      makeChangeEvent({
+        event_id: "evt_inc_fb",
+        run_id: "run_inc_fb",
+        record_key: null,
+        kind: "incident",
+        changed_fields: [],
+        before: null,
+        after: { reason: "key_drift" },
+        quarantined: true,
+        created_at: RUN_INCIDENT_TS,
+      }),
+    ];
+
+    const feedbackByKey: Readonly<Record<string, FeedbackDTO>> = {
+      [makeFeedbackKey("src_burs", "SCH-2026-02")]: existingFeedback,
+    };
+
+    const { container } = render(
+      <ChangeFeed
+        detail={detail}
+        events={events}
+        onOpenRecords={vi.fn()}
+        sourceRadarId="rad_burs"
+        feedbackByKey={feedbackByKey}
+        onSubmitFeedback={onSubmitFeedback}
+        onDeleteFeedback={onDeleteFeedback}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const newItem = container.querySelector<HTMLElement>('[data-event-id="evt_new_fb"]')!;
+    const changedItem = container.querySelector<HTMLElement>('[data-event-id="evt_chg_fb"]')!;
+    const goneItem = container.querySelector<HTMLElement>('[data-event-id="evt_gone_fb"]')!;
+    const bulkItem = container.querySelector<HTMLElement>('[data-event-id="evt_bulk_fb"]')!;
+    const incidentItem = container.querySelector<HTMLElement>('[data-event-id="evt_inc_fb"]')!;
+
+    // Regular cards have FeedbackControls with expected attributes
+    for (const item of [newItem, changedItem, goneItem]) {
+      const group = within(item).getByRole("group", { name: "İlgililik geri bildirimi" });
+      expect(group).toHaveAttribute("data-radar-id", "rad_burs");
+    }
+
+    // Bulk summary & incident cards MUST NOT render FeedbackControls
+    expect(within(bulkItem).queryByRole("group", { name: "İlgililik geri bildirimi" })).toBeNull();
+    expect(
+      within(incidentItem).queryByRole("group", { name: "İlgililik geri bildirimi" }),
+    ).toBeNull();
+
+    // Clicking 👍 İlgili on new card submits feedback with source_id, record_key, event_id
+    fireEvent.click(within(newItem).getByRole("button", { name: "İlgili" }));
+    expect(onSubmitFeedback).toHaveBeenCalledWith({
+      source_id: "src_burs",
+      record_key: "SCH-2026-07",
+      vote: "up",
+      note: null,
+      event_id: "evt_new_fb",
+      brief_id: null,
+    });
+
+    // Clicking active 👍 İlgili on changed card toggles off via onDeleteFeedback
+    const activeUpBtn = within(changedItem).getByRole("button", { name: "İlgili" });
+    expect(activeUpBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(activeUpBtn);
+    expect(onDeleteFeedback).toHaveBeenCalledWith("fb_changed_02", "src_burs", "SCH-2026-02");
+
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
   });
 });

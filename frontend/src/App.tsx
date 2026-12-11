@@ -10,9 +10,14 @@ import {
 import type {
   ExploreRejectRequest,
   ExploreStartRequest,
+  RadarCreateInput,
   ReExploreRequest,
+  SourceScheduleUpdateRequest,
 } from "./api/sourcesClient";
-import { AppShell } from "./components/AppShell";
+import type { SSEEvent } from "./api/sseClient";
+import { AlertsPanel } from "./components/AlertsPanel";
+import { AppShell, type AppShellView } from "./components/AppShell";
+import { BriefCard } from "./components/BriefCard";
 import { ChangeFeed } from "./components/ChangeFeed";
 import { ExploreCreatePanel } from "./components/ExploreCreatePanel";
 import { ExploreWorkspace } from "./components/ExploreWorkspace";
@@ -23,13 +28,16 @@ import {
   RefreshIcon,
   WifiOffIcon,
 } from "./components/Icons";
+import { RadarWorkspace } from "./components/RadarWorkspace";
 import { RecordsTable } from "./components/RecordsTable";
 import {
   RecordsToolbar,
   deriveRecordsFilterCounts,
 } from "./components/RecordsToolbar";
+import { ScheduleBar } from "./components/ScheduleBar";
 import { SourceHeader } from "./components/SourceHeader";
 import { StateBanner } from "./components/StateBanner";
+import { useRadarsAndAlerts } from "./hooks/useRadarsAndAlerts";
 import {
   useSourceMonitor,
   type UseSourceMonitorOptions,
@@ -42,6 +50,7 @@ import {
 } from "./lib/recordView";
 
 type WorkspaceTab = "records" | "changes";
+type ActiveView = "source" | "radar" | "create-radar" | "alerts" | "explore";
 
 export interface AppProps extends UseSourceMonitorOptions {
   readonly now?: Date;
@@ -81,6 +90,24 @@ function sanitizeSingleLineError(message: string | null): string | null {
 }
 
 export function App({ now, ...monitorOptions }: AppProps = {}) {
+  const sseEventHandlerRef = useRef<((event: SSEEvent) => void) | null>(null);
+  const sseReconnectHandlerRef = useRef<(() => void) | null>(null);
+  const externalOnSseEvent = monitorOptions.onSseEvent;
+  const externalOnSseReconnect = monitorOptions.onSseReconnect;
+
+  const handleForwardSseEvent = useCallback(
+    (event: SSEEvent): void => {
+      externalOnSseEvent?.(event);
+      sseEventHandlerRef.current?.(event);
+    },
+    [externalOnSseEvent],
+  );
+
+  const handleForwardSseReconnect = useCallback((): void => {
+    externalOnSseReconnect?.();
+    sseReconnectHandlerRef.current?.();
+  }, [externalOnSseReconnect]);
+
   const {
     sources,
     selectedSourceId,
@@ -114,16 +141,105 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
     loadMoreRecords,
     loadMoreEvents,
     clearRunNotice,
-  } = useSourceMonitor(monitorOptions);
+  } = useSourceMonitor({
+    ...monitorOptions,
+    onSseEvent: handleForwardSseEvent,
+    onSseReconnect: handleForwardSseReconnect,
+  });
 
-  const [isCreatingSource, setIsCreatingSource] = useState(false);
+  const handleRefreshSourcesAfterM3Mutation = useCallback((): void => {
+    void refresh();
+  }, [refresh]);
+
+  const {
+    radars,
+    selectedRadarId,
+    selectRadar,
+    radarDetail,
+    radarDetailLoading,
+    radarDetailError,
+    sourceBriefs,
+    alerts,
+    alertsNextCursor,
+    alertsLoading,
+    alertsLoadingMore,
+    alertsError,
+    unreadAlertCount,
+    alertsUnreadOnly,
+    alertsRadarFilter,
+    feedbackByKey,
+    isMutatingRadar,
+    radarActionError,
+    radarActionNotice,
+    runningRadarIds,
+    isUpdatingSchedule,
+    scheduleError,
+    isMutatingAlert,
+    isMutatingFeedback,
+    feedbackError,
+    loadMoreAlerts,
+    setAlertsFilter,
+    createRadarAction,
+    updateRadarAction,
+    deleteRadarAction,
+    triggerRadarRunAction,
+    updateSourceScheduleAction,
+    markAlertReadAction,
+    markAllAlertsReadAction,
+    submitFeedbackAction,
+    deleteFeedbackAction,
+    handleSseEvent: handleRadarsSseEvent,
+    refreshRadars,
+    refreshRadarDetail,
+    refreshAlerts,
+    refreshAll: refreshAllRadarsAndAlerts,
+    clearRadarActionError,
+    clearRadarActionNotice,
+    clearScheduleError,
+    clearFeedbackError,
+  } = useRadarsAndAlerts({
+    activeSourceId: selectedSourceId,
+    onSourceScheduleUpdated: handleRefreshSourcesAfterM3Mutation,
+    onRadarMembershipChanged: handleRefreshSourcesAfterM3Mutation,
+  });
+
+  sseEventHandlerRef.current = handleRadarsSseEvent;
+  sseReconnectHandlerRef.current = () => {
+    void refreshAllRadarsAndAlerts();
+  };
+
+  const [activeView, setActiveView] = useState<ActiveView>("source");
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("records");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<RecordsFilterMode>("all");
+  const [showBriefHistory, setShowBriefHistory] = useState(false);
 
+  const effectiveView: ActiveView =
+    activeView === "radar" && selectedRadarId === null ? "source" : activeView;
+
+  const returnViewRef = useRef<"source" | "radar">("source");
+  const prevEffectiveViewRef = useRef<ActiveView>(effectiveView);
   const prevSelectedSourceIdRef = useRef<string | null>(selectedSourceId);
   const recordsTabRef = useRef<HTMLButtonElement | null>(null);
   const changesTabRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (activeView === "radar" && selectedRadarId === null) {
+      setActiveView("source");
+    }
+  }, [activeView, selectedRadarId]);
+
+  useEffect(() => {
+    const prevView = prevEffectiveViewRef.current;
+    prevEffectiveViewRef.current = effectiveView;
+    if (
+      prevView === "alerts" &&
+      effectiveView !== "alerts" &&
+      alertsRadarFilter !== null
+    ) {
+      setAlertsFilter({ radarId: null });
+    }
+  }, [effectiveView, alertsRadarFilter, setAlertsFilter]);
 
   useEffect(() => {
     const previousId = prevSelectedSourceIdRef.current;
@@ -132,38 +248,153 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       setQuery("");
       setFilter("all");
       setActiveTab("records");
+      setShowBriefHistory(false);
+      clearScheduleError();
+      clearFeedbackError();
     }
-  }, [selectedSourceId]);
+  }, [selectedSourceId, clearFeedbackError, clearScheduleError]);
 
   const handleSelectSource = useCallback(
     (sourceId: string): void => {
       const trimmed = sourceId.trim();
-      setIsCreatingSource(false);
+      const returningFromOtherView = effectiveView !== "source";
+      setActiveView("source");
+      if (returningFromOtherView) {
+        clearFeedbackError();
+      }
       if (trimmed.length > 0 && trimmed !== selectedSourceId) {
         setQuery("");
         setFilter("all");
         setActiveTab("records");
+        setShowBriefHistory(false);
+        clearScheduleError();
+        clearFeedbackError();
       }
       selectSource(sourceId);
     },
-    [selectSource, selectedSourceId],
+    [
+      effectiveView,
+      selectSource,
+      selectedSourceId,
+      clearFeedbackError,
+      clearScheduleError,
+    ],
   );
 
   const handleStartCreate = useCallback((): void => {
-    setIsCreatingSource(true);
+    setActiveView("explore");
   }, []);
 
   const handleCancelCreate = useCallback((): void => {
-    setIsCreatingSource(false);
+    setActiveView("source");
   }, []);
 
   const handleStartExplore = useCallback(
     async (payload: ExploreStartRequest) => {
       const res = await startExplore(payload);
-      setIsCreatingSource(false);
+      setActiveView("source");
       return res;
     },
     [startExplore],
+  );
+
+  const handleSelectRadar = useCallback(
+    (radarId: string): void => {
+      clearFeedbackError();
+      setActiveView("radar");
+      if (radarId === selectedRadarId) {
+        void refreshRadarDetail();
+      } else {
+        selectRadar(radarId);
+      }
+    },
+    [clearFeedbackError, selectRadar, selectedRadarId, refreshRadarDetail],
+  );
+
+  const handleOpenCreateRadar = useCallback((): void => {
+    returnViewRef.current =
+      effectiveView === "radar" && selectedRadarId !== null
+        ? "radar"
+        : "source";
+    clearRadarActionError();
+    clearRadarActionNotice();
+    setActiveView("create-radar");
+  }, [
+    effectiveView,
+    selectedRadarId,
+    clearRadarActionError,
+    clearRadarActionNotice,
+  ]);
+
+  const handleCancelCreateRadar = useCallback((): void => {
+    clearRadarActionError();
+    setActiveView(
+      returnViewRef.current === "radar" && selectedRadarId !== null
+        ? "radar"
+        : "source",
+    );
+  }, [clearRadarActionError, selectedRadarId]);
+
+  const handleCreateRadar = useCallback(
+    async (payload: RadarCreateInput) => {
+      const created = await createRadarAction(payload);
+      if (created !== null) {
+        setActiveView("radar");
+      }
+      return created;
+    },
+    [createRadarAction],
+  );
+
+  const handleDeleteRadar = useCallback(
+    async (radarId: string): Promise<boolean> => {
+      const deleted = await deleteRadarAction(radarId);
+      if (deleted) {
+        setActiveView("source");
+      }
+      return deleted;
+    },
+    [deleteRadarAction],
+  );
+
+  const handleOpenAlerts = useCallback((): void => {
+    if (effectiveView === "alerts") {
+      setActiveView(
+        returnViewRef.current === "radar" && selectedRadarId !== null
+          ? "radar"
+          : "source",
+      );
+      return;
+    }
+    returnViewRef.current =
+      effectiveView === "radar" && selectedRadarId !== null
+        ? "radar"
+        : "source";
+    setActiveView("alerts");
+    void refreshAlerts();
+  }, [effectiveView, selectedRadarId, refreshAlerts]);
+
+  const handleCloseAlerts = useCallback((): void => {
+    setActiveView(
+      returnViewRef.current === "radar" && selectedRadarId !== null
+        ? "radar"
+        : "source",
+    );
+  }, [selectedRadarId]);
+
+  const handleUpdateSchedule = useCallback(
+    async (sourceId: string, patch: SourceScheduleUpdateRequest) => {
+      const updated = await updateSourceScheduleAction(sourceId, patch);
+      if (
+        updated !== null &&
+        patch.radar_id === undefined &&
+        selectedRadarId !== null
+      ) {
+        void refreshRadarDetail();
+      }
+      return updated;
+    },
+    [updateSourceScheduleAction, selectedRadarId, refreshRadarDetail],
   );
 
   const handleApproveSession = useCallback(
@@ -184,8 +415,14 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   );
 
   const handleDeleteSource = useCallback(
-    (sourceId: string) => deleteSource(sourceId),
-    [deleteSource],
+    async (sourceId: string): Promise<boolean> => {
+      const deleted = await deleteSource(sourceId);
+      if (deleted) {
+        void refreshRadars();
+      }
+      return deleted;
+    },
+    [deleteSource, refreshRadars],
   );
 
   const handleTriggerRun = useCallback((): void => {
@@ -296,9 +533,32 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
 
   const hasActiveFilter = query.trim().length > 0 || filter !== "all";
 
+  const sourceNamesById = useMemo<Readonly<Record<string, string>>>(() => {
+    const map: Record<string, string> = {};
+    for (const source of sources) {
+      map[source.source_id] = source.name;
+    }
+    if (radarDetail !== null) {
+      for (const source of radarDetail.sources) {
+        map[source.source_id] = source.name;
+      }
+    }
+    return map;
+  }, [sources, radarDetail]);
+
   const normalizedApiError = useMemo(
     () => sanitizeSingleLineError(error),
     [error],
+  );
+
+  const normalizedFeedbackError = useMemo(
+    () => sanitizeSingleLineError(feedbackError),
+    [feedbackError],
+  );
+
+  const normalizedRadarDetailError = useMemo(
+    () => sanitizeSingleLineError(radarDetailError),
+    [radarDetailError],
   );
 
   const renderFallbackBanners = (options?: {
@@ -358,7 +618,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   };
 
   const renderWorkspaceContent = () => {
-    if (isCreatingSource) {
+    if (effectiveView === "explore") {
       return (
         <>
           {renderFallbackBanners({ includeApiError: false })}
@@ -367,6 +627,151 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
             onCancel={handleCancelCreate}
             isSubmitting={isMutatingExplore}
           />
+        </>
+      );
+    }
+
+    if (effectiveView === "create-radar") {
+      return (
+        <>
+          {renderFallbackBanners({ includeApiError: false })}
+          <RadarWorkspace
+            mode="create"
+            sources={sources}
+            isMutating={isMutatingRadar}
+            error={radarActionError}
+            onCreate={handleCreateRadar}
+            onCancel={handleCancelCreateRadar}
+          />
+        </>
+      );
+    }
+
+    if (effectiveView === "alerts") {
+      return (
+        <>
+          {renderFallbackBanners({ includeApiError: false })}
+          <AlertsPanel
+            alerts={alerts}
+            unreadCount={unreadAlertCount}
+            radars={radars}
+            unreadOnly={alertsUnreadOnly}
+            radarFilter={alertsRadarFilter}
+            nextCursor={alertsNextCursor}
+            isLoading={alertsLoading}
+            loadingMore={alertsLoadingMore}
+            isMutating={isMutatingAlert}
+            error={alertsError}
+            sourceNamesById={sourceNamesById}
+            onFilterChange={setAlertsFilter}
+            onMarkRead={markAlertReadAction}
+            onMarkAllRead={markAllAlertsReadAction}
+            onLoadMore={loadMoreAlerts}
+            onOpenSource={handleSelectSource}
+            onOpenRadar={handleSelectRadar}
+            onClose={handleCloseAlerts}
+            now={now}
+          />
+        </>
+      );
+    }
+
+    if (effectiveView === "radar") {
+      if (radarDetail !== null) {
+        return (
+          <>
+            {renderFallbackBanners({ includeApiError: false })}
+            <RadarWorkspace
+              mode="detail"
+              radar={radarDetail}
+              allSources={sources}
+              isBatchRunning={
+                runningRadarIds.has(radarDetail.radar_id) ||
+                radarDetail.batch_running
+              }
+              isMutating={isMutatingRadar}
+              notice={radarActionNotice}
+              error={radarActionError ?? feedbackError}
+              feedbackByKey={feedbackByKey}
+              feedbackBusy={isMutatingFeedback}
+              onTriggerRun={triggerRadarRunAction}
+              onUpdate={updateRadarAction}
+              onDelete={handleDeleteRadar}
+              onSelectSource={handleSelectSource}
+              onSubmitFeedback={submitFeedbackAction}
+              onDeleteFeedback={deleteFeedbackAction}
+              onDismissNotice={clearRadarActionNotice}
+              now={now}
+            />
+          </>
+        );
+      }
+
+      if (radarDetailLoading) {
+        return (
+          <>
+            {renderFallbackBanners({ includeApiError: false })}
+            <div className="workspace-status" role="status" aria-busy="true">
+              <RefreshIcon className="spin" />
+              <span>Radar yükleniyor…</span>
+            </div>
+          </>
+        );
+      }
+
+      if (normalizedRadarDetailError !== null) {
+        return (
+          <>
+            {renderFallbackBanners({ includeApiError: false })}
+            <div className="state-banners">
+              <div
+                className="state-banner state-banner--danger"
+                role="alert"
+                data-banner="radar-load-error"
+              >
+                <AlertOctagonIcon />
+                <div className="state-banner-body">
+                  <p>{normalizedRadarDetailError}</p>
+                </div>
+                <div className="state-banner-actions">
+                  <button
+                    type="button"
+                    className="btn quiet"
+                    onClick={() => {
+                      void refreshRadarDetail();
+                    }}
+                  >
+                    <RefreshIcon />
+                    <span>Tekrar dene</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
+        );
+      }
+
+      return (
+        <>
+          {renderFallbackBanners({ includeApiError: false })}
+          <div className="empty-state" data-empty="radar-missing">
+            <span className="empty-state-icon">
+              <InboxIcon />
+            </span>
+            <p className="empty-state-body">
+              <strong>Seçili radar bulunamadı.</strong> Kenar çubuğundan başka
+              bir radar ya da kaynak seçebilirsiniz.
+            </p>
+            <div className="empty-state-actions">
+              <button
+                type="button"
+                className="btn quiet"
+                onClick={() => setActiveView("source")}
+              >
+                Kaynaklara dön
+              </button>
+            </div>
+          </div>
         </>
       );
     }
@@ -380,6 +785,8 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
         !operationalState.isPreFirstRun ||
         records.length > 0 ||
         hasActiveFilter;
+      const latestBrief = sourceBriefs[0] ?? null;
+      const olderBriefs = sourceBriefs.slice(1);
 
       return (
         <>
@@ -399,6 +806,94 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
             onRetry={handleRefresh}
             onDismissNotice={clearRunNotice}
           />
+
+          {!isExploring ? (
+            <ScheduleBar
+              source={detail}
+              radars={radars}
+              busy={isUpdatingSchedule}
+              error={scheduleError}
+              onUpdateSchedule={handleUpdateSchedule}
+              now={now}
+            />
+          ) : null}
+
+          {!isExploring && latestBrief !== null ? (
+            <section
+              className="source-brief-section"
+              aria-label="Son değişiklik özeti"
+            >
+              <BriefCard
+                brief={latestBrief}
+                heading="Değişiklik Özeti"
+                sourceNamesById={sourceNamesById}
+                feedbackByKey={feedbackByKey}
+                feedbackBusy={isMutatingFeedback}
+                onSubmitFeedback={submitFeedbackAction}
+                onDeleteFeedback={deleteFeedbackAction}
+                onSelectSource={handleSelectSource}
+                now={now}
+              />
+
+              {olderBriefs.length > 0 ? (
+                <div className="source-brief-history-wrap">
+                  <button
+                    type="button"
+                    className="btn quiet brief-history-toggle"
+                    aria-expanded={showBriefHistory}
+                    onClick={() => setShowBriefHistory((prev) => !prev)}
+                  >
+                    {showBriefHistory
+                      ? "Önceki özetleri gizle"
+                      : `Önceki özetleri göster (${formatTabCountTr(olderBriefs.length)})`}
+                  </button>
+
+                  {showBriefHistory ? (
+                    <div className="source-brief-history">
+                      {olderBriefs.map((brief) => (
+                        <BriefCard
+                          key={brief.brief_id}
+                          brief={brief}
+                          heading="Değişiklik Özeti"
+                          sourceNamesById={sourceNamesById}
+                          feedbackByKey={feedbackByKey}
+                          feedbackBusy={isMutatingFeedback}
+                          onSubmitFeedback={submitFeedbackAction}
+                          onDeleteFeedback={deleteFeedbackAction}
+                          onSelectSource={handleSelectSource}
+                          now={now}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+
+          {normalizedFeedbackError !== null ? (
+            <div className="state-banners">
+              <div
+                className="state-banner state-banner--danger"
+                role="alert"
+                data-banner="feedback-error"
+              >
+                <AlertOctagonIcon />
+                <div className="state-banner-body">
+                  <p>{normalizedFeedbackError}</p>
+                </div>
+                <div className="state-banner-actions">
+                  <button
+                    type="button"
+                    className="btn quiet"
+                    onClick={clearFeedbackError}
+                  >
+                    Kapat
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           {isExploring ? (
             <ExploreWorkspace
@@ -520,6 +1015,11 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
                     hasMore={eventsNextCursor !== null}
                     isLoadingMore={isLoadingMoreEvents}
                     onLoadMore={handleLoadMoreEvents}
+                    sourceRadarId={detail.radar_id ?? null}
+                    feedbackByKey={feedbackByKey}
+                    feedbackBusy={isMutatingFeedback}
+                    onSubmitFeedback={submitFeedbackAction}
+                    onDeleteFeedback={deleteFeedbackAction}
                     now={now}
                   />
                 ) : null}
@@ -607,14 +1107,24 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
     );
   };
 
+  const shellView: AppShellView =
+    effectiveView === "explore" ? "create-source" : effectiveView;
+
   return (
     <AppShell
       sources={sources}
       selectedSourceId={selectedSourceId}
       onSelectSource={handleSelectSource}
       sseStatus={sseStatus}
-      isCreatingSource={isCreatingSource}
+      isCreatingSource={effectiveView === "explore"}
       onStartCreate={handleStartCreate}
+      activeView={shellView}
+      radars={radars}
+      selectedRadarId={selectedRadarId}
+      onSelectRadar={handleSelectRadar}
+      onOpenCreateRadar={handleOpenCreateRadar}
+      unreadAlertCount={unreadAlertCount}
+      onOpenAlerts={handleOpenAlerts}
     >
       {renderWorkspaceContent()}
     </AppShell>
