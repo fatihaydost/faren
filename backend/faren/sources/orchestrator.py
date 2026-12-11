@@ -884,16 +884,23 @@ class SourceRunOrchestrator:
                 code=fetch_err.code,
             ) from fetch_err
 
+        fetched_at = self._effective_finished_at(started_at)
+        staged_bundle_id = self._new_id(fetched_at)
+        save_task: asyncio.Task[SnapshotBundle] | None = None
         saved_bundle: SnapshotBundle | None = None
+        commit_dispatched = False
         committed = False
         try:
-            fetched_at = self._effective_finished_at(started_at)
-            saved_bundle = await asyncio.to_thread(
-                self._snapshot_store.save_bundle,
-                source.source_id,
-                documents,
-                fetched_at=fetched_at,
+            save_task = asyncio.create_task(
+                asyncio.to_thread(
+                    self._snapshot_store.save_bundle,
+                    source.source_id,
+                    documents,
+                    fetched_at=fetched_at,
+                    bundle_id=staged_bundle_id,
+                )
             )
+            saved_bundle = await asyncio.shield(save_task)
 
             sandbox_request = SandboxRequest(
                 run_id=run_id,
@@ -1153,11 +1160,55 @@ class SourceRunOrchestrator:
                     new_baseline_count=record_count,
                 )
 
+            commit_dispatched = True
             commit = await self._db.run(_commit_rebaseline)
             committed = True
         except BaseException:
-            if saved_bundle is not None and not committed:
-                await self._cleanup_uncommitted_bundle(source.source_id, saved_bundle.bundle_id)
+            if not committed and save_task is not None:
+                settled_bundle = saved_bundle
+                if not save_task.done():
+                    try:
+                        settled_bundle = await asyncio.shield(save_task)
+                    except AssertionError:
+                        raise
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        settled_bundle = None
+                elif not save_task.cancelled():
+                    if save_task.exception() is None:
+                        settled_bundle = save_task.result()
+
+                bundle_ids_to_clean: list[str] = []
+                if settled_bundle is not None:
+                    bundle_ids_to_clean.append(settled_bundle.bundle_id)
+                if staged_bundle_id not in bundle_ids_to_clean:
+                    bundle_ids_to_clean.append(staged_bundle_id)
+
+                for bundle_id_to_clean in bundle_ids_to_clean:
+                    should_cleanup = True
+                    if commit_dispatched:
+
+                        def _is_snapshot_committed(
+                            conn: sqlite3.Connection,
+                            *,
+                            target_bundle_id: str = bundle_id_to_clean,
+                        ) -> bool:
+                            return SnapshotRepository.get(conn, target_bundle_id) is not None
+
+                        try:
+                            snapshot_committed = await self._db.run(_is_snapshot_committed)
+                        except AssertionError:
+                            raise
+                        except BaseException:
+                            should_cleanup = False
+                        else:
+                            should_cleanup = not snapshot_committed
+                    if should_cleanup:
+                        await self._cleanup_uncommitted_bundle(
+                            source.source_id,
+                            bundle_id_to_clean,
+                        )
             raise
 
         # Post-commit SSE strictly after SQLite transaction commits (never wakes AnalystService).

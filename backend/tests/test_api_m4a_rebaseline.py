@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import sqlite3
+import threading
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -22,7 +23,7 @@ from faren.events import HealthChangedEvent, RunFinishedEvent, SSEEvent
 from faren.fetch.http_fetcher import FetchedDocument, FetchError
 from faren.fetch.snapshot_store import SnapshotStore
 from faren.radar.models import GraduationState, HealthState
-from faren.records.models import Expectations, FieldDef, RecordSchema
+from faren.records.models import Expectations, FieldDef, Record, RecordSchema
 from faren.sandbox.base import (
     SandboxConfigurationError,
     SandboxRequest,
@@ -34,7 +35,7 @@ from faren.sources.builtin_extractors import (
     build_fixture_announcements_spec,
     create_default_builtin_registry,
 )
-from faren.sources.models import FetchPlan, SourceSpec
+from faren.sources.models import FetchPlan, SnapshotBundle, SourceSpec
 from faren.sources.orchestrator import (
     RebaselineConflictError,
     RebaselineFetchError,
@@ -1087,3 +1088,598 @@ def test_rebaseline_exception_hierarchy_exports() -> None:
     assert issubclass(RebaselineValidationError, ValueError)
     assert issubclass(RebaselineConflictError, RuntimeError)
     assert issubclass(RebaselineSandboxUnavailableError, RuntimeError)
+
+
+async def test_rebaseline_cancellation_during_save_bundle_and_sandbox_leaves_zero_orphans(
+    tmp_path: Path,
+) -> None:
+    """CancelledError during save_bundle or sandbox run leaves zero DB mutations and zero orphan files."""  # noqa: E501
+    db_path = tmp_path / "rebaseline_cancel.db"
+    snapshot_dir = tmp_path / "snapshots"
+    clock = _AdvancingClock(_T0, step_seconds=10.0)
+    fetcher = _ControllableFetcher(_render_cards_html(_BASELINE_CARDS))
+
+    class _BlockingSaveSnapshotStore:
+        """Proxy over SnapshotStore that can block inside save_bundle on threading.Events."""
+
+        def __init__(self, inner: SnapshotStore) -> None:
+            self._inner = inner
+            self.base_dir = inner.base_dir
+            self.entered: threading.Event | None = None
+            self.release: threading.Event | None = None
+
+        def save_bundle(
+            self,
+            source_id: str,
+            documents: Sequence[FetchedDocument],
+            *,
+            fetched_at: datetime,
+            bundle_id: str | None = None,
+        ) -> SnapshotBundle:
+            if self.entered is not None and self.release is not None:
+                self.entered.set()
+                assert self.release.wait(timeout=5.0), "Timed out waiting to release save_bundle"
+            return self._inner.save_bundle(
+                source_id,
+                documents,
+                fetched_at=fetched_at,
+                bundle_id=bundle_id,
+            )
+
+        def delete_bundle_files(self, source_id: str, bundle_id: str) -> None:
+            self._inner.delete_bundle_files(source_id, bundle_id)
+
+        def prune_source_db(
+            self,
+            conn: sqlite3.Connection,
+            source_id: str,
+            *,
+            now: datetime,
+            protected_bundle_ids: Any = frozenset(),
+        ) -> list[str]:
+            return self._inner.prune_source_db(
+                conn,
+                source_id,
+                now=now,
+                protected_bundle_ids=protected_bundle_ids,
+            )
+
+        def cleanup_pruned_and_orphan_files(
+            self,
+            source_id: str,
+            pruned_bundle_ids: Sequence[str],
+            remaining_bundle_ids: Any,
+        ) -> list[str]:
+            return self._inner.cleanup_pruned_and_orphan_files(
+                source_id,
+                pruned_bundle_ids,
+                remaining_bundle_ids,
+            )
+
+    class _BlockingSandboxRunner:
+        """SandboxRunner that pauses on an asyncio.Event to allow cancellation mid-extraction."""
+
+        def __init__(self, inner: BuiltinExtractorRunner) -> None:
+            self._inner = inner
+            self.entered: asyncio.Event | None = None
+            self.release: asyncio.Event | None = None
+
+        async def run(self, request: SandboxRequest) -> SandboxRunResult:
+            if self.entered is not None and self.release is not None:
+                self.entered.set()
+                await self.release.wait()
+            return await self._inner.run(request)
+
+    db = Database(db_path)
+    await db.initialize()
+    try:
+        real_store = SnapshotStore(snapshot_dir)
+        blocking_store = _BlockingSaveSnapshotStore(real_store)
+        inner_runner = BuiltinExtractorRunner(
+            create_default_builtin_registry(),
+            real_store.open_reader,
+        )
+        blocking_sandbox = _BlockingSandboxRunner(inner_runner)
+        published: list[SSEEvent] = []
+
+        class _NoopPublisher:
+            def publish(self, event: SSEEvent) -> int:
+                published.append(event)
+                return 1
+
+        orchestrator = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=blocking_store,
+            sandbox_runner=blocking_sandbox,
+            event_publisher=_NoopPublisher(),
+            llm=ForbiddenLLM(),
+            clock=clock,
+        )
+        await _seed_source(
+            db,
+            source_id="src_cancel",
+            health_state="needs_attention",
+            baseline_established=True,
+            consecutive_suspect_runs=1,
+        )
+
+        async def _capture_state() -> dict[str, Any]:
+            def _read(conn: sqlite3.Connection) -> dict[str, Any]:
+                return {
+                    "source": SourceRepository.get(conn, "src_cancel"),
+                    "records": RecordRepository.list_all(conn, "src_cancel", status="all"),
+                    "runs": RunRepository.list_for_source(conn, "src_cancel", limit=100),
+                    "snapshots": SnapshotRepository.list_for_source(conn, "src_cancel"),
+                    "events": ChangeEventRepository.list_paginated(
+                        conn, "src_cancel", limit=100
+                    ).items,
+                }
+
+            state = await db.run(_read)
+            state["disk"] = _snapshot_tree(snapshot_dir)
+            return state
+
+        state_before = await _capture_state()
+
+        # Part A: CancelledError while save_bundle is executing on its worker thread.
+        save_entered = threading.Event()
+        save_release = threading.Event()
+        blocking_store.entered = save_entered
+        blocking_store.release = save_release
+
+        save_cancel_task = asyncio.create_task(orchestrator.rebaseline_source("src_cancel"))
+        try:
+            assert await asyncio.to_thread(save_entered.wait, 5.0)
+            save_cancel_task.cancel()
+            await asyncio.sleep(0.05)
+            save_release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await save_cancel_task
+        finally:
+            save_release.set()
+            blocking_store.entered = None
+            blocking_store.release = None
+
+        assert await _capture_state() == state_before
+        assert published == []
+
+        # Part B: CancelledError while sandbox execution is in progress after save_bundle completed.
+        sandbox_entered = asyncio.Event()
+        sandbox_release = asyncio.Event()
+        blocking_sandbox.entered = sandbox_entered
+        blocking_sandbox.release = sandbox_release
+
+        sandbox_cancel_task = asyncio.create_task(orchestrator.rebaseline_source("src_cancel"))
+        try:
+            await asyncio.wait_for(sandbox_entered.wait(), timeout=5.0)
+            # Staged snapshot exists on disk while sandbox is running.
+            assert _snapshot_tree(snapshot_dir) != state_before["disk"]
+            sandbox_cancel_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await sandbox_cancel_task
+        finally:
+            sandbox_release.set()
+            blocking_sandbox.entered = None
+            blocking_sandbox.release = None
+
+        assert await _capture_state() == state_before
+        assert published == []
+    finally:
+        await db.close()
+
+
+async def test_rebaseline_cancellation_during_commit_preserves_committed_snapshot_on_disk(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CancelledError during _commit_rebaseline must NOT delete committed snapshot files on disk."""
+    db_path = tmp_path / "rebaseline_commit_cancel.db"
+    snapshot_dir = tmp_path / "snapshots"
+    clock = _AdvancingClock(_T0, step_seconds=10.0)
+    fetcher = _ControllableFetcher(_render_cards_html(_BASELINE_CARDS))
+
+    db = Database(db_path)
+    await db.initialize()
+    try:
+        store = SnapshotStore(snapshot_dir)
+        runner = BuiltinExtractorRunner(create_default_builtin_registry(), store.open_reader)
+
+        class _NoopPublisher:
+            def publish(self, event: SSEEvent) -> int:
+                return 1
+
+        orchestrator = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=runner,
+            event_publisher=_NoopPublisher(),
+            llm=ForbiddenLLM(),
+            clock=clock,
+        )
+        await _seed_source(
+            db,
+            source_id="src_commit_cancel",
+            health_state="needs_attention",
+            baseline_established=True,
+            consecutive_suspect_runs=1,
+        )
+
+        commit_entered = threading.Event()
+        commit_release = threading.Event()
+        original_insert = SnapshotRepository.insert
+
+        def _pausing_insert(
+            conn: sqlite3.Connection,
+            bundle: SnapshotBundle,
+            *,
+            pinned: bool = False,
+        ) -> Any:
+            row = original_insert(conn, bundle, pinned=pinned)
+            commit_entered.set()
+            assert commit_release.wait(timeout=5.0), "Timed out waiting to release commit"
+            return row
+
+        monkeypatch.setattr(SnapshotRepository, "insert", staticmethod(_pausing_insert))
+
+        task = asyncio.create_task(orchestrator.rebaseline_source("src_commit_cancel"))
+        try:
+            assert await asyncio.to_thread(commit_entered.wait, 5.0)
+            task.cancel()
+            await asyncio.sleep(0.05)
+            commit_release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            commit_release.set()
+
+        # Verify SQLite committed AND the committed snapshot bundle files remain readable on disk!
+        committed_source = await db.run(
+            lambda conn: SourceRepository.get(conn, "src_commit_cancel")
+        )
+        assert committed_source is not None
+        assert committed_source.health_state == "healthy"
+        assert committed_source.last_healthy_bundle_id is not None
+
+        committed_snap = await db.run(
+            lambda conn: SnapshotRepository.get(conn, committed_source.last_healthy_bundle_id or "")
+        )
+        assert committed_snap is not None
+        reader = store.open_reader(committed_snap.bundle)
+        assert reader.read_bytes(committed_snap.bundle.documents[0]) == _render_cards_html(
+            _BASELINE_CARDS
+        )
+
+        # Rollback inside _commit_rebaseline DOES confirm absence in SQLite and cleans up disk!
+        disk_after_commit = _snapshot_tree(snapshot_dir)
+
+        def _failing_insert(
+            conn: sqlite3.Connection,
+            bundle: SnapshotBundle,
+            *,
+            pinned: bool = False,
+        ) -> Any:
+            original_insert(conn, bundle, pinned=pinned)
+            raise sqlite3.OperationalError("simulated rollback after snapshot insert")
+
+        monkeypatch.setattr(SnapshotRepository, "insert", staticmethod(_failing_insert))
+        with pytest.raises(sqlite3.OperationalError, match="simulated rollback"):
+            await orchestrator.rebaseline_source("src_commit_cancel")
+        assert _snapshot_tree(snapshot_dir) == disk_after_commit
+    finally:
+        await db.close()
+
+
+async def test_rebaseline_reactivates_previously_gone_record_and_excludes_prior_gone_from_archived_count(  # noqa: E501
+    tmp_path: Path,
+) -> None:
+    """Previously gone key reappearing becomes active preserving first_seen; prior gone excluded from archived_count."""  # noqa: E501
+    db_path = tmp_path / "rebaseline_reactivate.db"
+    snapshot_dir = tmp_path / "snapshots"
+    clock = _AdvancingClock(_T0, step_seconds=10.0)
+
+    new_cards: tuple[tuple[str, str, str, int, str | None], ...] = (
+        ("A-2", "Surviving Active Grant", "2026-11-01", 1800, "20 views"),
+        ("G-1", "Returned Grant Updated", "2026-12-01", 2500, "30 views"),
+        ("NEW-1", "Brand New Grant", "2026-12-15", 3000, "10 views"),
+    )
+    fetcher = _ControllableFetcher(_render_cards_html(new_cards))
+
+    db = Database(db_path)
+    await db.initialize()
+    try:
+        store = SnapshotStore(snapshot_dir)
+        runner = BuiltinExtractorRunner(create_default_builtin_registry(), store.open_reader)
+
+        class _NoopPublisher:
+            def publish(self, event: SSEEvent) -> int:
+                return 1
+
+        orchestrator = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=runner,
+            event_publisher=_NoopPublisher(),
+            llm=ForbiddenLLM(),
+            clock=clock,
+        )
+        await _seed_source(
+            db,
+            source_id="src_react",
+            health_state="needs_attention",
+            baseline_established=True,
+            consecutive_suspect_runs=1,
+        )
+
+        old_first = _T0 - timedelta(days=5)
+        old_last = _T0 - timedelta(days=3)
+
+        def _seed_prior(conn: sqlite3.Connection) -> None:
+            RecordRepository.upsert_many(
+                conn,
+                "src_react",
+                [
+                    Record(
+                        record_key="A-1",
+                        data={
+                            "id": "A-1",
+                            "title": "Old Active",
+                            "deadline": "2026-10-01",
+                            "stipend": 1000,
+                            "url": "http://127.0.0.1:8765/announcements/A-1",
+                            "views_text": "1 view",
+                        },
+                        status="active",
+                        first_seen=old_first,
+                        last_seen=old_last,
+                    ),
+                    Record(
+                        record_key="A-2",
+                        data={
+                            "id": "A-2",
+                            "title": "Surviving Active Grant",
+                            "deadline": "2026-11-01",
+                            "stipend": 1500,
+                            "url": "http://127.0.0.1:8765/announcements/A-2",
+                            "views_text": "5 views",
+                        },
+                        status="active",
+                        first_seen=old_first,
+                        last_seen=old_last,
+                    ),
+                    Record(
+                        record_key="G-1",
+                        data={
+                            "id": "G-1",
+                            "title": "Returned Grant Old",
+                            "deadline": "2026-09-01",
+                            "stipend": 1200,
+                            "url": "http://127.0.0.1:8765/announcements/G-1",
+                            "views_text": "2 views",
+                        },
+                        status="gone",
+                        first_seen=old_first,
+                        last_seen=old_last,
+                    ),
+                    Record(
+                        record_key="G-2",
+                        data={
+                            "id": "G-2",
+                            "title": "Remains Gone Grant",
+                            "deadline": "2026-08-01",
+                            "stipend": 900,
+                            "url": "http://127.0.0.1:8765/announcements/G-2",
+                            "views_text": "1 view",
+                        },
+                        status="gone",
+                        first_seen=old_first,
+                        last_seen=old_last,
+                    ),
+                ],
+            )
+            for idx, key in enumerate(("A-1", "A-2", "G-1", "G-2")):
+                FeedbackRepository.upsert(
+                    conn,
+                    FeedbackRow(
+                        feedback_id=f"fb_{idx}",
+                        source_id="src_react",
+                        record_key=key,
+                        vote="up",
+                        created_at=old_last,
+                        updated_at=old_last,
+                    ),
+                )
+
+        await db.run(_seed_prior)
+
+        result = await orchestrator.rebaseline_source("src_react")
+        assert result.archived_count == 1  # Only A-1 (G-2 was already gone)
+        assert result.new_baseline_count == 3
+
+        records_after = await db.run(
+            lambda conn: {
+                r.record_key: r for r in RecordRepository.list_all(conn, "src_react", status="all")
+            }
+        )
+        run_row = await db.run(lambda conn: RunRepository.get(conn, result.run_id))
+        assert run_row is not None and run_row.finished_at is not None
+
+        # G-1 reactivated preserving original first_seen and updating last_seen & data.
+        assert records_after["G-1"].status == "active"
+        assert records_after["G-1"].first_seen == old_first
+        assert records_after["G-1"].last_seen == run_row.finished_at
+        assert records_after["G-1"].data["title"] == "Returned Grant Updated"
+        assert records_after["G-1"].data["stipend"] == 2500
+
+        # G-2 remains untouched as gone.
+        assert records_after["G-2"].status == "gone"
+        assert records_after["G-2"].first_seen == old_first
+        assert records_after["G-2"].last_seen == old_last
+
+        # A-1 archived to gone; A-2 survives; NEW-1 freshly created.
+        assert records_after["A-1"].status == "gone"
+        assert records_after["A-2"].status == "active"
+        assert records_after["A-2"].first_seen == old_first
+        assert records_after["NEW-1"].status == "active"
+        assert records_after["NEW-1"].first_seen == run_row.finished_at
+
+        # Feedback deleted ONLY for newly archived A-1.
+        fb_keys = await db.run(
+            lambda conn: sorted(
+                row.record_key for row in FeedbackRepository.list_for_source(conn, "src_react")
+            )
+        )
+        assert fb_keys == ["A-2", "G-1", "G-2"]
+    finally:
+        await db.close()
+
+
+async def test_rebaseline_non_exploring_without_active_spec_returns_409_and_can_be_empty_zero_records_succeeds(  # noqa: E501
+    tmp_path: Path,
+) -> None:
+    """Non-exploring source with active_spec_version=None -> 409; can_be_empty=True with 0 records -> 200."""  # noqa: E501
+    db_path = tmp_path / "rebaseline_edge_cases.db"
+    snapshot_dir = tmp_path / "snapshots"
+    clock = _AdvancingClock(_T0, step_seconds=10.0)
+    fetcher = _ControllableFetcher(
+        b"<html><body><section id='announcements-list'></section></body></html>"
+    )
+
+    app = create_app(
+        db_path=db_path,
+        snapshot_dir=snapshot_dir,
+        llm=ForbiddenLLM(),
+        analyst_llm=ForbiddenLLM(),
+    )
+
+    async with _lifespan_client(app) as client:
+        db: Database = app.state.db
+        store: SnapshotStore = app.state.snapshot_store
+        runner = BuiltinExtractorRunner(create_default_builtin_registry(), store.open_reader)
+        app.state.orchestrator = SourceRunOrchestrator(
+            db=db,
+            fetcher=fetcher,
+            snapshot_store=store,
+            sandbox_runner=runner,
+            event_publisher=app.state.event_bus,
+            llm=ForbiddenLLM(),
+            analyst_service=app.state.analyst_service,
+            clock=clock,
+        )
+
+        # 1. Non-exploring source with active_spec_version=None -> 409 (RebaselineConflictError).
+        await _seed_source(
+            db,
+            source_id="src_no_spec",
+            graduation_state="scripted",
+            active_spec_version=None,
+            health_state="needs_attention",
+        )
+        no_spec_resp = await client.post(
+            "/api/sources/src_no_spec/rebaseline",
+            headers=_JSON_WRITE_HEADERS,
+            json={"confirm": True},
+        )
+        assert no_spec_resp.status_code == 409
+        with pytest.raises(RebaselineConflictError):
+            await app.state.orchestrator.rebaseline_source("src_no_spec")
+
+        # 2. can_be_empty=True with 0 extracted records -> 200, archives prior records cleanly.
+        empty_ok_spec = build_fixture_announcements_spec(_SEED_URL).model_copy(
+            update={
+                "expectations": Expectations(
+                    min_records=1,
+                    can_be_empty=True,
+                    min_fill_rate=0.8,
+                )
+            }
+        )
+        await _seed_source(
+            db,
+            source_id="src_empty_ok",
+            spec=empty_ok_spec,
+            graduation_state="scripted",
+            health_state="needs_attention",
+            baseline_established=True,
+            consecutive_suspect_runs=2,
+        )
+
+        def _seed_old_active(conn: sqlite3.Connection) -> None:
+            RecordRepository.upsert_many(
+                conn,
+                "src_empty_ok",
+                [
+                    Record(
+                        record_key="OLD-1",
+                        data={
+                            "id": "OLD-1",
+                            "title": "Old One",
+                            "deadline": "2026-10-01",
+                            "stipend": 1000,
+                            "url": "http://127.0.0.1:8765/announcements/OLD-1",
+                            "views_text": "1 view",
+                        },
+                        status="active",
+                        first_seen=_T0 - timedelta(days=2),
+                        last_seen=_T0 - timedelta(days=1),
+                    ),
+                    Record(
+                        record_key="OLD-2",
+                        data={
+                            "id": "OLD-2",
+                            "title": "Old Two",
+                            "deadline": "2026-10-02",
+                            "stipend": 1200,
+                            "url": "http://127.0.0.1:8765/announcements/OLD-2",
+                            "views_text": "2 views",
+                        },
+                        status="active",
+                        first_seen=_T0 - timedelta(days=2),
+                        last_seen=_T0 - timedelta(days=1),
+                    ),
+                ],
+            )
+            FeedbackRepository.upsert(
+                conn,
+                FeedbackRow(
+                    feedback_id="fb_old_1",
+                    source_id="src_empty_ok",
+                    record_key="OLD-1",
+                    vote="down",
+                    created_at=_T0 - timedelta(days=1),
+                    updated_at=_T0 - timedelta(days=1),
+                ),
+            )
+
+        await db.run(_seed_old_active)
+
+        empty_resp = await client.post(
+            "/api/sources/src_empty_ok/rebaseline",
+            headers=_JSON_WRITE_HEADERS,
+            json={"confirm": True},
+        )
+        assert empty_resp.status_code == 200, empty_resp.text
+        parsed = SourceRebaselineResponse.model_validate(empty_resp.json())
+        assert parsed.archived_count == 2
+        assert parsed.new_baseline_count == 0
+        assert parsed.source.health_state == "healthy"
+        assert parsed.source.is_stale is False
+        assert parsed.source.active_record_count == 0
+        assert parsed.source.baseline_established is True
+
+        remaining_fb = await db.run(
+            lambda conn: FeedbackRepository.list_for_source(conn, "src_empty_ok")
+        )
+        assert remaining_fb == []
+
+        audit_events = await db.run(
+            lambda conn: ChangeEventRepository.list_for_run(conn, parsed.run_id)
+        )
+        assert len(audit_events) == 1
+        assert audit_events[0].after == {
+            "reason": "manual_rebaseline",
+            "archived_count": 2,
+            "new_baseline_count": 0,
+        }
