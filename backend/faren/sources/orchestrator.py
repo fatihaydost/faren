@@ -2867,6 +2867,64 @@ class SourceRunOrchestrator:
                         error_message=failure_detail,
                     )
                     RunRepository.update(conn, final_run)
+                    quarantine_events: list[SSEEvent] = [
+                        self._persist_event_in_tx(
+                            conn,
+                            make_extract_completed_event(
+                                source.source_id,
+                                run_id,
+                                status="ok",
+                                record_count=len(validated_records),
+                                fill_rate=fill_rate,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        ),
+                        self._persist_event_in_tx(
+                            conn,
+                            make_diff_computed_event(
+                                source.source_id,
+                                run_id,
+                                baseline=diff.is_baseline,
+                                new_count=len(diff.new_keys),
+                                changed_count=len(diff.changed_keys),
+                                gone_count=len(diff.gone_keys),
+                                bulk_summary=False,
+                                quarantined=True,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        ),
+                        self._persist_event_in_tx(
+                            conn,
+                            make_graduation_changed_event(
+                                source.source_id,
+                                previous_state=current_source.graduation_state,
+                                new_state=updated_source.graduation_state,
+                                probation_verified_runs=updated_source.probation_verified_runs,
+                                probation_required_runs=updated_source.probation_required_runs,
+                                reason=failure_detail,
+                                run_id=run_id,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        ),
+                        self._persist_event_in_tx(
+                            conn,
+                            make_run_finished_event(
+                                source.source_id,
+                                run_id,
+                                status="quarantined",
+                                records_extracted=len(validated_records),
+                                changes_detected=0,
+                                health_state=preserved_transition.next_state,
+                                is_stale=preserved_transition.is_stale,
+                                duration_ms=duration_ms,
+                                radar_id=updated_source.radar_id,
+                                now=finished_at,
+                            ),
+                        ),
+                    ]
                     return _Stage5Commit(
                         updated_source=updated_source,
                         final_run=final_run,
@@ -2880,6 +2938,7 @@ class SourceRunOrchestrator:
                         previous_graduation_state=current_source.graduation_state,
                         graduation_reason=failure_detail,
                         pending_brief_id=None,
+                        events=tuple(quarantine_events),
                     )
 
                 decision = evaluate_run_anomaly(

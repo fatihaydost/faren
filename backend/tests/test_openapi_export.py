@@ -51,6 +51,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "repair.started": "#/components/schemas/RepairStartedEvent",
         "repair.completed": "#/components/schemas/RepairCompletedEvent",
         "analyst.completed": "#/components/schemas/AnalystCompletedEvent",
+        "spec.updated": "#/components/schemas/SpecUpdatedEvent",
         "run.finished": "#/components/schemas/RunFinishedEvent",
     }
     expected_payload_by_event = {
@@ -65,6 +66,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "RepairStartedEvent": "#/components/schemas/RepairStartedPayload",
         "RepairCompletedEvent": "#/components/schemas/RepairCompletedPayload",
         "AnalystCompletedEvent": "#/components/schemas/AnalystCompletedPayload",
+        "SpecUpdatedEvent": "#/components/schemas/SpecUpdatedPayload",
         "RunFinishedEvent": "#/components/schemas/RunFinishedPayload",
     }
 

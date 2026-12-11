@@ -22,6 +22,8 @@ export type RepairCompletedStatus = RepairCompletedPayload["status"];
 export type AnalystCompletedPayload =
   components["schemas"]["AnalystCompletedPayload"];
 export type AnalystCompletedStatus = AnalystCompletedPayload["status"];
+export type SpecUpdatedPayload = components["schemas"]["SpecUpdatedPayload"];
+export type SpecAuthor = SpecUpdatedPayload["author"];
 export type RunFinishedPayload = components["schemas"]["RunFinishedPayload"];
 export type HealthResponse = components["schemas"]["HealthResponse"];
 
@@ -80,7 +82,15 @@ const SSE_EVENT_TYPE_MAP: Record<SSEEventType, true> = {
   "repair.started": true,
   "repair.completed": true,
   "analyst.completed": true,
+  "spec.updated": true,
   "run.finished": true,
+};
+
+const SPEC_AUTHOR_MAP: Record<SpecAuthor, true> = {
+  explore: true,
+  repair: true,
+  manual: true,
+  rollback: true,
 };
 
 const REPAIR_TRIGGER_REASON_MAP: Record<RepairTriggerEventReason, true> = {
@@ -656,6 +666,45 @@ function parseAnalystCompletedPayload(
   };
 }
 
+function isSpecAuthor(value: unknown): value is SpecAuthor {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(SPEC_AUTHOR_MAP, value);
+}
+
+function parseSpecUpdatedPayload(payload: unknown): SpecUpdatedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const fromVersion = payload["from_version"];
+  const toVersion = payload["to_version"];
+  const author = payload["author"];
+  const rolledBackToVersion =
+    payload["rolled_back_to_version"] === undefined ? null : payload["rolled_back_to_version"];
+  const summary = payload["summary"];
+  const healthState = payload["health_state"];
+
+  if (
+    !isPositiveSafeInt(fromVersion) ||
+    !isPositiveSafeInt(toVersion) ||
+    toVersion < 2 ||
+    !isSpecAuthor(author) ||
+    !(rolledBackToVersion === null || isPositiveSafeInt(rolledBackToVersion)) ||
+    !isNonBlankString(summary) ||
+    !isHealthState(healthState)
+  ) {
+    return null;
+  }
+
+  return {
+    from_version: fromVersion,
+    to_version: toVersion,
+    author,
+    rolled_back_to_version: rolledBackToVersion,
+    summary,
+    health_state: healthState,
+  };
+}
+
 function parseRunFinishedPayload(payload: unknown): RunFinishedPayload | null {
   if (!isPlainObject(payload)) {
     return null;
@@ -864,6 +913,27 @@ export function parseSSEEvent(raw: string): SSEEvent | null {
       return null;
     }
     const parsedPayload = parseRepairCompletedPayload(payload);
+    if (parsedPayload === null) {
+      return null;
+    }
+    return {
+      v: 1,
+      event_id: eventId,
+      ts,
+      radar_id: radarId,
+      source_id: sourceId,
+      run_id: normalizedRunId,
+      type,
+      payload: parsedPayload,
+    };
+  }
+
+  if (type === "spec.updated") {
+    const normalizedRunId = runId === undefined ? null : runId;
+    if (!isNullableNonBlankString(normalizedRunId)) {
+      return null;
+    }
+    const parsedPayload = parseSpecUpdatedPayload(payload);
     if (parsedPayload === null) {
       return null;
     }
