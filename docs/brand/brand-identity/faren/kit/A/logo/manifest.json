@@ -3,7 +3,7 @@
   "set": "A",
   "type": "symbol+wordmark",
   "font": {
-    "path": "fonts/AtkinsonHyperlegibleNext-866c3e8550177dd9.ttf",
+    "path": "AtkinsonHyperlegibleNext-866c3e8550177dd9.ttf",
     "role": "display",
     "location": {
       "wght": 700

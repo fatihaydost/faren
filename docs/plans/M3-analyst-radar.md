@@ -26,15 +26,15 @@
 5. **Non-Blocking Radar Batch (`C4`), `notify_on_gone` (`C7`), Daily Inconclusive Cap (`C8`) & SSE Pagination (`M1b m1`):** `POST /api/radars/{id}/run` returns `202` with 1 in-flight cap (`409` on overlap/delete/edit); `sources.notify_on_gone` passes directly into `compute_record_diff` (global flag removed); daily inconclusive cap (`<= 3`/UTC day) skips Canary WITHOUT inserting extra rows; SSE background refreshes preserve loaded pagination window (`min(loadedCount, 200)`).
 
 ## Parallel Execution Tracks (`C10`)
-- **Sequential Foundation (Worktree 1 `<worktree>`):** Task 1a → Task 1b → Task 2 (pins `ScheduledRunExecutor` + `compute_next_run_at` + ownership contract BEFORE Wave 1!).
+- **Sequential Foundation (Worktree 1 `../faren-m3`):** Task 1a → Task 1b → Task 2 (pins `ScheduledRunExecutor` + `compute_next_run_at` + ownership contract BEFORE Wave 1!).
 - **Parallel Wave 1 (Zero File Overlap after Task 2):**
   - Track A (`faren-m3`): Task 3 (Analyst Agent & Service) → Task 4 (Orchestrator integration + `m7` replay 503).
-  - Track B (Herdr tab `faren-m3-sched`, Worktree 2 `<worktree>`): Task 5 (`RadarScheduler` + injectable-clock L1 tests).
+  - Track B (Herdr tab `faren-m3-sched`, Worktree 2 `../faren-m3-sched`): Task 5 (`RadarScheduler` + injectable-clock L1 tests).
   - Merge Track B → `m3/analyst-radar` and verify real-orchestrator + real-scheduler integration in Task 6!
 - **Sequential API & Codegen (Worktree 1):** Task 6 (`dto.py`, `radars_router.py`, `sources_router.py`, `app.py`, `sse.py`, real orchestrator+scheduler integration test, OpenAPI + TS codegen).
 - **Parallel Wave 2 (Zero File Overlap after Task 6):**
   - Track C (`faren-m3`): Task 7 (Frontend client/SSE/hooks + `m1`) → Task 8 (M3 UI components after `adb devices` check `n4`) → Task 9 (AppShell/ChangeFeed/App/CSS assembly).
-  - Track D (Herdr tab `faren-m3-eval`, Worktree 2 `<worktree>`): Task 10a (`test_l4_m3_radar_analyst.py` fixture + real Docker L4) + Task 10c (`docs/evals/M3-live.md` + `M3-live.results.json`).
+  - Track D (Herdr tab `faren-m3-eval`, Worktree 2 `../faren-m3-eval`): Task 10a (`test_l4_m3_radar_analyst.py` fixture + real Docker L4) + Task 10c (`docs/evals/M3-live.md` + `M3-live.results.json`).
   - Merge Track D → `m3/analyst-radar`, run Task 10b real-browser verification (Brave CDP + Firefox 161 `tr-TR`), then parallel Fable 5.2 + Opus 5.5 + GitHub Actions CI!
 
 ---
@@ -201,7 +201,7 @@
 
 ---
 
-### Task 5 [Track B — Parallel Herdr Tab in Separate Worktree `<worktree>`]: `asyncio` `RadarScheduler` (`C1`, `C10`)
+### Task 5 [Track B — Parallel Herdr Tab in Separate Worktree `../faren-m3-sched`]: `asyncio` `RadarScheduler` (`C1`, `C10`)
 
 **Files:**
 - Create: `backend/faren/radar/scheduler.py`
@@ -225,7 +225,7 @@
 - [ ] **Step 4: Run verification** (`uv run ruff check . && uv run mypy --strict backend && uv run pytest backend/tests/test_radar_scheduler.py -v -rs`).
 - [ ] **Step 5: Commit** (`feat(radar): implement claim-before-run asyncio RadarScheduler with lock skips and concurrency cap`).
 
-*(Merge Track B into `m3/analyst-radar` cleanly and remove `<worktree>` before Task 6!)*
+*(Merge Track B into `m3/analyst-radar` cleanly and remove `../faren-m3-sched` before Task 6!)*
 
 ---
 
@@ -344,4 +344,4 @@
    uv run pytest -m docker -v -rs
    uv run python -m faren.api.export_openapi frontend/openapi.json && (cd frontend && npm run codegen && npm run typecheck && npm test && npm run build) && git diff --exit-code frontend/openapi.json frontend/src/api/generated.ts
    ```
-4. **Parallel Final Gate:** Fable 5.2 whole-branch final review + Opus 5.5 `impl-validator` + GitHub Actions CI 4/4 green (`l3-docker` included) → merge `--no-ff` to `main` → update `STATUS.md` & `local project notes`.
+4. **Parallel Final Gate:** Fable 5.2 whole-branch final review + Opus 5.5 `impl-validator` + GitHub Actions CI 4/4 green (`l3-docker` included) → merge `--no-ff` to `main` → update `STATUS.md` & project notes.

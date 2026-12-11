@@ -3,8 +3,8 @@
 - **Current Phase:** Core Spine MVP + Full `M4a` Self-Healing Complete (`M0`–`M3`, `M4a-1`, `M4a-2`) · `M4b` Acquisition Tiers Next
 - **Active Milestone:** `M4a-2` Self-Healing Core (Health Canary & Patch-Based Repairer) `done` (verified on `bfe9a36` with `769` non-Docker + `14/14` L4 fixture + `21/21` real-Docker L3/L4 [`0` orphan containers] + `329/329` Vitest + `0` OpenAPI/TS drift, `0 skipped`; live OpenRouter `:free` eval `5/5` PASS on real Docker `docs/evals/M4a-live.md` & `M4a-live.results.json`; Brave CDP Desktop `1440×900` & Mobile `360×800` Light/Dark + Firefox `tr-TR` Light/Dark `12/12` views verified including real `RepairerService`-generated `ChangeFeed` incident with `0` console errors / `0` external requests / `0` overflow / `0` controls `<44px` / `0` raw detail leaks; Fable 5.2 unconditional `APPROVE` + Opus 5.5 `impl-validator` `WARN` [0 blockers]; CI `https://github.com/fatihaydost/faren/actions/runs/48735175757`) → `M4b` Acquisition Tiers (`ADR-001` §6 Playwright seccomp/gateway probe, `faren-browser` + Host SSRF Egress Proxy, sandboxed `tier="pdf"`) next
 - **Architecture Spec:** `docs/spec/architecture.md` (`Approved v1.7` — technical gate + product approval by Fable under owner delegation, owner veto open; `ADR-001` + Amendment 1 & `ADR-002` + Amendment 1 Accepted; `docs/design/M2c-explorer-approval.md`, `docs/design/M3-radar-analyst.md`, `docs/design/M4a-self-healing.md` & `docs/plans/M4a-self-healing-rebaseline.md` Approved)
-- **Repository:** `fatihaydost/faren` (private) · local checkout `<repo-root>`
-- **Secrets path:** `~/.config/faren/.env` (chmod 600, OpenRouter key populated)
+- **Repository:** `fatihaydost/faren`
+- **Secrets path:** `~/.config/faren/.env` (chmod 600, or `OPENROUTER_API_KEY` env / `FAREN_SECRETS_PATH`)
 
 ## Milestone Roadmap
 

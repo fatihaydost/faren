@@ -1,6 +1,6 @@
 # M1b Implementation Plan — Brand Tokens, Self-Hosted Typography & Live Table UI
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task inside an isolated worktree (`<worktree>`, branch `m1b/live-table-ui`). Every task follows strict TDD for logic/API/hooks/component behavior, zero skipped tests, and zero backend/OpenAPI edits.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task inside an isolated worktree (`../faren-m1b`, branch `m1b/live-table-ui`). Every task follows strict TDD for logic/API/hooks/component behavior, zero skipped tests, and zero backend/OpenAPI edits.
 
 **Goal:** Replace the M0 walking-skeleton shell with Faren's Set A (`Offset`) calm Live Table & Change Feed web UI backed by the existing M1a REST + SSE API, shipping both light (`Offset Stone`, default) and dark (`Offset Night`) themes via `prefers-color-scheme` with self-hosted `Atkinson Hyperlegible Next` `.woff2` fonts and zero external network requests.
 
@@ -268,7 +268,7 @@
 4. **Real-Phone Readiness (`adb reverse`, `n4`):** Check `adb devices`; if a physical Android phone is attached, run `adb reverse tcp:5173 tcp:5173 && adb reverse tcp:8000 tcp:8000` and verify live access + dark-mode diff highlight / `#F8606F` contrast without loosening localhost guards; if NO physical phone is attached, explicitly keep real-phone verification as an **open item for Fatih in `STATUS.md`** (do NOT mark real-phone check done!).
 5. **Final Gate Commands:**
    ```bash
-   cd <worktree>
+   cd ../faren-m1b
    git diff --stat main...HEAD -- backend/ frontend/openapi.json frontend/src/api/generated.ts  # MUST be empty
    cd frontend && npm run typecheck && npm test && npm run build
    cd .. && uv run pytest -m "not docker and not llm_live" -rs

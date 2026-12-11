@@ -190,7 +190,7 @@
 - **Final Verification Gates (ALL `0 skipped`):**
   - `ruff`, `mypy --strict`, `pytest -m fixture`, `pytest -m "not docker and not llm_live"`, `pytest -m docker`, OpenAPI/TS zero-drift, `npm run typecheck && npm test && npm run build`.
   - Real-browser verification (Brave CDP Light/Dark Desktop `1440×900` & Mobile `360×800` + Firefox 161 `tr-TR` showing `key_drift` -> two-step confirm -> `healthy` + calm `ChangeFeed` `Başlangıç listesi yenilendi` card, `0` console errors, `0` external requests, `0` overflow, `>= 44px`).
-  - Parallel **Fable 5.2 final review + Opus 5.5 `impl-validator` + GitHub Actions CI 4/4 (`l3-docker` included)** -> `--no-ff` merge to `main` -> update `STATUS.md` & `local project notes`!
+  - Parallel **Fable 5.2 final review + Opus 5.5 `impl-validator` + GitHub Actions CI 4/4 (`l3-docker` included)** -> `--no-ff` merge to `main` -> update `STATUS.md` & project notes!
 
 ---
 
@@ -317,4 +317,4 @@
 ### Wave 5 (`faren-m4a2`): Final Verification Gates, Real-Browser Audit & Merge
 - **ALL `0 skipped`:** `ruff check`, `ruff format --check`, `mypy --strict`, `pytest -m fixture`, `pytest -m "not docker and not llm_live"`, `pytest -m docker` (0 orphan containers), OpenAPI/TS zero-drift, `tsc --noEmit`, `vitest run`, `vite build`, zero secrets/external URLs.
 - **Real-Browser Verification (Brave CDP Light/Dark Desktop `1440×900` & Mobile `360×800` + Firefox 161 `tr-TR`):** Live `create_app` + fixture server showing `confirmed_drift` -> `repairing` -> post-repair `probation` -> `healthy`, plus exhausted `needs_attention` with `"Otomatik onarımı dene"` button (verified hidden when `llm_configured=false`), `0` console errors, `0` external requests, `0` overflow, `>= 44px`.
-- **Parallel Final Gates:** Fable 5.2 whole-branch final review + Opus 5.5 `impl-validator` + GitHub Actions CI 4/4 (`l3-docker` included) → `--no-ff` merge to `main` → update `STATUS.md` & `local project notes` (`obsidian-wiki memory sync UPDATE`).
+- **Parallel Final Gates:** Fable 5.2 whole-branch final review + Opus 5.5 `impl-validator` + GitHub Actions CI 4/4 (`l3-docker` included) → `--no-ff` merge to `main` → update `STATUS.md` & project notes.

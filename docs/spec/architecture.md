@@ -3,8 +3,8 @@
 - **Status:** Approved v1.7 (v1.6 + M4a-1 §3.6 manual `rebaseline` + M4a-2 self-healing core: 4-outcome Health Canary `empty_ok`/`count_ok` + daily cap, patch-based Repairer Agent + post-repair `health_state='probation'` + daily cap, `update_fetch_plan` deferred to M4b — technical gate + product approval by Fable under owner delegation, owner veto open)
 - **Date:** 2026-12-11
 - **Repository:** `github.com/fatihaydost/faren` (private, MIT — independent implementation, zero code reuse from `stonith404/umpteenth`)
-- **Local Workspace:** `<repo-root>`
-- **Local Secrets:** `~/.config/faren/.env` (mode `0600`, never committed)
+- **Local Workspace:** `~/Projects/faren`
+- **Local Secrets:** `~/.config/faren/.env` (mode `0600`, never committed; override via `FAREN_SECRETS_PATH`, or set `OPENROUTER_API_KEY` in the process env)
 - **Git Authority:** Owner explicitly approved autonomous local commits, merges, PRs, and pushes to the private `fatihaydost/faren` repository for this project.
 
 ---
@@ -25,7 +25,7 @@ A user describes what they want to track across static websites, RSS/JSON feeds,
 - **Demo Format:**
   - *Core Demo (complete at M3):* Setup/Explore → preview approval & schema/key lock → deterministic `$0` scripted run → live change on our local breakable fixture site → change-triggered multi-source Analyst + `👍/👎` feedback.
   - *Full Demo (complete at M4–M7):* Adds live layout break (`v3`) → canary + self-healing repair → X-Ray rollback + non-blocking MCP HITL approval + Telegram alert.
-- **Host Hardware:** x86_64 host CPU, 15 GiB RAM (~4 GiB free RAM), Docker 29. All concurrency budgets honor this ceiling.
+- **Host Hardware:** 6-core / 12-thread x86_64 laptop CPU, 15 GiB RAM (~4 GiB free RAM), Docker 29. All concurrency budgets honor this ceiling.
 
 ### 1.3 Deployment Model, Scope Boundaries & Non-Goals
 - **v1 Runtime Mode:** Single-user, `127.0.0.1` localhost web app, no login/auth gate in v1. API enforces strict `Host` (`127.0.0.1` / `localhost` / `[::1]`), `Origin` (localhost with explicit port allowlist derived dynamically from `{actual_bind_port, 5173}` so `--port` overrides do not break writes), and `Sec-Fetch-Site` (reject `cross-site`) validation with CORS disabled by default. **Every** state-mutating HTTP request (`POST`, `PUT`, `PATCH`, `DELETE`) — including bodyless triggers such as `POST /api/sources/{id}/run` (client sends `{}`) — **requires** an allowlisted `Origin` header (missing `Origin` is rejected even when `Sec-Fetch-Site: same-site`) AND `Content-Type: application/json` (forcing any cross-origin write into a CORS preflight that Faren refuses). `GET`/`HEAD` endpoints are strictly side-effect-free (enforced by tests/route audit). For physical mobile testing over USB, use `adb reverse tcp:5173 tcp:5173` and `adb reverse tcp:8000 tcp:8000` (`http://localhost:5173`) without loosening the localhost guard.
