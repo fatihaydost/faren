@@ -991,3 +991,89 @@ export function formatRelativeSchedule(
   const days = Math.round(diffMs / 86_400_000);
   return `${Math.max(1, days)} gün sonra`;
 }
+
+/**
+ * Localizes backend English API/network error details into calm Turkish UI copy (D1).
+ * Never surfaces raw English backend strings or internal entity IDs to the user.
+ */
+export function localizeApiErrorDetailTr(
+  status: number | null,
+  detail: string | null | undefined,
+  fallback: string,
+): string {
+  const normalized =
+    typeof detail === "string"
+      ? detail
+          .replace(/[\u0000-\u001F\u007F]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+      : "";
+
+  if (normalized.length > 0) {
+    if (/radar batch run is already in progress/i.test(normalized)) {
+      return "Bu radar için kontrol zaten sürüyor.";
+    }
+    if (/cannot modify radar .* while a batch run is in progress/i.test(normalized)) {
+      return "Toplu kontrol sürerken radar düzenlenemez.";
+    }
+    if (/cannot delete radar .* while a batch run is in progress/i.test(normalized)) {
+      return "Toplu kontrol sürerken radar silinemez.";
+    }
+    if (
+      /cannot (?:detach|reassign|move|assign|change).*batch run|while radar .* has an active batch run/i.test(
+        normalized,
+      )
+    ) {
+      return "İlgili radarda toplu kontrol sürerken kaynak üyeliği değiştirilemez.";
+    }
+    if (/run is already in progress/i.test(normalized)) {
+      return "Bu kaynak için kontrol zaten sürüyor.";
+    }
+    if (/radar not found/i.test(normalized)) {
+      return "Seçili radar bulunamadı.";
+    }
+    if (/source not found/i.test(normalized)) {
+      return "Seçili kaynak bulunamadı.";
+    }
+    if (/alert not found/i.test(normalized)) {
+      return "Uyarı artık mevcut değil.";
+    }
+    if (/feedback not found/i.test(normalized)) {
+      return "Geri bildirim kaydı bulunamadı.";
+    }
+    if (/(?:brief|changeevent|change event|record) not found/i.test(normalized)) {
+      return "İlgili kayıt artık mevcut değil.";
+    }
+    if (/\bcursor\b/i.test(normalized)) {
+      return "Sayfa bilgisi geçersiz; liste yenilenerek tekrar denenebilir.";
+    }
+    if (
+      /(?:database|radar batch service|run orchestrator) is not initialized/i.test(
+        normalized,
+      )
+    ) {
+      return "Yerel servis henüz hazır değil; biraz sonra yeniden deneyin.";
+    }
+    if (/\bsandbox\b/i.test(normalized)) {
+      return "Çıkarıcı ortamı şu anda kullanılamıyor.";
+    }
+    if (/failed to fetch|networkerror|load failed/i.test(normalized)) {
+      return "Yerel sunucuya ulaşılamadı; bağlantıyı kontrol edin.";
+    }
+  }
+
+  if (status === 409) {
+    return "İşlem başka bir kontrolle çakıştı; bitince yeniden deneyin.";
+  }
+  if (status === 404) {
+    return "İstenen kayıt bulunamadı.";
+  }
+  if (status === 400 || status === 422) {
+    return "Girilen bilgiler geçersiz; alanları kontrol edip yeniden deneyin.";
+  }
+  if (status === 503) {
+    return "Yerel servis şu anda kullanılamıyor.";
+  }
+
+  return fallback;
+}

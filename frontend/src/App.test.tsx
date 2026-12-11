@@ -3797,7 +3797,7 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
     await waitFor(() => {
       expect(
         container.querySelector('[data-banner="feedback-error"]'),
-      ).toHaveTextContent("Geri bildirim sunucu hatası");
+      ).toHaveTextContent("Geri bildirim kaydedilemedi");
     });
 
     fireEvent.click(within(sidebar).getByRole("button", { name: /Burs Radarı/ }));
@@ -3816,7 +3816,7 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
     await waitFor(() => {
       expect(
         container.querySelector('[data-banner="radar-error"]'),
-      ).toHaveTextContent("Geri bildirim sunucu hatası");
+      ).toHaveTextContent("Geri bildirim kaydedilemedi");
     });
 
     fireEvent.click(

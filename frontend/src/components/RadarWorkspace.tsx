@@ -20,6 +20,7 @@ import {
   formatScheduleInterval,
   getGraduationBadgeLabelTr,
   getHealthLabelTr,
+  localizeApiErrorDetailTr,
 } from "../lib/recordView";
 import { BriefCard } from "./BriefCard";
 import {
@@ -105,16 +106,10 @@ function sanitizeSingleLine(
 
 function extractErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
-    const clean = sanitizeSingleLine(error.detail);
-    if (clean !== null) {
-      return clean;
-    }
+    return localizeApiErrorDetailTr(error.status, error.detail, fallback);
   }
   if (error instanceof Error) {
-    const clean = sanitizeSingleLine(error.message);
-    if (clean !== null) {
-      return clean;
-    }
+    return localizeApiErrorDetailTr(null, error.message, fallback);
   }
   return fallback;
 }

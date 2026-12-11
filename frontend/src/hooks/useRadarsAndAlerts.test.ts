@@ -1020,4 +1020,62 @@ describe("useRadarsAndAlerts", () => {
       "Bu radarda henüz bağlı kaynak yok",
     );
   });
+
+  it("never exposes raw English backend ApiError details on 404/409/500 responses (D1)", async () => {
+    const submitFeedback = vi
+      .fn<RadarsAndAlertsClient["submitFeedback"]>()
+      .mockRejectedValueOnce(new ApiError(404, "Brief not found: 'brf_99'"));
+    const fetchRadarDetail = vi
+      .fn<RadarsAndAlertsClient["fetchRadarDetail"]>()
+      .mockRejectedValueOnce(new ApiError(404, "Radar not found: 'rad_missing'"));
+    const createRadar = vi
+      .fn<RadarsAndAlertsClient["createRadar"]>()
+      .mockRejectedValueOnce(
+        new ApiError(
+          409,
+          "Cannot detach source 'src_1' while Radar 'rad_01' has an active batch run",
+        ),
+      );
+
+    const client = createMockClient({
+      submitFeedback,
+      fetchRadarDetail,
+      createRadar,
+    });
+
+    const { result } = renderHook(() =>
+      useRadarsAndAlerts({ initialRadarId: "rad_missing", client }),
+    );
+
+    await act(async () => {
+      await flushMicrotasks();
+    });
+
+    expect(result.current.radarDetailError).toBe("Seçili radar bulunamadı.");
+    expect(result.current.radarDetailError).not.toMatch(/not found|rad_missing/i);
+
+    await act(async () => {
+      await result.current.submitFeedbackAction({
+        source_id: "src_1",
+        record_key: "SCH-1",
+        vote: "up",
+      });
+      await flushMicrotasks();
+    });
+
+    expect(result.current.feedbackError).toBe("İlgili kayıt artık mevcut değil.");
+    expect(result.current.feedbackError).not.toMatch(/Brief|not found|brf_/i);
+
+    await act(async () => {
+      await result.current.createRadarAction({
+        name: "Yeni Radar",
+        description: "Test",
+        source_ids: ["src_1"],
+      });
+      await flushMicrotasks();
+    });
+
+    expect(result.current.radarActionError).toBe(RADAR_EDIT_CONFLICT_TR);
+    expect(result.current.radarActionError).not.toMatch(/Cannot detach|batch run/i);
+  });
 });

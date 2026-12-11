@@ -28,6 +28,7 @@ import {
   getRecordUrl,
   groupEventsByRun,
   isSafeHttpUrl as isSafeHttpUrlFromRecordView,
+  localizeApiErrorDetailTr,
   parseBulkSummaryCounts,
 } from "./recordView";
 
@@ -1643,5 +1644,69 @@ describe("M3 Turkish formatting helpers (D1, D2)", () => {
       true,
     );
     expect(isSafeHttpUrlFromRecordView("javascript:alert(1)")).toBe(false);
+  });
+
+  it("localizeApiErrorDetailTr maps real backend English 409/404/400/503 details to Turkish without leaking English or IDs (D1)", () => {
+    const cases: Array<[number | null, string, string]> = [
+      [
+        409,
+        "Radar batch run is already in progress for radar 'rad_01'",
+        "Bu radar için kontrol zaten sürüyor.",
+      ],
+      [
+        409,
+        "Cannot modify Radar 'rad_01' while a batch run is in progress",
+        "Toplu kontrol sürerken radar düzenlenemez.",
+      ],
+      [
+        409,
+        "Cannot delete Radar 'rad_01' while a batch run is in progress",
+        "Toplu kontrol sürerken radar silinemez.",
+      ],
+      [
+        409,
+        "Cannot detach source 'src_1' while Radar 'rad_01' has an active batch run",
+        "İlgili radarda toplu kontrol sürerken kaynak üyeliği değiştirilemez.",
+      ],
+      [404, "Brief not found: 'brf_99'", "İlgili kayıt artık mevcut değil."],
+      [
+        404,
+        "ChangeEvent not found: 'evt_99'",
+        "İlgili kayıt artık mevcut değil.",
+      ],
+      [404, "Record not found for source 'src_1'", "İlgili kayıt artık mevcut değil."],
+      [404, "Alert not found: 'alt_99'", "Uyarı artık mevcut değil."],
+      [404, "Feedback not found: 'fbk_99'", "Geri bildirim kaydı bulunamadı."],
+      [404, "Radar not found: 'rad_99'", "Seçili radar bulunamadı."],
+      [404, "Source not found: 'src_99'", "Seçili kaynak bulunamadı."],
+      [
+        400,
+        "Invalid cursor value",
+        "Sayfa bilgisi geçersiz; liste yenilenerek tekrar denenebilir.",
+      ],
+      [
+        503,
+        "Database is not initialized",
+        "Yerel servis henüz hazır değil; biraz sonra yeniden deneyin.",
+      ],
+      [
+        null,
+        "Failed to fetch",
+        "Yerel sunucuya ulaşılamadı; bağlantıyı kontrol edin.",
+      ],
+      [500, "Unexpected internal scheduler crash", "İşlem tamamlanamadı."],
+    ];
+
+    for (const [status, detail, expected] of cases) {
+      const actual = localizeApiErrorDetailTr(
+        status,
+        detail,
+        "İşlem tamamlanamadı.",
+      );
+      expect(actual).toBe(expected);
+      expect(actual).not.toMatch(
+        /\b(Brief|Analyst|Scheduler|Alert|ChangeEvent|batch run|not found|rad_|brf_|evt_|alt_|fbk_|src_)\b/i,
+      );
+    }
   });
 });

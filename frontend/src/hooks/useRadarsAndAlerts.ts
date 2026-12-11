@@ -30,6 +30,7 @@ import {
   type SourceScheduleUpdateRequest,
 } from "../api/sourcesClient";
 import type { FarenSSEEvent } from "../api/sseClient";
+import { localizeApiErrorDetailTr } from "../lib/recordView";
 
 export const DEFAULT_ALERTS_PAGE_LIMIT = 50;
 export const DEFAULT_SOURCE_BRIEFS_LIMIT = 10;
@@ -224,11 +225,11 @@ function isAbortError(error: unknown, signal?: AbortSignal): boolean {
 }
 
 function formatErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof ApiError && error.detail.trim().length > 0) {
-    return error.detail.trim();
+  if (error instanceof ApiError) {
+    return localizeApiErrorDetailTr(error.status, error.detail, fallback);
   }
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message.trim();
+  if (error instanceof Error) {
+    return localizeApiErrorDetailTr(null, error.message, fallback);
   }
   return fallback;
 }
