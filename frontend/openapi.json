@@ -3626,6 +3626,54 @@
         "title": "SourceDetailDTO",
         "type": "object"
       },
+      "SourceRebaselineRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/sources/{source_id}/rebaseline``.",
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "title": "SourceRebaselineRequest",
+        "type": "object"
+      },
+      "SourceRebaselineResponse": {
+        "additionalProperties": false,
+        "description": "Result payload returned by ``POST /api/sources/{source_id}/rebaseline``.",
+        "properties": {
+          "archived_count": {
+            "minimum": 0.0,
+            "title": "Archived Count",
+            "type": "integer"
+          },
+          "new_baseline_count": {
+            "minimum": 0.0,
+            "title": "New Baseline Count",
+            "type": "integer"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceDetailDTO"
+          }
+        },
+        "required": [
+          "source",
+          "run_id",
+          "archived_count",
+          "new_baseline_count"
+        ],
+        "title": "SourceRebaselineResponse",
+        "type": "object"
+      },
       "SourceScheduleUpdateRequest": {
         "additionalProperties": false,
         "description": "Request payload for ``PATCH /api/sources/{source_id}/schedule``.",
@@ -5359,6 +5407,63 @@
         "summary": "Reexplore Source",
         "tags": [
           "explore"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/rebaseline": {
+      "post": {
+        "operationId": "rebaseline_source_api_sources__source_id__rebaseline_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceRebaselineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceRebaselineResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Source or active SourceSpec not found."
+          },
+          "409": {
+            "description": "Source is in 'exploring' state, has no active SourceSpec, is undergoing repair, or already has an active run/rebaseline in progress."
+          },
+          "422": {
+            "description": "Confirmation missing/false, or live rebaseline extraction failed schema, min_records, or min_fill_rate validation."
+          },
+          "502": {
+            "description": "Live fetch failed during manual rebaseline."
+          },
+          "503": {
+            "description": "Sandbox runner is misconfigured or unavailable for this extractor."
+          }
+        },
+        "summary": "Rebaseline Source",
+        "tags": [
+          "sources"
         ]
       }
     },

@@ -462,7 +462,7 @@ describe("ChangeFeed", () => {
     );
   });
 
-  it("renders key_drift incident row with explicit M1 recovery note and M4 manual rebaseline note", () => {
+  it("renders key_drift incident row with calm Turkish recovery note", () => {
     const detail = makeSourceDetail({
       health_state: "needs_attention",
       is_stale: true,
@@ -512,8 +512,9 @@ describe("ChangeFeed", () => {
       "İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık; değişiklikler uygulanmadı ve bildirim gitmedi.",
     );
     expect(incidentItem).toHaveTextContent(
-      "Bu sürümde Faren kendiliğinden onaramaz: site eski kimliklere döndüğünde bir sonraki kontrol kaynağı yeniden sağlıklı yapar (elle yeniden temel alma M4'te eklenir).",
+      "yeni başlangıç noktası olarak kaydedebilirsiniz.",
     );
+    expect(incidentItem?.textContent).not.toContain("M4'te eklenir");
 
     const timeEl = incidentItem?.querySelector("time");
     expect(timeEl).toHaveAttribute("datetime", RUN_INCIDENT_TS);
@@ -947,5 +948,68 @@ describe("ChangeFeed", () => {
     expect(onDeleteFeedback).toHaveBeenCalledWith("fb_changed_02", "src_burs", "SCH-2026-02");
 
     expect(container.querySelectorAll("[style]")).toHaveLength(0);
+  });
+
+  it("renders manual_rebaseline audit event as a calm neutral info card with zero danger styling and zero FeedbackControls (C9)", () => {
+    const detail = makeSourceDetail({
+      radar_id: "rad_burs",
+      health_state: "healthy",
+      is_stale: false,
+    });
+    const rebaselineEvent = makeChangeEvent({
+      event_id: "evt_rebaseline_01",
+      run_id: "run_rebaseline_01",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: {
+        reason: "manual_rebaseline",
+        archived_count: 6,
+        new_baseline_count: 12,
+      },
+      quarantined: false,
+      created_at: RUN_NEW_TS,
+    });
+
+    const { container } = render(
+      <ChangeFeed
+        detail={detail}
+        events={[rebaselineEvent]}
+        onOpenRecords={vi.fn()}
+        sourceRadarId="rad_burs"
+        feedbackByKey={{}}
+        onSubmitFeedback={vi.fn()}
+        onDeleteFeedback={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
+
+    const card = container.querySelector<HTMLElement>(
+      '[data-event-id="evt_rebaseline_01"]',
+    );
+    expect(card).not.toBeNull();
+    expect(card).toHaveAttribute("data-event-kind", "manual-rebaseline");
+    expect(card).not.toHaveClass("feed-item--incident");
+    expect(card?.querySelector(".feed-incident-row")).toBeNull();
+    expect(card?.querySelector(".feed-kind--incident")).toBeNull();
+    expect(card?.querySelector(".feed-rebaseline-row")).not.toBeNull();
+    expect(card?.querySelector(".feed-kind--info")).toHaveTextContent("Bilgi");
+    expect(card).toHaveTextContent("Başlangıç listesi yenilendi");
+    expect(card).toHaveTextContent(
+      "6 eski kayıt arşivlendi, 12 kayıt yeni başlangıç noktası olarak kaydedildi.",
+    );
+    expect(
+      within(card!).queryByRole("group", { name: "İlgililik geri bildirimi" }),
+    ).toBeNull();
+
+    const groupMeta = container.querySelector(".feed-group-meta");
+    expect(groupMeta).toHaveTextContent("Başlangıç yenileme");
+
+    const timeEl = card?.querySelector("time");
+    expect(timeEl).toHaveAttribute("datetime", RUN_NEW_TS);
+    expect(timeEl).toHaveTextContent(formatTimestampTr(RUN_NEW_TS, FIXED_NOW));
   });
 });

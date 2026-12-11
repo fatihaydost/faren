@@ -36,6 +36,10 @@ export type RadarBatchStartResponse =
   components["schemas"]["RadarBatchStartResponse"];
 export type SourceScheduleUpdateRequest =
   components["schemas"]["SourceScheduleUpdateRequest"];
+export type SourceRebaselineRequest =
+  components["schemas"]["SourceRebaselineRequest"];
+export type SourceRebaselineResponse =
+  components["schemas"]["SourceRebaselineResponse"];
 export type BriefItemScoreDTO = components["schemas"]["BriefItemScoreDTO"];
 export type BriefDTO = components["schemas"]["BriefDTO"];
 export type BriefsListResponse = components["schemas"]["BriefsListResponse"];
@@ -1839,6 +1843,35 @@ export function parseFeedbackListResponse(
   return { items };
 }
 
+export function parseSourceRebaselineResponse(
+  raw: unknown,
+): SourceRebaselineResponse | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+
+  const source = parseSourceDetail(raw["source"]);
+  const runId = raw["run_id"];
+  const archivedCount = raw["archived_count"];
+  const newBaselineCount = raw["new_baseline_count"];
+
+  if (
+    source === null ||
+    !isNonBlankString(runId) ||
+    !isNonNegativeSafeInt(archivedCount) ||
+    !isNonNegativeSafeInt(newBaselineCount)
+  ) {
+    return null;
+  }
+
+  return {
+    source,
+    run_id: runId,
+    archived_count: archivedCount,
+    new_baseline_count: newBaselineCount,
+  };
+}
+
 function encodeSourceId(sourceId: string): string {
   if (!isNonBlankString(sourceId)) {
     throw new Error("sourceId must be a non-empty string");
@@ -2104,6 +2137,20 @@ export async function triggerSourceRun(
     buildJsonMutationInit("POST", "{}", signal),
     parseRunTriggerResponse,
     "POST /api/sources/{source_id}/run",
+  );
+}
+
+export async function rebaselineSource(
+  sourceId: string,
+  signal?: AbortSignal,
+): Promise<SourceRebaselineResponse> {
+  const encodedId = encodeSourceId(sourceId);
+  const payload: SourceRebaselineRequest = { confirm: true };
+  return requestJson(
+    `/api/sources/${encodedId}/rebaseline`,
+    buildJsonMutationInit("POST", JSON.stringify(payload), signal),
+    parseSourceRebaselineResponse,
+    "POST /api/sources/{source_id}/rebaseline",
   );
 }
 

@@ -11,7 +11,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from faren.time import UtcDatetime, validate_utc_datetime
-from faren.urls import is_valid_http_url
+from faren.urls import is_safe_clickable_http_url
 
 MAX_FETCH_BACKOFF_EXP: int = 5
 MIN_SCHEDULE_INTERVAL_S: int = 60
@@ -315,7 +315,7 @@ class AlertLink(BaseModel):
     @field_validator("url")
     @classmethod
     def _validate_url(cls, value: str) -> str:
-        if not is_valid_http_url(value):
+        if not is_safe_clickable_http_url(value):
             raise ValueError(f"AlertLink url must be a strict http:// or https:// URL: {value!r}")
         return value
 
@@ -364,7 +364,7 @@ class ItemScore(BaseModel):
     @field_validator("url")
     @classmethod
     def _validate_optional_url(cls, value: str | None) -> str | None:
-        if value is not None and not is_valid_http_url(value):
+        if value is not None and not is_safe_clickable_http_url(value):
             raise ValueError(f"ItemScore url must be a strict http:// or https:// URL: {value!r}")
         return value
 

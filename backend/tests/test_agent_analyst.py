@@ -2388,3 +2388,169 @@ async def test_empty_siblings_do_not_consume_slots_and_deleted_run_uses_finalize
             assert f"src_a_empty_{idx}" not in prompt
     finally:
         await db.close()
+
+
+async def test_analyst_startup_sweep_isolates_corrupt_row_and_post_llm_error_recovers_while_propagating_assertion_error(  # noqa: E501
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import faren.agent.analyst as analyst_mod
+
+    db = Database(tmp_path / "hardening.db")
+    await db.initialize()
+    secret_tok = "SECRET_SWEEP_TOKEN_777"
+    try:
+
+        def _seed_pending(conn: sqlite3.Connection, idx: int) -> str:
+            sid = f"src_{idx}"
+            rid = f"run_{idx}"
+            SourceRepository.insert(conn, _make_source(sid, name=f"Kaynak {idx}"))
+            SourceSpecRepository.insert(conn, sid, _make_spec(), created_at=_T0)
+            RunRepository.insert(conn, _make_run(rid, sid))
+            rec = Record(
+                record_key=f"rec_{idx}",
+                data={
+                    "id": f"rec_{idx}",
+                    "title": f"İlan {idx}",
+                    "detail_url": f"https://example.edu.tr/ilan/{idx}",
+                },
+                status="active",
+                first_seen=_T1,
+                last_seen=_T1,
+            )
+            RecordRepository.insert(conn, sid, rec)
+            evt = _make_event(
+                f"evt_{idx}",
+                source_id=sid,
+                run_id=rid,
+                record_key=f"rec_{idx}",
+                kind="new",
+                after=rec.data,
+            )
+            ChangeEventRepository.insert(conn, evt)
+            brief = AnalystService(db=db, llm=None, now_fn=lambda: _T1).create_pending_brief_in_tx(
+                conn, radar_id=None, source_id=sid, run_id=rid, events=[evt]
+            )
+            assert brief is not None
+            return brief.brief_id
+
+        # --- (a) Startup sweep isolates one corrupt pending row. ---
+        b_ok_1 = await db.run(lambda c: _seed_pending(c, 1))
+        b_corrupt = await db.run(lambda c: _seed_pending(c, 2))
+        b_ok_3 = await db.run(lambda c: _seed_pending(c, 3))
+
+        svc = AnalystService(
+            db=db,
+            llm=ForbiddenLLM(),
+            event_publisher=_SpyPublisher(),
+            now_fn=lambda: _T1,
+            secrets=[secret_tok],
+        )
+        original_loader = svc._load_brief_context_tx
+
+        def _corrupt_loader(conn: sqlite3.Connection, brief_id: str) -> Any:
+            if brief_id == b_corrupt:
+                raise ValueError(f"corrupt brief row payload {secret_tok}")
+            return original_loader(conn, brief_id)
+
+        monkeypatch.setattr(svc, "_load_brief_context_tx", _corrupt_loader)
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="faren.agent.analyst"):
+            recovered = await svc.sweep_pending_briefs_on_startup()
+        assert recovered == 2
+        for bid in (b_ok_1, b_ok_3):
+            row = await db.run(lambda c, b=bid: RadarBriefRepository.get(c, b))  # type: ignore[misc]
+            assert row is not None and row.status == "fallback_host"
+        corrupt_row = await db.run(lambda c: RadarBriefRepository.get(c, b_corrupt))
+        assert corrupt_row is not None and corrupt_row.status == "pending"
+        alerts, _ = await db.run(lambda c: AlertRepository.list_page(c, limit=20))
+        assert sorted(str(a.brief_id) for a in alerts) == sorted([b_ok_1, b_ok_3])
+        assert b_corrupt in caplog.text
+        assert secret_tok not in caplog.text
+
+        # A batch made only of failing oldest rows must advance, not end the sweep.
+        b_corrupt_old = await db.run(lambda c: _seed_pending(c, 6))
+        b_healthy_new = await db.run(lambda c: _seed_pending(c, 7))
+
+        def _corrupt_old_loader(conn: sqlite3.Connection, brief_id: str) -> Any:
+            if brief_id in {b_corrupt, b_corrupt_old}:
+                raise ValueError(f"corrupt brief row payload {secret_tok}")
+            return original_loader(conn, brief_id)
+
+        monkeypatch.setattr(analyst_mod, "_PENDING_SWEEP_BATCH_LIMIT", 1)
+        monkeypatch.setattr(svc, "_load_brief_context_tx", _corrupt_old_loader)
+        assert await svc.sweep_pending_briefs_on_startup() == 1
+        healthy_row = await db.run(lambda c: RadarBriefRepository.get(c, b_healthy_new))
+        assert healthy_row is not None and healthy_row.status == "fallback_host"
+        corrupt_old_row = await db.run(lambda c: RadarBriefRepository.get(c, b_corrupt_old))
+        assert corrupt_old_row is not None and corrupt_old_row.status == "pending"
+        monkeypatch.setattr(analyst_mod, "_PENDING_SWEEP_BATCH_LIMIT", 100)
+
+        # AssertionError from a row still propagates out of the sweep.
+        def _assert_loader(conn: sqlite3.Connection, brief_id: str) -> Any:
+            raise AssertionError("ForbiddenLLM-style invariant violation")
+
+        monkeypatch.setattr(svc, "_load_brief_context_tx", _assert_loader)
+        with pytest.raises(AssertionError, match="invariant violation"):
+            await svc.sweep_pending_briefs_on_startup()
+
+        # --- (b) Post-LLM alert rendering error falls back to fallback_host. ---
+        b_llm = await db.run(lambda c: _seed_pending(c, 4))
+        fake = FakeLLM(
+            responses={
+                "analyst-primary": [
+                    _analyst_outcome(
+                        {"headline": "LLM başlığı", "summary": "LLM özeti.", "items": []}
+                    )
+                ]
+            }
+        )
+        svc_llm = AnalystService(
+            db=db,
+            llm=_make_analyst_router(fake),
+            event_publisher=_SpyPublisher(),
+            now_fn=lambda: _T1,
+            secrets=[secret_tok],
+        )
+        from faren.notify import render_web_alert_from_brief as real_render
+
+        render_calls: list[str] = []
+
+        def _flaky_render(**kwargs: Any) -> Any:
+            render_calls.append(kwargs["headline"])
+            if len(render_calls) == 1:
+                raise RuntimeError(f"transient render failure {secret_tok}")
+            return real_render(**kwargs)
+
+        monkeypatch.setattr(analyst_mod, "render_web_alert_from_brief", _flaky_render)
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="faren.agent.analyst"):
+            result = await svc_llm.finalize_pending_brief(b_llm)
+        assert result is not None
+        assert result.status == "fallback_host"
+        assert result.brief.status == "fallback_host"
+        assert result.brief.analyst_model is None
+        assert result.llm_calls == 1
+        assert result.total_tokens > 0
+        assert render_calls[0] == "LLM başlığı"
+        assert len(render_calls) == 2
+        assert result.alert.links[0]["url"] == "https://example.edu.tr/ilan/4"
+        assert secret_tok not in caplog.text
+        assert b_llm in caplog.text
+
+        # AssertionError during post-LLM rendering propagates; brief stays pending.
+        b_assert = await db.run(lambda c: _seed_pending(c, 5))
+
+        def _assert_render(**kwargs: Any) -> Any:
+            raise AssertionError("render invariant")
+
+        monkeypatch.setattr(analyst_mod, "render_web_alert_from_brief", _assert_render)
+        with pytest.raises(AssertionError, match="render invariant"):
+            await AnalystService(db=db, llm=None, now_fn=lambda: _T1).finalize_pending_brief(
+                b_assert
+            )
+        still_pending = await db.run(lambda c: RadarBriefRepository.get(c, b_assert))
+        assert still_pending is not None and still_pending.status == "pending"
+    finally:
+        await db.close()

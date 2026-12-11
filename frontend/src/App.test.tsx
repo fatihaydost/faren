@@ -40,6 +40,7 @@ type RadarBatchStartResponse = components["schemas"]["RadarBatchStartResponse"];
 type BriefDTO = components["schemas"]["BriefDTO"];
 type AlertDTO = components["schemas"]["AlertDTO"];
 type FeedbackDTO = components["schemas"]["FeedbackDTO"];
+type SourceRebaselineResponse = components["schemas"]["SourceRebaselineResponse"];
 
 interface NodeFsModule {
   existsSync(path: string): boolean;
@@ -295,6 +296,11 @@ interface MockBackendHandlers {
     body: unknown,
     init: RequestInit | undefined,
   ) => Promise<Response> | Response;
+  onRebaseline?: (
+    sourceId: string,
+    body: unknown,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
   onDeleteSource?: (
     sourceId: string,
     init: RequestInit | undefined,
@@ -461,6 +467,17 @@ function createMockBackend(initial: {
         return handlers.onReExplore(sourceId, parseJsonBody(init), init);
       }
       return makeJsonResponse({ detail: "onReExplore not configured" }, 500);
+    }
+
+    const rebaselineMatch = /^\/api\/sources\/([^/]+)\/rebaseline$/.exec(
+      parsed.pathname,
+    );
+    if (method === "POST" && rebaselineMatch !== null) {
+      const sourceId = decodeURIComponent(rebaselineMatch[1] ?? "");
+      if (handlers.onRebaseline !== undefined) {
+        return handlers.onRebaseline(sourceId, parseJsonBody(init), init);
+      }
+      return makeJsonResponse({ detail: "onRebaseline not configured" }, 500);
     }
 
     const exploreSessionMatch =
@@ -1801,7 +1818,9 @@ describe("App M1b integration", () => {
       ).toBeInTheDocument();
     });
     expect(
-      screen.getByText(/elle yeniden temel alma M4'te eklenir/),
+      screen.getByRole("button", {
+        name: "Güncel listeyi yeni başlangıç noktası yap",
+      }),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/Bu kayıtlar .* son sağlıklı kontrolden/),
@@ -3863,6 +3882,274 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
   });
 });
 
+describe("App M4a Slice 1 manual rebaseline integration (C9, m8)", () => {
+  it("completes key_drift -> two-step confirmation -> POST /rebaseline {confirm: true} -> healthy banner + radars/feedback refresh -> calm Değişiklikler Başlangıç listesi yenilendi card with zero English jargon", async () => {
+    const T_REBASELINE = "2026-12-10T10:45:00.000000Z";
+    const driftSummaryA = makeSummary({
+      source_id: "src_drift",
+      name: "Burs duyuruları",
+      health_state: "needs_attention",
+      is_stale: true,
+      active_record_count: 6,
+      last_run_at: T_V3,
+      last_healthy_at: T_V2,
+      last_run_status: "needs_attention",
+    });
+    const driftSummaryB = makeSummary({
+      source_id: "src_other_drift",
+      name: "İkinci kaynak",
+      health_state: "needs_attention",
+      is_stale: true,
+      active_record_count: 2,
+      last_run_at: T_V3,
+      last_healthy_at: T_V2,
+      last_run_status: "needs_attention",
+    });
+    const kdEventA = makeEvent({
+      event_id: "evt_kd_a",
+      source_id: "src_drift",
+      run_id: "run_kd_a",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: { reason: "key_drift", churn_ratio: 1.0 },
+      quarantined: true,
+      created_at: T_V3,
+    });
+    const kdEventB = makeEvent({
+      event_id: "evt_kd_b",
+      source_id: "src_other_drift",
+      run_id: "run_kd_b",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: { reason: "key_drift", churn_ratio: 1.0 },
+      quarantined: true,
+      created_at: T_V3,
+    });
+
+    const rebaselineRequests: Array<{ sourceId: string; body: unknown }> = [];
+
+    const harness = createMockBackend({
+      sources: [driftSummaryA, driftSummaryB],
+      bySource: {
+        src_drift: {
+          detail: makeDetail({
+            ...driftSummaryA,
+            last_error_message: "key_drift: churn_ratio=1.000",
+          }),
+          records: {
+            source_id: "src_drift",
+            is_stale: true,
+            records: [makeRecord({ record_key: "OLD-01" })],
+            total_count: 6,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_drift",
+            events: [kdEventA],
+            total_count: 1,
+            next_cursor: null,
+          },
+        },
+        src_other_drift: {
+          detail: makeDetail({
+            ...driftSummaryB,
+            last_error_message: "key_drift: churn_ratio=1.000",
+          }),
+          records: {
+            source_id: "src_other_drift",
+            is_stale: true,
+            records: [makeRecord({ record_key: "OTH-01" })],
+            total_count: 2,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_other_drift",
+            events: [kdEventB],
+            total_count: 1,
+            next_cursor: null,
+          },
+        },
+      },
+      handlers: {
+        onRebaseline: (sourceId, body) => {
+          rebaselineRequests.push({ sourceId, body });
+          const healthySummary = makeSummary({
+            source_id: "src_drift",
+            name: "Burs duyuruları",
+            health_state: "healthy",
+            is_stale: false,
+            baseline_established: true,
+            active_record_count: 4,
+            last_run_at: T_REBASELINE,
+            last_healthy_at: T_REBASELINE,
+            last_run_status: "ok",
+          });
+          const healthyDetail = makeDetail({
+            ...healthySummary,
+            last_error_message: null,
+          });
+          const rebaselineAuditEvent = makeEvent({
+            event_id: "evt_rebaseline_01",
+            source_id: "src_drift",
+            run_id: "run_rebaseline_01",
+            record_key: null,
+            kind: "incident",
+            changed_fields: [],
+            before: null,
+            after: {
+              reason: "manual_rebaseline",
+              archived_count: 6,
+              new_baseline_count: 4,
+            },
+            quarantined: false,
+            created_at: T_REBASELINE,
+          });
+          harness.setSources([healthySummary, driftSummaryB]);
+          harness.setSourceState("src_drift", {
+            detail: healthyDetail,
+            records: {
+              source_id: "src_drift",
+              is_stale: false,
+              records: [
+                makeRecord({
+                  record_key: "NEW-01",
+                  data: {
+                    id: "NEW-01",
+                    title: "Yeni Dönem Araştırma Bursu",
+                    deadline: "2026-12-20",
+                    stipend: 3000,
+                    url: "http://127.0.0.1:8765/announcements/NEW-01",
+                  },
+                  first_seen: T_REBASELINE,
+                  last_seen: T_REBASELINE,
+                }),
+              ],
+              total_count: 4,
+              next_cursor: null,
+            },
+            events: {
+              source_id: "src_drift",
+              events: [rebaselineAuditEvent, kdEventA],
+              total_count: 2,
+              next_cursor: null,
+            },
+          });
+          const resp: SourceRebaselineResponse = {
+            source: healthyDetail,
+            run_id: "run_rebaseline_01",
+            archived_count: 6,
+            new_baseline_count: 4,
+          };
+          return makeJsonResponse(resp, 200);
+        },
+      },
+    });
+
+    const { container } = render(
+      <App invalidationDebounceMs={0} now={FIXED_NOW} />,
+    );
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="key-drift"]'),
+      ).not.toBeNull();
+    });
+
+    // Step 1: Open inline confirmation on src_drift
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Güncel listeyi yeni başlangıç noktası yap",
+      }),
+    );
+    expect(
+      container.querySelector('[data-rebaseline-confirm="true"]'),
+    ).toHaveTextContent(
+      "Eski kayıtlar arşivlenir ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez.",
+    );
+
+    // Switch to src_other_drift -> confirmation MUST reset synchronously (no leak)
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    fireEvent.click(within(sidebar).getByRole("button", { name: /İkinci kaynak/ }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "İkinci kaynak" }),
+      ).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-rebaseline-confirm="true"]')).toBeNull();
+
+    // Switch back to src_drift -> open Step 1 -> click Onayla
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Burs duyuruları/ }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-rebaseline-confirm="true"]')).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Güncel listeyi yeni başlangıç noktası yap",
+      }),
+    );
+
+    const fetchCallsBeforeConfirm = harness.fetchMock.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Onayla" }));
+
+    // Banner transitions to healthy (no red incident banner!) and calm notice displays
+    await waitFor(() => {
+      expect(container.querySelector('[data-banner="key-drift"]')).toBeNull();
+      expect(
+        container.querySelector('[data-banner="rebaseline-notice"]'),
+      ).toHaveTextContent(
+        "Güncel liste yeni başlangıç noktası olarak kaydedildi (4 kayıt)",
+      );
+      expect(
+        within(screen.getByRole("table")).getByText("Yeni Dönem Araştırma Bursu"),
+      ).toBeInTheDocument();
+    });
+
+    expect(rebaselineRequests).toEqual([
+      { sourceId: "src_drift", body: { confirm: true } },
+    ]);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Verify radarsAndAlerts.refreshAll() ran after rebaseline (feedback + radars refreshed)
+    const postConfirmUrls = harness.fetchMock.mock.calls
+      .slice(fetchCallsBeforeConfirm)
+      .map(([input]) => String(input));
+    expect(postConfirmUrls.some((u) => u.startsWith("/api/radars"))).toBe(true);
+    expect(postConfirmUrls.some((u) => u.startsWith("/api/feedback"))).toBe(true);
+
+    // Switch to Değişiklikler tab -> calm neutral manual-rebaseline info card visible
+    fireEvent.click(screen.getByRole("tab", { name: /Değişiklikler/ }));
+    const rebaselineCard = container.querySelector<HTMLElement>(
+      '[data-event-kind="manual-rebaseline"]',
+    );
+    expect(rebaselineCard).not.toBeNull();
+    expect(rebaselineCard).not.toHaveClass("feed-item--incident");
+    expect(rebaselineCard?.querySelector(".feed-incident-row")).toBeNull();
+    expect(rebaselineCard).toHaveTextContent("Başlangıç listesi yenilendi");
+    expect(rebaselineCard).toHaveTextContent(
+      "6 eski kayıt arşivlendi, 4 kayıt yeni başlangıç noktası olarak kaydedildi.",
+    );
+    expect(
+      within(rebaselineCard!).queryByRole("group", {
+        name: "İlgililik geri bildirimi",
+      }),
+    ).toBeNull();
+
+    // Zero inline style attributes and zero English jargon anywhere in rendered DOM
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
+    expect(container.textContent ?? "").not.toMatch(
+      /\b(rebaseline|manual_rebaseline|key_drift|confirmed_drift|repairing|sandbox_unavailable|probation|canary)\b/i,
+    );
+  });
+});
+
 describe("Static CSS & Component Hygiene Audit", () => {
   it("imports both tokens.css and app.css from main.tsx and verifies app.css has zero hex/rgb/hsl/font/CDN literals and required layout contracts", async () => {
     const { fs, path, srcDir } = await loadNodeModules();
@@ -3917,6 +4204,10 @@ describe("Static CSS & Component Hygiene Audit", () => {
     expect(css).toContain(".alert-card--unread");
     expect(css).toContain(".radar-workspace");
     expect(css).toContain(".radar-create-panel");
+    expect(css).toContain(".state-banner-inline-actions");
+    expect(css).toContain(".state-banner-confirm");
+    expect(css).toContain(".feed-rebaseline-row");
+    expect(css).toContain(".feed-kind--info");
     expect(css).toMatch(
       /\.btn\.quiet\.radar-btn-danger\s*\{[^}]*color\s*:\s*var\(--danger\)/,
     );

@@ -366,6 +366,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources/{source_id}/rebaseline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rebaseline Source */
+        post: operations["rebaseline_source_api_sources__source_id__rebaseline_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sources/{source_id}/records": {
         parameters: {
             query?: never;
@@ -2067,6 +2084,30 @@ export interface components {
             source_id: string;
         };
         /**
+         * SourceRebaselineRequest
+         * @description Request payload for ``POST /api/sources/{source_id}/rebaseline``.
+         */
+        SourceRebaselineRequest: {
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+        };
+        /**
+         * SourceRebaselineResponse
+         * @description Result payload returned by ``POST /api/sources/{source_id}/rebaseline``.
+         */
+        SourceRebaselineResponse: {
+            /** Archived Count */
+            archived_count: number;
+            /** New Baseline Count */
+            new_baseline_count: number;
+            /** Run Id */
+            run_id: string;
+            source: components["schemas"]["SourceDetailDTO"];
+        };
+        /**
          * SourceScheduleUpdateRequest
          * @description Request payload for ``PATCH /api/sources/{source_id}/schedule``.
          */
@@ -3238,6 +3279,67 @@ export interface operations {
                 content?: never;
             };
             /** @description No LLM provider is configured. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    rebaseline_source_api_sources__source_id__rebaseline_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceRebaselineRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceRebaselineResponse"];
+                };
+            };
+            /** @description Source or active SourceSpec not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Source is in 'exploring' state, has no active SourceSpec, is undergoing repair, or already has an active run/rebaseline in progress. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Confirmation missing/false, or live rebaseline extraction failed schema, min_records, or min_fill_rate validation. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Live fetch failed during manual rebaseline. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sandbox runner is misconfigured or unavailable for this extractor. */
             503: {
                 headers: {
                     [name: string]: unknown;

@@ -20,7 +20,7 @@ from faren.radar.models import (
 )
 from faren.records.models import KEY_SEPARATOR, RecordSchema
 from faren.time import validate_utc_datetime
-from faren.urls import is_valid_http_url
+from faren.urls import is_safe_clickable_http_url
 
 MAX_RECORD_DISPLAY_TITLE_LENGTH: int = 140
 MAX_ALERT_LINKS: int = 10
@@ -119,14 +119,14 @@ def extract_verified_record_url(
             candidate = data.get(field.name)
             if isinstance(candidate, str):
                 trimmed = candidate.strip()
-                if is_valid_http_url(trimmed):
+                if is_safe_clickable_http_url(trimmed):
                     return trimmed
 
     for key in _FALLBACK_URL_KEYS:
         candidate = data.get(key)
         if isinstance(candidate, str):
             trimmed = candidate.strip()
-            if is_valid_http_url(trimmed):
+            if is_safe_clickable_http_url(trimmed):
                 return trimmed
 
     return None
@@ -526,7 +526,7 @@ def render_web_alert_from_brief(
         if len(links) >= MAX_ALERT_LINKS:
             break
         candidate_url = item.url
-        if candidate_url is None or not is_valid_http_url(candidate_url):
+        if candidate_url is None or not is_safe_clickable_http_url(candidate_url):
             continue
         if not _is_secret_free_url(candidate_url, secrets):
             continue

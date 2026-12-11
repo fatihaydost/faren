@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import logging
 import re
@@ -11,8 +12,10 @@ import statistics
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 from uuid import uuid4
 
@@ -70,6 +73,7 @@ from faren.storage.db import Database
 from faren.storage.repositories import (
     ChangeEventRepository,
     ExploreSessionRepository,
+    FeedbackRepository,
     ProbationOutcome,
     ProbationVerificationRepository,
     ProbationVerificationRow,
@@ -102,6 +106,9 @@ _TRACEBACK_BANNER_PREFIXES: tuple[str, ...] = (
     "During handling of the above exception, another exception occurred:",
     "The above exception was the direct cause of the following exception:",
 )
+_SAFE_SNAPSHOT_SEGMENT_RE: re.Pattern[str] = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", re.ASCII
+)
 
 
 class SourceNotFoundError(Exception):
@@ -118,6 +125,62 @@ class RunAlreadyInProgressError(Exception):
     def __init__(self, source_id: str, message: str | None = None) -> None:
         self.source_id = source_id
         super().__init__(message or f"Run already in progress for source {source_id!r}")
+
+
+class RebaselineFetchError(RuntimeError):
+    """Raised when live fetching fails during manual rebaseline (mapped to HTTP 502)."""
+
+    def __init__(
+        self,
+        source_id: str,
+        message: str | None = None,
+        *,
+        code: str | None = None,
+    ) -> None:
+        self.source_id = source_id
+        self.code = code
+        super().__init__(message or f"Live fetch failed during rebaseline for source {source_id!r}")
+
+
+class RebaselineValidationError(ValueError):
+    """Raised when manual rebaseline extraction fails schema/min_records/fill_rate gates (422)."""
+
+    def __init__(self, source_id: str, message: str | None = None) -> None:
+        self.source_id = source_id
+        super().__init__(
+            message or f"Extracted records failed rebaseline validation for source {source_id!r}"
+        )
+
+
+class RebaselineConflictError(RuntimeError):
+    """Raised when a source's current state forbids manual rebaseline (mapped to HTTP 409)."""
+
+    def __init__(self, source_id: str, message: str | None = None) -> None:
+        self.source_id = source_id
+        super().__init__(
+            message or f"Source {source_id!r} cannot be rebaselined in its current state"
+        )
+
+
+class RebaselineSandboxUnavailableError(RuntimeError):
+    """Raised when the sandbox backend is unavailable during manual rebaseline (HTTP 503)."""
+
+    def __init__(self, source_id: str, message: str | None = None) -> None:
+        self.source_id = source_id
+        super().__init__(
+            message or f"Sandbox is unavailable during rebaseline for source {source_id!r}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RebaselineResult:
+    """Committed outcome returned by ``SourceRunOrchestrator.rebaseline_source``."""
+
+    source: SourceRow
+    run_id: str
+    bundle_id: str
+    archived_count: int
+    new_baseline_count: int
 
 
 @runtime_checkable
@@ -239,6 +302,29 @@ class _ReplayCommit:
     graduation_changed: bool
     previous_graduation_state: GraduationState
     graduation_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _RebaselineCommit:
+    updated_source: SourceRow
+    previous_health_state: HealthState
+    archived_count: int
+    new_baseline_count: int
+
+
+def _remove_empty_source_snapshot_dir(base_dir: Path, source_id: str) -> None:
+    """Remove an empty confined source snapshot directory without following symlinks."""
+    if _SAFE_SNAPSHOT_SEGMENT_RE.fullmatch(source_id) is None:
+        return
+    base_root = base_dir.resolve()
+    candidate = base_root / source_id
+    if candidate.is_symlink() or not candidate.exists() or not candidate.is_dir():
+        return
+    resolved = candidate.resolve()
+    if resolved == base_root or not resolved.is_relative_to(base_root):
+        return
+    with suppress(OSError):
+        resolved.rmdir()
 
 
 def _datetime_to_epoch_ms(dt: datetime) -> int:
@@ -713,6 +799,462 @@ class SourceRunOrchestrator:
 
         async with lock:
             return await self._execute_locked_replay(source_id, bundle_id)
+
+    async def rebaseline_source(self, source_id: str) -> RebaselineResult:
+        """Fetch live snapshot, validate schema/expectations, and atomically swap baseline (H4)."""
+        lock = self.get_source_lock(source_id)
+        if lock.locked():
+            raise RunAlreadyInProgressError(source_id)
+
+        async with lock:
+            return await self._execute_locked_rebaseline(source_id)
+
+    async def _cleanup_uncommitted_bundle(self, source_id: str, bundle_id: str) -> None:
+        """Remove a staged snapshot bundle from disk after a pre-commit failure (n2)."""
+        delete_fn = getattr(self._snapshot_store, "delete_bundle_files", None)
+        if not callable(delete_fn):
+            return
+        try:
+            await asyncio.to_thread(delete_fn, source_id, bundle_id)
+            base_dir = getattr(self._snapshot_store, "base_dir", None)
+            if isinstance(base_dir, Path):
+                await asyncio.to_thread(_remove_empty_source_snapshot_dir, base_dir, source_id)
+        except AssertionError:
+            raise
+        except Exception:
+            logger.warning(
+                "Failed to clean up uncommitted snapshot bundle %s for source %s",
+                bundle_id,
+                source_id,
+                exc_info=True,
+            )
+
+    async def _execute_locked_rebaseline(self, source_id: str) -> RebaselineResult:
+        """Execute manual rebaseline under per-source lock with zero-orphan cleanup on failure."""
+        started_at = self._now()
+        run_id = self._new_id(started_at)
+
+        def _load_rebaseline_context(conn: sqlite3.Connection) -> tuple[SourceRow, SourceSpec]:
+            source_row = SourceRepository.get(conn, source_id)
+            if source_row is None:
+                raise SourceNotFoundError(source_id)
+            if source_row.graduation_state == "exploring":
+                raise SourceNotReadyError(
+                    source_row.source_id,
+                    graduation_state="exploring",
+                    message=(
+                        f"Source {source_row.source_id!r} is in 'exploring' state and cannot be "
+                        "rebaselined"
+                    ),
+                )
+            if source_row.active_spec_version is None:
+                raise RebaselineConflictError(
+                    source_row.source_id,
+                    f"Source {source_row.source_id!r} has no active SourceSpec and cannot be "
+                    "rebaselined",
+                )
+            if source_row.health_state in ("confirmed_drift", "repairing"):
+                raise RebaselineConflictError(
+                    source_row.source_id,
+                    f"Source {source_row.source_id!r} is in {source_row.health_state!r} state "
+                    "and cannot be rebaselined while repair is active",
+                )
+            active_spec = SourceSpecRepository.get(
+                conn, source_row.source_id, source_row.active_spec_version
+            )
+            if active_spec is None:
+                raise SourceNotFoundError(
+                    source_id,
+                    f"Active SourceSpec (version {source_row.active_spec_version}) not found "
+                    f"for source {source_id!r}",
+                )
+            return source_row, active_spec
+
+        source, spec = await self._db.run(_load_rebaseline_context)
+
+        # Fetch fresh live snapshot under SSRF policy (zero DB writes or disk files on failure).
+        try:
+            documents = await self._fetcher.fetch_plan(spec.fetch_plan)
+        except FetchError as fetch_err:
+            raw_fetch_err = str(fetch_err).strip() or fetch_err.code
+            detail = _truncate_error_summary(redact_secrets(raw_fetch_err, self._secrets))
+            raise RebaselineFetchError(
+                source.source_id,
+                detail,
+                code=fetch_err.code,
+            ) from fetch_err
+
+        fetched_at = self._effective_finished_at(started_at)
+        staged_bundle_id = self._new_id(fetched_at)
+        save_task: asyncio.Task[SnapshotBundle] | None = None
+        saved_bundle: SnapshotBundle | None = None
+        commit_dispatched = False
+        committed = False
+        try:
+            save_task = asyncio.create_task(
+                asyncio.to_thread(
+                    self._snapshot_store.save_bundle,
+                    source.source_id,
+                    documents,
+                    fetched_at=fetched_at,
+                    bundle_id=staged_bundle_id,
+                )
+            )
+            saved_bundle = await asyncio.shield(save_task)
+
+            sandbox_request = SandboxRequest(
+                run_id=run_id,
+                extractor=spec.extractor,
+                snapshot=saved_bundle,
+            )
+            sandbox_result = await self._sandbox_runner.run(sandbox_request)
+
+            if sandbox_result.status == "sandbox_unavailable":
+                if sandbox_result.stderr_tail.strip():
+                    logger.warning(
+                        "Rebaseline sandbox unavailable for source %s (run %s, exit_code=%s):\n%s",
+                        source.source_id,
+                        run_id,
+                        sandbox_result.exit_code,
+                        redact_secrets(sandbox_result.stderr_tail, self._secrets),
+                    )
+                raise RebaselineSandboxUnavailableError(
+                    source.source_id,
+                    _format_sandbox_unavailable_error(
+                        sandbox_result.stderr_tail,
+                        secrets=self._secrets,
+                    ),
+                )
+
+            if sandbox_result.status != "ok" or sandbox_result.exit_code != 0:
+                if sandbox_result.stderr_tail.strip():
+                    logger.warning(
+                        "Rebaseline sandbox execution failed for source %s (run %s, status=%s, "
+                        "exit_code=%s):\n%s",
+                        source.source_id,
+                        run_id,
+                        sandbox_result.status,
+                        sandbox_result.exit_code,
+                        redact_secrets(sandbox_result.stderr_tail, self._secrets),
+                    )
+                raise RebaselineValidationError(
+                    source.source_id,
+                    _summarize_sandbox_error(
+                        sandbox_result.status,
+                        sandbox_result.stderr_tail,
+                        secrets=self._secrets,
+                    ),
+                )
+
+            validated_records, fill_rate, validation_errors = validate_record_batch(
+                sandbox_result.records,
+                spec.record_schema,
+                spec.record_key,
+            )
+            if validation_errors:
+                detail = _truncate_error_summary(
+                    redact_secrets(
+                        _redact_host_paths(f"Validation failed: {'; '.join(validation_errors)}"),
+                        self._secrets,
+                    )
+                )
+                raise RebaselineValidationError(source.source_id, detail)
+
+            record_count = len(validated_records)
+            if record_count == 0:
+                if not spec.expectations.can_be_empty:
+                    raise RebaselineValidationError(
+                        source.source_id,
+                        "Rebaseline extracted 0 records and source does not allow empty results",
+                    )
+                required_fill_rate = 0.0
+            else:
+                if record_count < spec.expectations.min_records:
+                    raise RebaselineValidationError(
+                        source.source_id,
+                        f"Rebaseline extracted {record_count} record(s), below "
+                        f"expectations.min_records ({spec.expectations.min_records})",
+                    )
+                required_fill_rate = _compute_required_fill_rate(
+                    validated_records,
+                    spec.record_schema,
+                    total_raw_count=len(sandbox_result.records),
+                    fallback_fill_rate=fill_rate,
+                )
+                effective_fill_rate = min(fill_rate, required_fill_rate)
+                if effective_fill_rate < spec.expectations.min_fill_rate:
+                    raise RebaselineValidationError(
+                        source.source_id,
+                        f"Rebaseline fill rate ({effective_fill_rate:.3f}) is below "
+                        f"expectations.min_fill_rate ({spec.expectations.min_fill_rate:.3f})",
+                    )
+
+            finished_at = self._effective_finished_at(started_at)
+            duration_ms = self._duration_ms(started_at, finished_at)
+            bundle_to_commit = saved_bundle
+
+            def _commit_rebaseline(conn: sqlite3.Connection) -> _RebaselineCommit:
+                current_source = SourceRepository.get(conn, source.source_id)
+                if current_source is None:
+                    raise SourceNotFoundError(source.source_id)
+                if current_source.graduation_state == "exploring":
+                    raise SourceNotReadyError(
+                        current_source.source_id,
+                        graduation_state="exploring",
+                        message=(
+                            f"Source {current_source.source_id!r} is in 'exploring' state and "
+                            "cannot be rebaselined"
+                        ),
+                    )
+                if (
+                    current_source.active_spec_version is None
+                    or current_source.active_spec_version != spec.version
+                ):
+                    raise RebaselineConflictError(
+                        current_source.source_id,
+                        f"Source {current_source.source_id!r} active spec changed during "
+                        "rebaseline",
+                    )
+                if current_source.health_state in ("confirmed_drift", "repairing"):
+                    raise RebaselineConflictError(
+                        current_source.source_id,
+                        f"Source {current_source.source_id!r} is in {current_source.health_state!r}"
+                        " state and cannot be rebaselined while repair is active",
+                    )
+
+                prior_records = RecordRepository.list_all(
+                    conn, current_source.source_id, status="all"
+                )
+                prior_by_key = {rec.record_key: rec for rec in prior_records}
+                new_by_key = {key: data for key, data in validated_records}
+                prior_active = [rec for rec in prior_records if rec.status == "active"]
+                archived_records = [rec for rec in prior_active if rec.record_key not in new_by_key]
+                archived_keys = [rec.record_key for rec in archived_records]
+
+                records_to_upsert: list[Record] = [
+                    Record(
+                        record_key=prev.record_key,
+                        data=copy.deepcopy(prev.data),
+                        status="gone",
+                        first_seen=prev.first_seen,
+                        last_seen=prev.last_seen,
+                    )
+                    for prev in archived_records
+                ]
+                for key, data in validated_records:
+                    prev_existing = prior_by_key.get(key)
+                    first_seen = (
+                        prev_existing.first_seen if prev_existing is not None else finished_at
+                    )
+                    last_seen = (
+                        max(finished_at, prev_existing.last_seen)
+                        if prev_existing is not None
+                        else finished_at
+                    )
+                    records_to_upsert.append(
+                        Record(
+                            record_key=key,
+                            data=copy.deepcopy(data),
+                            status="active",
+                            first_seen=first_seen,
+                            last_seen=last_seen,
+                        )
+                    )
+
+                if records_to_upsert:
+                    RecordRepository.upsert_many(conn, current_source.source_id, records_to_upsert)
+
+                # n1: Delete feedback ONLY for archived keys; preserve surviving-key feedback.
+                FeedbackRepository.delete_for_source_keys(
+                    conn, current_source.source_id, archived_keys
+                )
+
+                # n2: Persist the rebaseline snapshot row atomically alongside records & source.
+                SnapshotRepository.insert(conn, bundle_to_commit)
+
+                recent_counts = RunRepository.recent_healthy_record_counts(
+                    conn, current_source.source_id, limit=_ROLLING_MEDIAN_WINDOW
+                )
+                rolling_median = float(statistics.median(recent_counts)) if recent_counts else None
+                prior_active_keys = {rec.record_key for rec in prior_active}
+                key_overlap: float | None = (
+                    len(prior_active_keys & new_by_key.keys()) / len(prior_active_keys)
+                    if prior_active_keys
+                    else None
+                )
+                health_metrics = HealthMetrics(
+                    record_count=record_count,
+                    rolling_median=rolling_median,
+                    key_overlap=key_overlap,
+                    required_fill_rate=required_fill_rate,
+                    dom_fingerprint=None,
+                    health_state="healthy",
+                    graduation_state=current_source.graduation_state,
+                )
+
+                rebaseline_run = RunRow(
+                    run_id=run_id,
+                    source_id=current_source.source_id,
+                    spec_version=spec.version,
+                    status="ok",
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    duration_ms=duration_ms,
+                    records_extracted=record_count,
+                    changes_detected=0,
+                    llm_calls=0,
+                    total_tokens=0,
+                    health_metrics=health_metrics,
+                    error_message=None,
+                )
+                RunRepository.insert(conn, rebaseline_run)
+
+                # Non-actionable audit event (kind="incident" is ignored by Analyst).
+                audit_event = ChangeEvent(
+                    event_id=self._new_id(finished_at),
+                    source_id=current_source.source_id,
+                    run_id=run_id,
+                    record_key=None,
+                    kind="incident",
+                    changed_fields=[],
+                    before=None,
+                    after={
+                        "reason": "manual_rebaseline",
+                        "archived_count": len(archived_keys),
+                        "new_baseline_count": record_count,
+                    },
+                    quarantined=False,
+                    created_at=finished_at,
+                )
+                ChangeEventRepository.insert(conn, audit_event)
+
+                next_fetch_errors, next_run_at = _compute_post_run_schedule_outcome(
+                    current_source,
+                    run_status="ok",
+                    finished_at=finished_at,
+                )
+                updated_at = max(
+                    finished_at,
+                    current_source.created_at,
+                    current_source.updated_at,
+                )
+                updated_source = current_source.model_copy(
+                    update={
+                        "baseline_established": True,
+                        "health_state": "healthy",
+                        "consecutive_suspect_runs": 0,
+                        "consecutive_fetch_errors": next_fetch_errors,
+                        "last_run_at": finished_at,
+                        "last_healthy_at": finished_at,
+                        "last_healthy_bundle_id": bundle_to_commit.bundle_id,
+                        "next_run_at": next_run_at,
+                        "updated_at": updated_at,
+                    }
+                )
+                SourceRepository.update(conn, updated_source)
+
+                return _RebaselineCommit(
+                    updated_source=updated_source,
+                    previous_health_state=current_source.health_state,
+                    archived_count=len(archived_keys),
+                    new_baseline_count=record_count,
+                )
+
+            commit_dispatched = True
+            commit = await self._db.run(_commit_rebaseline)
+            committed = True
+        except BaseException:
+            if not committed and save_task is not None:
+                settled_bundle = saved_bundle
+                if not save_task.done():
+                    try:
+                        settled_bundle = await asyncio.shield(save_task)
+                    except AssertionError:
+                        raise
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        settled_bundle = None
+                elif not save_task.cancelled():
+                    if save_task.exception() is None:
+                        settled_bundle = save_task.result()
+
+                bundle_ids_to_clean: list[str] = []
+                if settled_bundle is not None:
+                    bundle_ids_to_clean.append(settled_bundle.bundle_id)
+                if staged_bundle_id not in bundle_ids_to_clean:
+                    bundle_ids_to_clean.append(staged_bundle_id)
+
+                for bundle_id_to_clean in bundle_ids_to_clean:
+                    should_cleanup = True
+                    if commit_dispatched:
+
+                        def _is_snapshot_committed(
+                            conn: sqlite3.Connection,
+                            *,
+                            target_bundle_id: str = bundle_id_to_clean,
+                        ) -> bool:
+                            return SnapshotRepository.get(conn, target_bundle_id) is not None
+
+                        try:
+                            snapshot_committed = await self._db.run(_is_snapshot_committed)
+                        except AssertionError:
+                            raise
+                        except BaseException:
+                            should_cleanup = False
+                        else:
+                            should_cleanup = not snapshot_committed
+                    if should_cleanup:
+                        await self._cleanup_uncommitted_bundle(
+                            source.source_id,
+                            bundle_id_to_clean,
+                        )
+            raise
+
+        # Post-commit SSE strictly after SQLite transaction commits (never wakes AnalystService).
+        committed_radar_id = commit.updated_source.radar_id
+        if commit.previous_health_state != "healthy":
+            self._safe_publish(
+                make_health_changed_event(
+                    commit.updated_source.source_id,
+                    run_id,
+                    previous_state=commit.previous_health_state,
+                    new_state="healthy",
+                    reason="manual_rebaseline",
+                    consecutive_suspect_runs=0,
+                    radar_id=committed_radar_id,
+                    now=finished_at,
+                )
+            )
+        self._safe_publish(
+            make_run_finished_event(
+                commit.updated_source.source_id,
+                run_id,
+                status="ok",
+                records_extracted=commit.new_baseline_count,
+                changes_detected=0,
+                health_state="healthy",
+                is_stale=False,
+                duration_ms=duration_ms,
+                radar_id=committed_radar_id,
+                now=finished_at,
+            )
+        )
+
+        # Best-effort snapshot retention prune preserving last_healthy_bundle_id.
+        await self._best_effort_prune(
+            commit.updated_source.source_id,
+            now=finished_at,
+            last_healthy_bundle_id=commit.updated_source.last_healthy_bundle_id,
+        )
+
+        return RebaselineResult(
+            source=commit.updated_source,
+            run_id=run_id,
+            bundle_id=saved_bundle.bundle_id,
+            archived_count=commit.archived_count,
+            new_baseline_count=commit.new_baseline_count,
+        )
 
     async def _execute_locked_replay(
         self,
@@ -2260,6 +2802,11 @@ __all__ = [
     "DEFAULT_MAX_DAILY_INCONCLUSIVE_CANARY_RETRIES",
     "CanaryVerifierProtocol",
     "FetcherProtocol",
+    "RebaselineConflictError",
+    "RebaselineFetchError",
+    "RebaselineResult",
+    "RebaselineSandboxUnavailableError",
+    "RebaselineValidationError",
     "ReplayVerificationResult",
     "RunAlreadyInProgressError",
     "SnapshotNotFoundError",

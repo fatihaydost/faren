@@ -905,6 +905,49 @@
   flex-shrink: 0;
 }
 
+.state-banner-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.state-banner-inline-actions .btn,
+.state-banner-confirm-actions .btn {
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.3;
+  padding: 10px 14px;
+  text-align: center;
+}
+
+.state-banner-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background-color: var(--surface);
+  color: var(--text);
+}
+
+.state-banner-confirm-copy {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.state-banner-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Underline Tabs (Kayıtlar / Değişiklikler) */
 .tabs {
   display: flex;
@@ -1564,7 +1607,8 @@
 }
 
 .feed-item--bulk,
-.feed-item--incident {
+.feed-item--incident,
+.feed-item--rebaseline {
   border-bottom: 0;
 }
 
@@ -1616,6 +1660,16 @@
   width: 14px;
   height: 14px;
   color: var(--danger);
+}
+
+.feed-kind--info {
+  color: var(--info);
+}
+
+.feed-kind--info .i {
+  width: 14px;
+  height: 14px;
+  color: var(--info);
 }
 
 .feed-body {
@@ -1739,6 +1793,14 @@
   border: 1px solid var(--banner-danger-border);
   border-radius: var(--radius-md);
   background-color: var(--banner-danger-bg);
+}
+
+.feed-rebaseline-row {
+  margin: 12px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background-color: var(--surface);
 }
 
 .feed-incident-copy {
@@ -3714,6 +3776,18 @@
     width: 100%;
   }
 
+  .state-banner-inline-actions,
+  .state-banner-confirm-actions {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .state-banner-inline-actions .btn,
+  .state-banner-confirm-actions .btn {
+    width: 100%;
+  }
+
   .state-banner-detail {
     white-space: normal;
     word-break: break-word;
@@ -3810,7 +3884,8 @@
     padding: 14px 16px;
   }
 
-  .feed-incident-row {
+  .feed-incident-row,
+  .feed-rebaseline-row {
     padding: 12px 14px;
   }
 

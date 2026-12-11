@@ -452,6 +452,10 @@ interface MockBackendState {
     sourceId: string,
     init: RequestInit | undefined,
   ) => Promise<Response> | Response;
+  rebaselineHandler?: (
+    sourceId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
   deleteHandler?: (
     sourceId: string,
     init: RequestInit | undefined,
@@ -527,6 +531,15 @@ function createRoutedFetch(state: MockBackendState) {
         const sourceId = decodeURIComponent(reExploreMatch[1] ?? "");
         if (state.reExploreHandler !== undefined) {
           return await state.reExploreHandler(sourceId, init);
+        }
+        return makeJsonResponse({ detail: "Not found" }, 404);
+      }
+
+      const rebaselineMatch = /^\/api\/sources\/([^/?]+)\/rebaseline$/.exec(url);
+      if (rebaselineMatch !== null && method === "POST") {
+        const sourceId = decodeURIComponent(rebaselineMatch[1] ?? "");
+        if (state.rebaselineHandler !== undefined) {
+          return await state.rebaselineHandler(sourceId, init);
         }
         return makeJsonResponse({ detail: "Not found" }, 404);
       }
@@ -4205,6 +4218,215 @@ describe("useSourceMonitor", () => {
         "GET /api/sources/src_beta/records?status=all&limit=50",
         "GET /api/sources/src_beta/change-events?limit=50",
       ]);
+    });
+  });
+
+  describe("M4a Slice 1 manual rebaselineSourceAction", () => {
+    it("executes rebaseline with duplicate in-flight guard, refreshes detail/records/events/sources, sets calm Turkish notice, and clears feedback on source switch or clearRebaselineFeedback", async () => {
+      const state = createTwoSourceBackend();
+      state.sources[0] = makeSourceSummary({
+        source_id: "src_alpha",
+        health_state: "needs_attention",
+        is_stale: true,
+        last_run_status: "needs_attention",
+      });
+      state.details["src_alpha"] = makeSourceDetail({
+        ...state.sources[0],
+        last_error_message: "key_drift: churn_ratio=1.000",
+      });
+
+      const rebaselineDeferred = createDeferred<Response>();
+      let rebaselineCalls = 0;
+      let lastRequestBody: string | undefined;
+
+      state.rebaselineHandler = (sourceId, init) => {
+        rebaselineCalls += 1;
+        lastRequestBody = typeof init?.body === "string" ? init.body : undefined;
+        expect(sourceId).toBe("src_alpha");
+        return rebaselineDeferred.promise;
+      };
+
+      const { fetchMock } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useSourceMonitor({
+          eventSourceFactory: (url) => new MockEventSource(url),
+        }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      expect(result.current.isRebaselining).toBe(false);
+      expect(result.current.rebaselineError).toBeNull();
+      expect(result.current.rebaselineNotice).toBeNull();
+
+      let firstCall: Promise<unknown> | undefined;
+      let secondCall: Promise<unknown> | undefined;
+      act(() => {
+        firstCall = result.current.rebaselineSourceAction("src_alpha");
+        secondCall = result.current.rebaselineSourceAction("src_alpha");
+      });
+
+      expect(result.current.isRebaselining).toBe(true);
+      expect(rebaselineCalls).toBe(1);
+      expect(lastRequestBody).toBe(JSON.stringify({ confirm: true }));
+      await expect(secondCall).resolves.toBeNull();
+
+      const recoveredSummary = makeSourceSummary({
+        source_id: "src_alpha",
+        health_state: "healthy",
+        is_stale: false,
+        baseline_established: true,
+        active_record_count: 8,
+        last_run_at: "2026-12-10T10:30:00Z",
+        last_healthy_at: "2026-12-10T10:30:00Z",
+        last_run_status: "ok",
+      });
+      const recoveredDetail = makeSourceDetail({
+        ...recoveredSummary,
+        last_error_message: null,
+      });
+
+      state.sources[0] = recoveredSummary;
+      state.details["src_alpha"] = recoveredDetail;
+      state.records["src_alpha"]!["__head__"] = makeRecordsResponse({
+        source_id: "src_alpha",
+        is_stale: false,
+        records: [makeRecord({ record_key: "new-key-01" })],
+        total_count: 8,
+      });
+      state.events["src_alpha"]!["__head__"] = makeEventsResponse({
+        source_id: "src_alpha",
+        events: [
+          makeChangeEvent({
+            event_id: "evt_rebaseline_01",
+            run_id: "run_rebaseline_01",
+            record_key: null,
+            kind: "incident",
+            changed_fields: [],
+            before: null,
+            after: {
+              reason: "manual_rebaseline",
+              archived_count: 6,
+              new_baseline_count: 8,
+            },
+            quarantined: false,
+            created_at: "2026-12-10T10:30:00Z",
+          }),
+        ],
+        total_count: 1,
+      });
+
+      await act(async () => {
+        rebaselineDeferred.resolve(
+          makeJsonResponse({
+            source: recoveredDetail,
+            run_id: "run_rebaseline_01",
+            archived_count: 6,
+            new_baseline_count: 8,
+          }),
+        );
+        const res = await firstCall;
+        expect(res).toMatchObject({
+          run_id: "run_rebaseline_01",
+          archived_count: 6,
+          new_baseline_count: 8,
+        });
+        await flushMicrotasks();
+      });
+
+      expect(result.current.isRebaselining).toBe(false);
+      expect(result.current.rebaselineError).toBeNull();
+      expect(result.current.rebaselineNotice).toBe(
+        "Güncel liste yeni başlangıç noktası olarak kaydedildi (8 kayıt)",
+      );
+      expect(result.current.detail?.health_state).toBe("healthy");
+      expect(result.current.records[0]?.record_key).toBe("new-key-01");
+      expect(result.current.changeEvents[0]?.event_id).toBe("evt_rebaseline_01");
+
+      // Switching source resets rebaselineNotice cleanly
+      await act(async () => {
+        result.current.selectSource("src_beta");
+        await flushMicrotasks();
+      });
+      expect(result.current.rebaselineNotice).toBeNull();
+      expect(result.current.rebaselineError).toBeNull();
+    });
+
+    it("maps 502, 422, 409, and 503 rebaseline errors to calm Turkish without leaking English and resets on clearRebaselineFeedback or source switch", async () => {
+      const state = createTwoSourceBackend();
+      const responses: Response[] = [
+        makeJsonResponse(
+          { detail: "ConnectTimeout: upstream host timed out" },
+          502,
+        ),
+        makeJsonResponse(
+          {
+            detail:
+              "Rebaseline fill rate (0.400) is below expectations.min_fill_rate (0.800)",
+          },
+          422,
+        ),
+        makeJsonResponse(
+          {
+            detail:
+              "Source 'src_alpha' is in 'repairing' state and cannot be rebaselined while repair is active",
+          },
+          409,
+        ),
+        makeJsonResponse(
+          { detail: "sandbox_unavailable: Docker daemon offline" },
+          503,
+        ),
+      ];
+      let callIndex = 0;
+      state.rebaselineHandler = () => {
+        const next = responses[callIndex];
+        callIndex += 1;
+        return next ?? makeJsonResponse({ detail: "unexpected" }, 500);
+      };
+
+      const { fetchMock } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useSourceMonitor({
+          eventSourceFactory: (url) => new MockEventSource(url),
+        }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      const expectedMessages = [
+        "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.",
+        "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.",
+        "Otomatik onarım sürerken başlangıç listesi yenilenemez; işlem tamamlanınca yeniden deneyin.",
+        "Çıkarıcı ortamı şu anda kullanılamıyor; mevcut kayıtlar korundu.",
+      ];
+
+      for (const expected of expectedMessages) {
+        await act(async () => {
+          const res = await result.current.rebaselineSourceAction("src_alpha");
+          expect(res).toBeNull();
+          await flushMicrotasks();
+        });
+        expect(result.current.isRebaselining).toBe(false);
+        expect(result.current.rebaselineNotice).toBeNull();
+        expect(result.current.rebaselineError).toBe(expected);
+        expect(result.current.rebaselineError).not.toMatch(
+          /\b(ConnectTimeout|rebaseline|fill_rate|repairing|sandbox|Docker|src_)\b/i,
+        );
+      }
+
+      act(() => {
+        result.current.clearRebaselineFeedback();
+      });
+      expect(result.current.rebaselineError).toBeNull();
     });
   });
 });

@@ -28,4 +28,16 @@ def is_valid_http_url(value: Any) -> bool:
     return parsed.scheme in _ALLOWED_URL_SCHEMES and bool(parsed.netloc) and bool(hostname)
 
 
-__all__ = ["is_valid_http_url"]
+def is_safe_clickable_http_url(value: Any) -> bool:
+    """Return True iff value is a valid http(s) URL without any userinfo component (D5).
+
+    Applied only at the link/alert layer; record validation keeps ``is_valid_http_url`` so a
+    scraped ``user:pass@host`` value never causes a false ``validation_error``.
+    """
+    if not is_valid_http_url(value):
+        return False
+    parsed = urlsplit(value)
+    return parsed.username is None and parsed.password is None and "@" not in parsed.netloc
+
+
+__all__ = ["is_safe_clickable_http_url", "is_valid_http_url"]

@@ -23,6 +23,7 @@ import {
   markAlertRead,
   markAllAlertsRead,
   reExploreSource,
+  rebaselineSource,
   rejectExploreSession,
   startSourceExplore,
   submitFeedback,
@@ -67,6 +68,8 @@ import {
   type RadarUpdateRequest,
   type RadarsListResponse,
   type ReExploreRequest,
+  type SourceRebaselineRequest,
+  type SourceRebaselineResponse,
   type SourceScheduleUpdateRequest,
 } from "./sourcesClient";
 
@@ -2079,5 +2082,116 @@ describe("M3 sourcesClient extensions (Radars, Briefs, Alerts, Feedback, Schedul
     });
 
     await expect(deleteFeedback("   ")).rejects.toThrow(/feedbackId/i);
+  });
+});
+
+describe("rebaselineSource (M4a Slice 1)", () => {
+  it("sends POST /api/sources/{source_id}/rebaseline with JSON confirm: true body, headers, and AbortSignal and parses response cleanly", async () => {
+    const controller = new AbortController();
+    const requestContractCheck: SourceRebaselineRequest = { confirm: true };
+    expect(requestContractCheck).toEqual({ confirm: true });
+
+    const expected: SourceRebaselineResponse = {
+      source: makeSourceDetail({
+        source_id: "src/alpha#1",
+        health_state: "healthy",
+        is_stale: false,
+        baseline_established: true,
+        active_record_count: 8,
+        last_run_status: "ok",
+      }),
+      run_id: "run_rebaseline_01",
+      archived_count: 6,
+      new_baseline_count: 8,
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse(expected, 200));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const actual = await rebaselineSource("src/alpha#1", controller.signal);
+
+    expect(actual).toEqual(expected);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/sources/src%2Falpha%231/rebaseline",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ confirm: true }),
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    );
+  });
+
+  it("propagates ApiError on 404/409/422/502/503 and rejects blank sourceId or malformed response payloads", async () => {
+    const validResponse: SourceRebaselineResponse = {
+      source: makeSourceDetail(),
+      run_id: "run_rebaseline_02",
+      archived_count: 4,
+      new_baseline_count: 6,
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        makeJsonResponse({ detail: "Source 'src_alpha' is in 'repairing' state" }, 409),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({ detail: "Rebaseline fill rate below expectations" }, 422),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({ detail: "Live fetch failed during rebaseline" }, 502),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({ detail: "Sandbox unavailable" }, 503),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({ ...validResponse, run_id: "   " }, 200),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({ ...validResponse, archived_count: -1 }, 200),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({ ...validResponse, new_baseline_count: 1.5 }, 200),
+      )
+      .mockResolvedValueOnce(
+        makeJsonResponse({ ...validResponse, source: null }, 200),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(rebaselineSource("   ")).rejects.toThrow(/sourceId/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await expect(rebaselineSource("src_alpha")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 409,
+      isConflict: true,
+    });
+    await expect(rebaselineSource("src_alpha")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 422,
+      isConflict: false,
+    });
+    await expect(rebaselineSource("src_alpha")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 502,
+      isConflict: false,
+    });
+    await expect(rebaselineSource("src_alpha")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 503,
+      isConflict: false,
+    });
+
+    await expect(rebaselineSource("src_alpha")).rejects.toThrow(ApiError);
+    await expect(rebaselineSource("src_alpha")).rejects.toThrow(ApiError);
+    await expect(rebaselineSource("src_alpha")).rejects.toThrow(ApiError);
+    await expect(rebaselineSource("src_alpha")).rejects.toThrow(ApiError);
   });
 });

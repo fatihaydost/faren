@@ -77,12 +77,12 @@ def clamp_explorer_expectations(
     if sample_count == 0:
         min_records = 0 if can_be_empty else 1
     elif not can_be_empty:
+        # m11: never lock min_records near sample_count, or a 1-item dip reads as drift.
+        half_sample_cap = max(1, sample_count // 2)
         if proposed.min_records < 1:
-            min_records = max(1, sample_count // 2)
-        elif proposed.min_records > sample_count:
-            min_records = sample_count
+            min_records = half_sample_cap
         else:
-            min_records = proposed.min_records
+            min_records = min(proposed.min_records, half_sample_cap)
     else:
         min_records = min(max(proposed.min_records, 0), sample_count)
 

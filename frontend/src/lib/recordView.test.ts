@@ -24,12 +24,14 @@ import {
   getGraduationBadgeLabelTr,
   getHealthLabelTr,
   getIncidentReason,
+  getLatestActiveIncident,
   getRecordTitle,
   getRecordUrl,
   groupEventsByRun,
   isSafeHttpUrl as isSafeHttpUrlFromRecordView,
   localizeApiErrorDetailTr,
   parseBulkSummaryCounts,
+  parseManualRebaselineCounts,
 } from "./recordView";
 
 type SourceDetailDTO = components["schemas"]["SourceDetailDTO"];
@@ -173,6 +175,30 @@ describe("format utilities", () => {
 
       for (const value of unsafeValues) {
         expect(isSafeHttpUrl(value)).toBe(false);
+      }
+    });
+
+    it("rejects URLs containing userinfo (including bare @ authority) while allowing @ in path, query, or fragment (n4)", () => {
+      const userinfoUrls = [
+        "https://user:pass@example.com/a",
+        "https://user@example.com/a",
+        "https://:pass@example.com/a",
+        "https://@example.com/a",
+        "http://@127.0.0.1:8765/announcements",
+        "https://evil.com\\@example.com/a",
+      ];
+      for (const url of userinfoUrls) {
+        expect(isSafeHttpUrl(url), `expected false for ${url}`).toBe(false);
+      }
+
+      const safeAtUrls = [
+        "https://example.com/path?email=a@b.com",
+        "https://example.com/@bolum/duyurular?q=a@b.com#ref@1",
+        "https://example.com?email=a@b.com",
+        "https://example.com#section@2",
+      ];
+      for (const url of safeAtUrls) {
+        expect(isSafeHttpUrl(url), `expected true for ${url}`).toBe(true);
       }
     });
   });
@@ -1706,6 +1732,196 @@ describe("M3 Turkish formatting helpers (D1, D2)", () => {
       expect(actual).toBe(expected);
       expect(actual).not.toMatch(
         /\b(Brief|Analyst|Scheduler|Alert|ChangeEvent|batch run|not found|rad_|brf_|evt_|alt_|fbk_|src_)\b/i,
+      );
+    }
+  });
+});
+
+describe("M4a Slice 1 manual_rebaseline exclusion (C9) and Turkish error localization", () => {
+  it("excludes manual_rebaseline incident events from getLatestActiveIncident, deriveLatestRunDiffs, and deriveSourceOperationalState (C9)", () => {
+    const oldKdTs = "2026-12-10T09:00:00.000000Z";
+    const rebaselineTs = "2026-12-10T10:30:00.000000Z";
+
+    const rebaselineEvent = makeChangeEvent({
+      event_id: "evt_rebaseline",
+      run_id: "run_rebaseline",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: {
+        reason: "manual_rebaseline",
+        archived_count: 6,
+        new_baseline_count: 8,
+      },
+      quarantined: false,
+      created_at: rebaselineTs,
+    });
+    const priorKeyDriftEvent = makeChangeEvent({
+      event_id: "evt_old_kd",
+      run_id: "run_old_kd",
+      record_key: null,
+      kind: "incident",
+      changed_fields: [],
+      before: null,
+      after: { reason: "key_drift", churn_ratio: 1.0 },
+      quarantined: true,
+      created_at: oldKdTs,
+    });
+
+    expect(getIncidentReason(rebaselineEvent)).toBe("manual_rebaseline");
+    expect(parseManualRebaselineCounts(rebaselineEvent)).toEqual({
+      archivedCount: 6,
+      newBaselineCount: 8,
+    });
+    expect(
+      parseManualRebaselineCounts(
+        makeChangeEvent({
+          kind: "incident",
+          after: { reason: "manual_rebaseline", archived_count: -2, new_baseline_count: "bad" },
+        }),
+      ),
+    ).toEqual({
+      archivedCount: 0,
+      newBaselineCount: 0,
+    });
+
+    // Freshly rebaselined source MUST derive healthy and never treat manual_rebaseline as active incident
+    const healthyAfterRebaseline = makeSourceDetail({
+      health_state: "healthy",
+      is_stale: false,
+      baseline_established: true,
+      active_record_count: 8,
+      consecutive_suspect_runs: 0,
+      last_run_at: rebaselineTs,
+      last_healthy_at: rebaselineTs,
+      last_run_status: "ok",
+      last_error_message: null,
+    });
+
+    expect(
+      getLatestActiveIncident([rebaselineEvent, priorKeyDriftEvent], rebaselineTs),
+    ).toBeNull();
+    expect(getLatestActiveIncident([rebaselineEvent], null)).toBeNull();
+
+    const diffs = deriveLatestRunDiffs(
+      [rebaselineEvent, priorKeyDriftEvent],
+      rebaselineTs,
+    );
+    expect(diffs.latestIncident?.event_id).toBe("evt_old_kd");
+    expect(diffs.latestIncidentFromLatestRun).toBe(false);
+
+    const healthyState = deriveSourceOperationalState(
+      healthyAfterRebaseline,
+      [rebaselineEvent, priorKeyDriftEvent],
+      "connected",
+    );
+    expect(healthyState.kind).toBe("healthy");
+    expect(healthyState.sourceState).toBe("healthy");
+    expect(healthyState.incident).toBeNull();
+
+    // Even if a source later enters needs_attention with only a manual_rebaseline event present,
+    // manual_rebaseline is NEVER selected as active incident or classified as unknown/key_drift.
+    const laterAttentionDetail = makeSourceDetail({
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 3,
+      last_run_at: "2026-12-10T11:30:00.000000Z",
+      last_healthy_at: rebaselineTs,
+      last_run_status: "needs_attention",
+      last_error_message: "zero_records_not_allowed",
+    });
+
+    const laterAttentionState = deriveSourceOperationalState(
+      laterAttentionDetail,
+      [rebaselineEvent],
+      "connected",
+    );
+    expect(laterAttentionState.kind).toBe("consecutive_suspect_escalation");
+    expect(laterAttentionState.incident?.event).toBeNull();
+    expect(laterAttentionState.incident?.reason).toBe(
+      "consecutive_suspect_escalation",
+    );
+  });
+
+  it("localizes manual rebaseline 502, 422, 409, and 503 backend errors into calm Turkish without leaking English", () => {
+    const cases: Array<[number | null, string, string]> = [
+      [
+        502,
+        "ConnectTimeout: 127.0.0.1:8765 timed out",
+        "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.",
+      ],
+      [
+        502,
+        "Live fetch failed during rebaseline for source 'src_1'",
+        "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.",
+      ],
+      [
+        422,
+        "Rebaseline extracted 0 records and source does not allow empty results",
+        "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.",
+      ],
+      [
+        422,
+        "Rebaseline extracted 1 record(s), below expectations.min_records (3)",
+        "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.",
+      ],
+      [
+        422,
+        "Rebaseline fill rate (0.500) is below expectations.min_fill_rate (0.800)",
+        "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.",
+      ],
+      [
+        422,
+        "Validation failed: missing required field 'title'",
+        "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.",
+      ],
+      [
+        422,
+        "Extractor failed with status=extract_error",
+        "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.",
+      ],
+      [
+        409,
+        "Source 'src_1' is in 'exploring' state and cannot be rebaselined",
+        "Kaynak inceleme aşamasındayken başlangıç listesi yenilenemez.",
+      ],
+      [
+        409,
+        "Source 'src_1' is in 'confirmed_drift' state and cannot be rebaselined while repair is active",
+        "Otomatik onarım sürerken başlangıç listesi yenilenemez; işlem tamamlanınca yeniden deneyin.",
+      ],
+      [
+        409,
+        "Source 'src_1' is in 'repairing' state and cannot be rebaselined while repair is active",
+        "Otomatik onarım sürerken başlangıç listesi yenilenemez; işlem tamamlanınca yeniden deneyin.",
+      ],
+      [
+        409,
+        "A run is already in progress for source 'src_1'",
+        "Bu kaynak için kontrol zaten sürüyor.",
+      ],
+      [
+        503,
+        "sandbox_unavailable: Docker daemon offline",
+        "Çıkarıcı ortamı şu anda kullanılamıyor; mevcut kayıtlar korundu.",
+      ],
+      [
+        503,
+        "Sandbox runner is not configured or unavailable",
+        "Çıkarıcı ortamı şu anda kullanılamıyor; mevcut kayıtlar korundu.",
+      ],
+    ];
+
+    for (const [status, detail, expected] of cases) {
+      const actual = localizeApiErrorDetailTr(
+        status,
+        detail,
+        "Başlangıç listesi yenilenemedi.",
+      );
+      expect(actual).toBe(expected);
+      expect(actual).not.toMatch(
+        /\b(rebaseline|confirmed_drift|repairing|exploring|sandbox|fill_rate|min_records|src_|Validation|Extractor|ConnectTimeout)\b/i,
       );
     }
   });

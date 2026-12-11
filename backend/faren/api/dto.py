@@ -436,6 +436,42 @@ class RunTriggerResponse(BaseModel):
         return _reject_bool_and_non_finite(value)
 
 
+class SourceRebaselineRequest(BaseModel):
+    """Request payload for ``POST /api/sources/{source_id}/rebaseline``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    confirm: Literal[True]
+
+    @field_validator("confirm", mode="before")
+    @classmethod
+    def _require_strict_true(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("confirm must be boolean true")
+        return value
+
+
+class SourceRebaselineResponse(BaseModel):
+    """Result payload returned by ``POST /api/sources/{source_id}/rebaseline``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: SourceDetailDTO
+    run_id: str = Field(..., min_length=1)
+    archived_count: int = Field(..., ge=0)
+    new_baseline_count: int = Field(..., ge=0)
+
+    @field_validator("run_id")
+    @classmethod
+    def _validate_run_id(cls, value: str) -> str:
+        return _require_non_blank(value, "run_id")
+
+    @field_validator("archived_count", "new_baseline_count", mode="before")
+    @classmethod
+    def _validate_counts(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
 class ExploreCandidateSpecSummaryDTO(BaseModel):
     """Candidate SourceSpec summary shown during preview approval (omits raw extractor source)."""
 
@@ -1196,6 +1232,8 @@ __all__ = [
     "RunTriggerResponse",
     "SandboxImagePinSource",
     "SourceDetailDTO",
+    "SourceRebaselineRequest",
+    "SourceRebaselineResponse",
     "SourceScheduleUpdateRequest",
     "SourceSummaryDTO",
 ]

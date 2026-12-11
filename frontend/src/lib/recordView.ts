@@ -95,7 +95,18 @@ export interface RunEventGroup {
 export type IncidentReason =
   | "key_drift"
   | "consecutive_suspect_escalation"
+  | "manual_rebaseline"
   | "unknown";
+
+export type ActiveIncidentReason = Exclude<
+  IncidentReason,
+  "manual_rebaseline"
+>;
+
+export interface ManualRebaselineCounts {
+  readonly archivedCount: number;
+  readonly newBaselineCount: number;
+}
 
 export interface BulkSummaryCounts {
   readonly newCount: number;
@@ -114,7 +125,7 @@ export interface RunFailureInfo {
 
 export interface OperationalIncidentInfo {
   readonly event: ChangeEventDTO | null;
-  readonly reason: IncidentReason;
+  readonly reason: ActiveIncidentReason;
 }
 
 export type SourceStateKind =
@@ -365,7 +376,55 @@ export function getIncidentReason(event: ChangeEventDTO): IncidentReason {
   if (rawReason === "consecutive_suspect_escalation") {
     return "consecutive_suspect_escalation";
   }
+  if (rawReason === "manual_rebaseline") {
+    return "manual_rebaseline";
+  }
   return "unknown";
+}
+
+/**
+ * Extracts validated archived/new counts from a manual_rebaseline audit event.
+ */
+export function parseManualRebaselineCounts(
+  event: ChangeEventDTO,
+): ManualRebaselineCounts {
+  const rawArchived = event.after?.["archived_count"];
+  const rawNewBaseline = event.after?.["new_baseline_count"];
+
+  return {
+    archivedCount: isNonNegativeSafeInt(rawArchived) ? rawArchived : 0,
+    newBaselineCount: isNonNegativeSafeInt(rawNewBaseline) ? rawNewBaseline : 0,
+  };
+}
+
+/**
+ * Returns the newest operational incident event created at or after lastHealthyAt,
+ * explicitly excluding non-actionable manual_rebaseline audit rows (C9).
+ */
+export function getLatestActiveIncident(
+  events: readonly ChangeEventDTO[],
+  lastHealthyAt: string | null | undefined,
+): ChangeEventDTO | null {
+  const groups = groupEventsByRun(events);
+  for (const group of groups) {
+    for (const event of group.events) {
+      if (
+        event.kind !== "incident" ||
+        getIncidentReason(event) === "manual_rebaseline"
+      ) {
+        continue;
+      }
+      if (
+        lastHealthyAt === null ||
+        lastHealthyAt === undefined ||
+        compareTimestampsDesc(event.created_at, lastHealthyAt) <= 0
+      ) {
+        return event;
+      }
+      return null;
+    }
+  }
+  return null;
 }
 
 /**
@@ -432,7 +491,11 @@ export function deriveLatestRunDiffs(
 
   for (const group of groups) {
     for (const event of group.events) {
-      if (latestIncident === null && event.kind === "incident") {
+      if (
+        latestIncident === null &&
+        event.kind === "incident" &&
+        getIncidentReason(event) !== "manual_rebaseline"
+      ) {
         latestIncident = event;
       }
       if (latestBulkSummary === null && event.kind === "bulk_summary") {
@@ -712,17 +775,12 @@ export function deriveSourceOperationalState(
 
   switch (detail.health_state) {
     case "needs_attention": {
-      const candidateIncident = latestRunDiffs.latestIncident;
-      const activeIncident =
-        candidateIncident !== null &&
-        (lastHealthyAt === null ||
-          compareTimestampsDesc(candidateIncident.created_at, lastHealthyAt) <=
-            0)
-          ? candidateIncident
-          : null;
-      const reason: IncidentReason =
-        activeIncident !== null
-          ? getIncidentReason(activeIncident)
+      const activeIncident = getLatestActiveIncident(events, lastHealthyAt);
+      const activeReason =
+        activeIncident !== null ? getIncidentReason(activeIncident) : null;
+      const reason: ActiveIncidentReason =
+        activeReason !== null && activeReason !== "manual_rebaseline"
+          ? activeReason
           : isKeyDriftErrorMessage(lastErrorMessage)
             ? "key_drift"
             : "consecutive_suspect_escalation";
@@ -1001,6 +1059,10 @@ export function localizeApiErrorDetailTr(
   detail: string | null | undefined,
   fallback: string,
 ): string {
+  if (status === 502) {
+    return "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.";
+  }
+
   const normalized =
     typeof detail === "string"
       ? detail
@@ -1010,6 +1072,9 @@ export function localizeApiErrorDetailTr(
       : "";
 
   if (normalized.length > 0) {
+    if (/live fetch failed during rebaseline|fetch failed during rebaseline/i.test(normalized)) {
+      return "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.";
+    }
     if (/radar batch run is already in progress/i.test(normalized)) {
       return "Bu radar için kontrol zaten sürüyor.";
     }
@@ -1028,6 +1093,36 @@ export function localizeApiErrorDetailTr(
     }
     if (/run is already in progress/i.test(normalized)) {
       return "Bu kaynak için kontrol zaten sürüyor.";
+    }
+    if (
+      /is in ['"]exploring['"] state.*rebaseline|exploring.*cannot be rebaselined/i.test(
+        normalized,
+      )
+    ) {
+      return "Kaynak inceleme aşamasındayken başlangıç listesi yenilenemez.";
+    }
+    if (
+      /confirmed_drift|repairing|cannot be rebaselined while repair is active/i.test(
+        normalized,
+      )
+    ) {
+      return "Otomatik onarım sürerken başlangıç listesi yenilenemez; işlem tamamlanınca yeniden deneyin.";
+    }
+    if (/has no active sourcespec.*rebaseline/i.test(normalized)) {
+      return "Aktif çıkarıcı tanımı olmayan kaynakta başlangıç listesi yenilenemez.";
+    }
+    if (/active spec changed during rebaseline/i.test(normalized)) {
+      return "İşlem sırasında kaynak yapısı güncellendi; sayfayı yenileyip tekrar deneyin.";
+    }
+    if (/cannot be rebaselined/i.test(normalized)) {
+      return "Kaynak şu anki durumunda yeniden başlangıç noktası olarak kaydedilemez.";
+    }
+    if (
+      /\b(?:rebaseline\b.*\b(?:validation|extracted|fill rate|min_records|min_fill_rate)|min_fill_rate|min_records|fill[_ ]rate|validation failed|extractor_error|extract_error|extractor failed|invalid_output|nonzero_exit|does not allow empty)\b/i.test(
+        normalized,
+      )
+    ) {
+      return "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.";
     }
     if (/radar not found/i.test(normalized)) {
       return "Seçili radar bulunamadı.";
@@ -1054,8 +1149,8 @@ export function localizeApiErrorDetailTr(
     ) {
       return "Yerel servis henüz hazır değil; biraz sonra yeniden deneyin.";
     }
-    if (/\bsandbox\b/i.test(normalized)) {
-      return "Çıkarıcı ortamı şu anda kullanılamıyor.";
+    if (/\bsandbox\b|sandbox_unavailable/i.test(normalized)) {
+      return "Çıkarıcı ortamı şu anda kullanılamıyor; mevcut kayıtlar korundu.";
     }
     if (/failed to fetch|networkerror|load failed/i.test(normalized)) {
       return "Yerel sunucuya ulaşılamadı; bağlantıyı kontrol edin.";
