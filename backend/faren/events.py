@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+import sqlite3
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Protocol, runtime_checkable
 
@@ -19,6 +20,7 @@ from pydantic import (
 
 from faren.ids import _DEFAULT_ULID, ULID_LENGTH, ULID_PATTERN, is_valid_ulid, new_ulid
 from faren.radar.models import GraduationState, HealthState, RunStatus, RunTriggerKind
+from faren.sources.models import SpecAuthor
 from faren.time import UtcDatetime, validate_utc_datetime
 
 _EPOCH: datetime = datetime(1970, 1, 1, tzinfo=UTC)
@@ -35,6 +37,7 @@ SSEEventType = Literal[
     "repair.started",
     "repair.completed",
     "analyst.completed",
+    "spec.updated",
     "run.finished",
 ]
 RepairTriggerEventReason = Literal["extract_error", "empty_drift", "key_drift", "manual"]
@@ -334,6 +337,29 @@ class AnalystCompletedPayload(BaseModel):
         return _reject_bool_and_non_finite(value)
 
 
+class SpecUpdatedPayload(BaseModel):
+    """Typed payload for ``spec.updated`` SSE events (manual edit / rollback, M5 S4/r1)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    from_version: int = Field(..., ge=1)
+    to_version: int = Field(..., ge=2)
+    author: SpecAuthor
+    rolled_back_to_version: int | None = Field(default=None, ge=1)
+    summary: str = Field(..., min_length=1, max_length=500)
+    health_state: HealthState
+
+    @field_validator("summary")
+    @classmethod
+    def _validate_summary(cls, value: str) -> str:
+        return _require_non_blank(value, "summary")
+
+    @field_validator("from_version", "to_version", "rolled_back_to_version", mode="before")
+    @classmethod
+    def _validate_versions(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
 class RunFinishedPayload(BaseModel):
     """Typed payload for ``run.finished`` SSE events."""
 
@@ -512,6 +538,13 @@ class AnalystCompletedEvent(_BaseSSEEvent):
         return self
 
 
+class SpecUpdatedEvent(_SourceSSEEvent):
+    """Typed ``spec.updated`` SSE event envelope (manual edit or rollback)."""
+
+    type: Literal["spec.updated"] = "spec.updated"
+    payload: SpecUpdatedPayload
+
+
 class RunFinishedEvent(_DomainSSEEvent):
     """Typed ``run.finished`` SSE event envelope."""
 
@@ -531,6 +564,7 @@ SSEEvent = Annotated[
     | RepairStartedEvent
     | RepairCompletedEvent
     | AnalystCompletedEvent
+    | SpecUpdatedEvent
     | RunFinishedEvent,
     Field(discriminator="type"),
 ]
@@ -880,6 +914,73 @@ def make_analyst_completed_event(
     )
 
 
+def make_spec_updated_event(
+    source_id: str,
+    *,
+    from_version: int,
+    to_version: int,
+    author: SpecAuthor,
+    summary: str,
+    health_state: HealthState,
+    rolled_back_to_version: int | None = None,
+    run_id: str | None = None,
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> SpecUpdatedEvent:
+    """Build a typed ``spec.updated`` SSE event envelope (M5 S4/r1)."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return SpecUpdatedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=SpecUpdatedPayload(
+            from_version=from_version,
+            to_version=to_version,
+            author=author,
+            rolled_back_to_version=rolled_back_to_version,
+            summary=summary,
+            health_state=health_state,
+        ),
+    )
+
+
+def persist_sse_event_in_tx(
+    conn: sqlite3.Connection,
+    event: SSEEvent,
+    *,
+    secrets: Sequence[str] = (),
+) -> bool:
+    """Persist any non-heartbeat ``SSEEvent`` into ``run_events`` inside the caller's tx (M5 C6).
+
+    Returns True when a row was inserted, or False for ephemeral ``system.heartbeat`` events.
+    Uses the exact same ULID ``event_id`` published post-commit on SSE.
+    """
+    if isinstance(event, SystemHeartbeatEvent):
+        return False
+    source_id = event.source_id
+    radar_id = event.radar_id
+    if source_id is None and radar_id is None:
+        return False
+
+    from faren.storage.repositories import RunEventRepository
+
+    RunEventRepository.insert(
+        conn,
+        event_id=event.event_id,
+        source_id=source_id,
+        radar_id=radar_id,
+        run_id=event.run_id,
+        event_type=event.type,
+        payload=event.payload.model_dump(mode="json"),
+        created_at=event.ts,
+        secrets=secrets,
+    )
+    return True
+
+
 def make_run_finished_event(
     source_id: str,
     run_id: str,
@@ -947,6 +1048,8 @@ __all__ = [
     "RunTriggerKind",
     "SSEEvent",
     "SSEEventType",
+    "SpecUpdatedEvent",
+    "SpecUpdatedPayload",
     "SystemHeartbeatEvent",
     "make_analyst_completed_event",
     "make_diff_computed_event",
@@ -960,5 +1063,7 @@ __all__ = [
     "make_repair_started_event",
     "make_run_finished_event",
     "make_run_started_event",
+    "make_spec_updated_event",
     "parse_sse_event",
+    "persist_sse_event_in_tx",
 ]

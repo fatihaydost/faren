@@ -34,6 +34,8 @@ from faren.events import (
     RunStartedEvent,
     RunStartedPayload,
     RunTriggerKind,
+    SpecUpdatedEvent,
+    SpecUpdatedPayload,
     SSEEvent,
     SSEEventType,
     SystemHeartbeatEvent,
@@ -49,7 +51,9 @@ from faren.events import (
     make_repair_started_event,
     make_run_finished_event,
     make_run_started_event,
+    make_spec_updated_event,
     parse_sse_event,
+    persist_sse_event_in_tx,
 )
 from faren.ids import (
     CROCKFORD_BASE32_ALPHABET,
@@ -100,6 +104,8 @@ __all__ = [
     "RunTriggerKind",
     "SSEEvent",
     "SSEEventType",
+    "SpecUpdatedEvent",
+    "SpecUpdatedPayload",
     "SystemHeartbeatEvent",
     "is_valid_ulid",
     "make_analyst_completed_event",
@@ -114,6 +120,8 @@ __all__ = [
     "make_repair_started_event",
     "make_run_finished_event",
     "make_run_started_event",
+    "make_spec_updated_event",
     "new_ulid",
     "parse_sse_event",
+    "persist_sse_event_in_tx",
 ]
