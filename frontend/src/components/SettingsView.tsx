@@ -54,13 +54,13 @@ const ROLE_ORDER: readonly RoleName[] = [
 function getRoleLabel(role: RoleName, locale: Locale): string {
   switch (role) {
     case "explorer":
-      return locale === "en" ? "Explorer" : "Keşif";
+      return locale === "en" ? "Discovery" : "Keşif";
     case "canary":
-      return locale === "en" ? "Canary" : "Doğrulayıcı";
+      return locale === "en" ? "Verification" : "Doğrulama";
     case "repairer":
-      return locale === "en" ? "Repairer" : "Onarıcı";
+      return locale === "en" ? "Auto-repair" : "Otomatik onarım";
     case "analyst":
-      return locale === "en" ? "Analyst" : "Özetleyici";
+      return locale === "en" ? "Summaries" : "Özetleme";
   }
 }
 
@@ -885,7 +885,9 @@ export function SettingsView({ now }: SettingsViewProps) {
                       {tx("$0 otomatik oran (30g)", "$0 steady-state ratio (30d)")}
                     </span>
                     <strong className="xray-kpi-value num">
-                      %{Math.round(workspaceUsage.steady_state_zero_cost_ratio * 100)}
+                      {locale === "en"
+                        ? `${Math.round(workspaceUsage.steady_state_zero_cost_ratio * 100)}%`
+                        : `%${Math.round(workspaceUsage.steady_state_zero_cost_ratio * 100)}`}
                     </strong>
                   </div>
                 </div>

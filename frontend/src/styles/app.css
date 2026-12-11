@@ -3981,6 +3981,8 @@
   border-bottom: 1px solid var(--border);
   background: var(--bg);
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
   flex-shrink: 0;
 }
 

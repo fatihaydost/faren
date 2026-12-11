@@ -107,7 +107,7 @@ function extractEventMetaSummary(
     } else if (status === "extract_error") {
       parts.push(locale === "en" ? "Extract error" : "Çıkarma hatası");
     } else if (status === "quarantined") {
-      parts.push(locale === "en" ? "Quarantined" : "Karantinada");
+      parts.push(locale === "en" ? "Held for review" : "Beklemeye alındı");
     } else if (status === "needs_attention") {
       parts.push(locale === "en" ? "Needs attention" : "İlgilenmeniz gerekiyor");
     } else if (status === "sandbox_unavailable") {
