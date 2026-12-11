@@ -9,6 +9,8 @@ import {
   formatRelativeSchedule,
   formatScheduleInterval,
 } from "../lib/recordView";
+import { type Locale, tx, useLocale } from "../i18n";
+import { formatCount } from "../lib/format";
 import {
   AlertOctagonIcon,
   AlertTriangleIcon,
@@ -45,10 +47,6 @@ const SCHEDULE_INTERVAL_PRESETS: readonly number[] = [
   300, 900, 1800, 3600, 10800, 21600, 43200, 86400,
 ];
 
-const TR_INT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
-
 function invokeCallbackSafely(result: void | Promise<unknown>): void {
   if (result !== undefined && typeof result.then === "function") {
     void result.catch(() => undefined);
@@ -70,13 +68,14 @@ function buildIntervalOptions(currentInterval: number): readonly number[] {
 function renderScheduleStatus(
   source: ScheduleBarSource,
   isParentRadarPaused: boolean,
+  locale: Locale,
   now?: Date,
 ): ReactNode {
   if (source.health_state === "needs_attention") {
     return (
       <span className="schedule-status schedule-status--bad">
         <AlertOctagonIcon />
-        <span>Dikkat gerekiyor</span>
+        <span>{tx("Dikkat gerekiyor", "Needs attention", locale)}</span>
       </span>
     );
   }
@@ -85,7 +84,7 @@ function renderScheduleStatus(
     return (
       <span className="schedule-status schedule-status--muted">
         <ClockIcon />
-        <span>Otomatik kontrol kapalı</span>
+        <span>{tx("Otomatik kontrol kapalı", "Automatic checks off", locale)}</span>
       </span>
     );
   }
@@ -94,7 +93,7 @@ function renderScheduleStatus(
     return (
       <span className="schedule-status schedule-status--muted">
         <PauseIcon />
-        <span>Duraklatıldı</span>
+        <span>{tx("Duraklatıldı", "Paused", locale)}</span>
       </span>
     );
   }
@@ -103,19 +102,27 @@ function renderScheduleStatus(
     return (
       <span className="schedule-status schedule-status--muted">
         <ClockIcon />
-        <span>İnceleme bekleniyor</span>
+        <span>{tx("İnceleme bekleniyor", "Waiting for review", locale)}</span>
       </span>
     );
   }
 
-  const relativeText = formatRelativeSchedule(source.next_run_at, now);
+  const relativeText = formatRelativeSchedule(source.next_run_at, now, locale);
   return (
     <span className="schedule-status num">
       <ClockIcon />
       <span>
         {relativeText !== "—"
-          ? `Sonraki kontrol: ${relativeText}`
-          : "Sonraki kontrol planlanıyor"}
+          ? tx(
+              `Sonraki kontrol: ${relativeText}`,
+              `Next check: ${relativeText}`,
+              locale,
+            )
+          : tx(
+              "Sonraki kontrol planlanıyor",
+              "Scheduling next check",
+              locale,
+            )}
       </span>
     </span>
   );
@@ -129,6 +136,7 @@ export function ScheduleBar({
   onUpdateSchedule,
   now,
 }: ScheduleBarProps) {
+  const { locale, tx: t } = useLocale();
   const enabledInputId = useId();
   const intervalSelectId = useId();
   const notifyGoneInputId = useId();
@@ -152,7 +160,7 @@ export function ScheduleBar({
   return (
     <section
       className="schedule-bar"
-      aria-label="Zamanlama ve radar ayarları"
+      aria-label={t("Zamanlama ve radar ayarları", "Schedule and radar settings")}
       data-source-id={source.source_id}
     >
       <div className="schedule-controls">
@@ -171,12 +179,12 @@ export function ScheduleBar({
               );
             }}
           />
-          <span>Otomatik kontrol</span>
+          <span>{t("Otomatik kontrol", "Automatic checks")}</span>
         </label>
 
         <div className="schedule-field">
           <label className="schedule-label" htmlFor={intervalSelectId}>
-            Kontrol aralığı
+            {t("Kontrol aralığı", "Check interval")}
           </label>
           <select
             id={intervalSelectId}
@@ -198,7 +206,10 @@ export function ScheduleBar({
           >
             {intervalOptions.map((seconds) => (
               <option key={seconds} value={String(seconds)}>
-                Her {formatScheduleInterval(seconds)}
+                {t(
+                  `Her ${formatScheduleInterval(seconds, locale)}`,
+                  `Every ${formatScheduleInterval(seconds, locale)}`,
+                )}
               </option>
             ))}
           </select>
@@ -219,7 +230,7 @@ export function ScheduleBar({
               );
             }}
           />
-          <span>Kalkan kayıtları bildir</span>
+          <span>{t("Kalkan kayıtları bildir", "Notify when records disappear")}</span>
         </label>
 
         <div className="schedule-field">
@@ -241,9 +252,9 @@ export function ScheduleBar({
               );
             }}
           >
-            <option value="">Bağımsız kaynak</option>
+            <option value="">{t("Bağımsız kaynak", "No radar")}</option>
             {hasUnlistedRadar && source.radar_id !== null && source.radar_id !== undefined ? (
-              <option value={source.radar_id}>Seçili radar</option>
+              <option value={source.radar_id}>{t("Seçili radar", "Selected radar")}</option>
             ) : null}
             {radars.map((radar) => (
               <option key={radar.radar_id} value={radar.radar_id}>
@@ -255,22 +266,23 @@ export function ScheduleBar({
       </div>
 
       <div className="schedule-meta">
-        {renderScheduleStatus(source, isParentRadarPaused, now)}
+        {renderScheduleStatus(source, isParentRadarPaused, locale, now)}
 
         {source.consecutive_fetch_errors > 0 ? (
           <span className="schedule-backoff num" data-backoff="true">
             <AlertTriangleIcon />
             <span>
-              Gecikmeli yeniden deneme (
-              {TR_INT_FORMATTER.format(source.consecutive_fetch_errors)} erişim
-              hatası)
+              {t(
+                `Gecikmeli yeniden deneme (${formatCount(source.consecutive_fetch_errors, locale)} erişim hatası)`,
+                `Retrying later (${formatCount(source.consecutive_fetch_errors, locale)} failed ${source.consecutive_fetch_errors === 1 ? "check" : "checks"})`,
+              )}
             </span>
           </span>
         ) : null}
 
         {busy ? (
           <span className="schedule-saving" role="status" aria-live="polite">
-            Kaydediliyor…
+            {t("Kaydediliyor…", "Saving…")}
           </span>
         ) : null}
       </div>

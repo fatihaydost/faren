@@ -44,6 +44,8 @@ import {
   formatRepairErrorMessage as formatScopedRepairError,
   localizeApiErrorDetailTr,
 } from "../lib/recordView";
+import { formatCount } from "../lib/format";
+import { tx } from "../i18n";
 
 export const DEFAULT_EVENTS_URL = "/api/events";
 export const DEFAULT_INVALIDATION_DEBOUNCE_MS = 80;
@@ -51,20 +53,39 @@ export const DEFAULT_RECORDS_PAGE_LIMIT = 50;
 export const DEFAULT_EVENTS_PAGE_LIMIT = 50;
 export const MAX_PAGINATION_WINDOW_LIMIT = 200;
 export const RUN_CONFLICT_NOTICE_TR = "Kontrol zaten sürüyor";
+export const RUN_CONFLICT_NOTICE_EN =
+  "A check is already running";
 
-const FALLBACK_LOAD_ERROR_TR = "Veriler yüklenirken bir hata oluştu";
-const FALLBACK_RUN_ERROR_TR = "Kontrol başlatılamadı";
-const FALLBACK_EXPLORE_ACTION_ERROR_TR = "İnceleme işlemi tamamlanamadı";
-const FALLBACK_REBASELINE_ERROR_TR =
-  "Başlangıç listesi yenilenemedi; mevcut kayıtlar korundu.";
-const FALLBACK_REPAIR_ERROR_TR =
-  "Otomatik onarım başlatılamadı; mevcut kayıtlar korundu.";
-const REPAIR_STARTED_NOTICE_TR =
-  "Otomatik onarım sıraya alındı; sonuç canlı olarak güncellenecek.";
-
-const TR_COUNT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
+const fallbackLoadError = (): string =>
+  tx(
+    "Veriler yüklenirken bir hata oluştu",
+    "Something went wrong while loading data",
+  );
+const fallbackRunError = (): string =>
+  tx(
+    "Kontrol başlatılamadı",
+    "Couldn't start the check",
+  );
+const fallbackExploreActionError = (): string =>
+  tx(
+    "İnceleme işlemi tamamlanamadı",
+    "Couldn't finish the page review step",
+  );
+const fallbackRebaselineError = (): string =>
+  tx(
+    "Başlangıç listesi yenilenemedi; mevcut kayıtlar korundu.",
+    "Couldn't reset the starting list; existing records were kept.",
+  );
+const fallbackRepairError = (): string =>
+  tx(
+    "Otomatik onarım başlatılamadı; mevcut kayıtlar korundu.",
+    "Couldn't start the automatic fix; existing records were kept.",
+  );
+const repairStartedNotice = (): string =>
+  tx(
+    "Otomatik onarım sıraya alındı; sonuç canlı olarak güncellenecek.",
+    "Automatic fix queued; the result will update live.",
+  );
 
 export interface SourceMonitorClient {
   readonly fetchSources: typeof fetchSources;
@@ -210,17 +231,17 @@ function formatRebaselineErrorMessage(error: unknown): string {
     return formatScopedRebaselineError(
       error.status,
       error.detail,
-      FALLBACK_REBASELINE_ERROR_TR,
+      fallbackRebaselineError(),
     );
   }
   if (error instanceof Error) {
     return formatScopedRebaselineError(
       null,
       error.message,
-      FALLBACK_REBASELINE_ERROR_TR,
+      fallbackRebaselineError(),
     );
   }
-  return FALLBACK_REBASELINE_ERROR_TR;
+  return fallbackRebaselineError();
 }
 
 function formatRepairErrorMessage(error: unknown): string {
@@ -228,17 +249,17 @@ function formatRepairErrorMessage(error: unknown): string {
     return formatScopedRepairError(
       error.status,
       error.detail,
-      FALLBACK_REPAIR_ERROR_TR,
+      fallbackRepairError(),
     );
   }
   if (error instanceof Error) {
     return formatScopedRepairError(
       null,
       error.message,
-      FALLBACK_REPAIR_ERROR_TR,
+      fallbackRepairError(),
     );
   }
-  return FALLBACK_REPAIR_ERROR_TR;
+  return fallbackRepairError();
 }
 
 function normalizeDebounceMs(value: number | undefined): number {
@@ -796,7 +817,7 @@ export function useSourceMonitor(
         return;
       }
       lastErrorFromSourcesOnlyRef.current = true;
-      setError(formatErrorMessage(err, FALLBACK_LOAD_ERROR_TR));
+      setError(formatErrorMessage(err, fallbackLoadError()));
     } finally {
       if (sourcesControllerRef.current === controller) {
         sourcesControllerRef.current = null;
@@ -963,7 +984,7 @@ export function useSourceMonitor(
             return;
           }
           setError(
-            formatErrorMessage(sourcesRes.reason, FALLBACK_LOAD_ERROR_TR),
+            formatErrorMessage(sourcesRes.reason, fallbackLoadError()),
           );
           return;
         }
@@ -984,7 +1005,7 @@ export function useSourceMonitor(
           if (detailRes.status === "rejected") {
             if (!isAbortError(detailRes.reason, controller.signal)) {
               setError(
-                formatErrorMessage(detailRes.reason, FALLBACK_LOAD_ERROR_TR),
+                formatErrorMessage(detailRes.reason, fallbackLoadError()),
               );
             }
             return;
@@ -992,7 +1013,7 @@ export function useSourceMonitor(
           if (recordsRes.status === "rejected") {
             if (!isAbortError(recordsRes.reason, controller.signal)) {
               setError(
-                formatErrorMessage(recordsRes.reason, FALLBACK_LOAD_ERROR_TR),
+                formatErrorMessage(recordsRes.reason, fallbackLoadError()),
               );
             }
             return;
@@ -1000,7 +1021,7 @@ export function useSourceMonitor(
           if (eventsRes.status === "rejected") {
             if (!isAbortError(eventsRes.reason, controller.signal)) {
               setError(
-                formatErrorMessage(eventsRes.reason, FALLBACK_LOAD_ERROR_TR),
+                formatErrorMessage(eventsRes.reason, fallbackLoadError()),
               );
             }
             return;
@@ -1066,7 +1087,7 @@ export function useSourceMonitor(
         if (isStale() || isAbortError(err, controller.signal)) {
           return;
         }
-        setError(formatErrorMessage(err, FALLBACK_LOAD_ERROR_TR));
+        setError(formatErrorMessage(err, fallbackLoadError()));
       } finally {
         if (sourceDataControllerRef.current === controller) {
           sourceDataControllerRef.current = null;
@@ -1146,7 +1167,7 @@ export function useSourceMonitor(
         if (isStale() || isAbortError(err, controller.signal)) {
           return;
         }
-        setError(formatErrorMessage(err, FALLBACK_LOAD_ERROR_TR));
+        setError(formatErrorMessage(err, fallbackLoadError()));
       } finally {
         if (sourceDataControllerRef.current === controller) {
           sourceDataControllerRef.current = null;
@@ -1511,9 +1532,9 @@ export function useSourceMonitor(
               ? localizeApiErrorDetailTr(
                   err.status,
                   err.detail,
-                  RUN_CONFLICT_NOTICE_TR,
+                  tx(RUN_CONFLICT_NOTICE_TR, RUN_CONFLICT_NOTICE_EN),
                 )
-              : RUN_CONFLICT_NOTICE_TR;
+              : tx(RUN_CONFLICT_NOTICE_TR, RUN_CONFLICT_NOTICE_EN);
           setRunNotice(notice);
           setError(null);
           await refreshAll();
@@ -1525,7 +1546,7 @@ export function useSourceMonitor(
 
       if (selectedSourceIdRef.current === targetSourceId) {
         setRunNotice(null);
-        setError(formatErrorMessage(err, FALLBACK_RUN_ERROR_TR));
+        setError(formatErrorMessage(err, fallbackRunError()));
       }
     } finally {
       runControllersRef.current.delete(controller);
@@ -1616,11 +1637,11 @@ export function useSourceMonitor(
           if (isStale() || isAbortError(fallbackErr, controller.signal)) {
             return;
           }
-          setError(formatErrorMessage(fallbackErr, FALLBACK_LOAD_ERROR_TR));
+          setError(formatErrorMessage(fallbackErr, fallbackLoadError()));
         }
         return;
       }
-      setError(formatErrorMessage(err, FALLBACK_LOAD_ERROR_TR));
+      setError(formatErrorMessage(err, fallbackLoadError()));
     } finally {
       if (recordsMoreControllerRef.current === controller) {
         recordsMoreControllerRef.current = null;
@@ -1712,11 +1733,11 @@ export function useSourceMonitor(
           if (isStale() || isAbortError(fallbackErr, controller.signal)) {
             return;
           }
-          setError(formatErrorMessage(fallbackErr, FALLBACK_LOAD_ERROR_TR));
+          setError(formatErrorMessage(fallbackErr, fallbackLoadError()));
         }
         return;
       }
-      setError(formatErrorMessage(err, FALLBACK_LOAD_ERROR_TR));
+      setError(formatErrorMessage(err, fallbackLoadError()));
     } finally {
       if (eventsMoreControllerRef.current === controller) {
         eventsMoreControllerRef.current = null;
@@ -1734,7 +1755,13 @@ export function useSourceMonitor(
         throw new DOMException("Component unmounted", "AbortError");
       }
       if (activeExploreMutationsRef.current > 0) {
-        throw new ApiError(409, "Başka bir inceleme işlemi sürüyor");
+        throw new ApiError(
+          409,
+          tx(
+            "Başka bir inceleme işlemi sürüyor",
+            "Another page review step is already running",
+          ),
+        );
       }
       const controller = beginExploreMutation();
       try {
@@ -1815,7 +1842,7 @@ export function useSourceMonitor(
           originSourceId !== null &&
           selectedSourceIdRef.current === originSourceId;
         if (stillOnOrigin) {
-          setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+          setError(formatErrorMessage(err, fallbackExploreActionError()));
           if (err instanceof ApiError && err.isConflict) {
             await refreshAll({ preserveError: true });
           }
@@ -1866,7 +1893,7 @@ export function useSourceMonitor(
           originSourceId !== null &&
           selectedSourceIdRef.current === originSourceId;
         if (stillOnOrigin) {
-          setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+          setError(formatErrorMessage(err, fallbackExploreActionError()));
           if (err instanceof ApiError && err.isConflict) {
             await refreshAll({ preserveError: true });
           }
@@ -1915,7 +1942,7 @@ export function useSourceMonitor(
           return null;
         }
         if (selectedSourceIdRef.current === sourceId) {
-          setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+          setError(formatErrorMessage(err, fallbackExploreActionError()));
           if (err instanceof ApiError && err.isConflict) {
             await refreshAll({ preserveError: true });
           }
@@ -1969,7 +1996,7 @@ export function useSourceMonitor(
           return false;
         }
         if (selectedSourceIdRef.current === sourceId) {
-          setError(formatErrorMessage(err, FALLBACK_EXPLORE_ACTION_ERROR_TR));
+          setError(formatErrorMessage(err, fallbackExploreActionError()));
         }
         return false;
       } finally {
@@ -2016,10 +2043,11 @@ export function useSourceMonitor(
           return null;
         }
 
-        const formattedCount = TR_COUNT_FORMATTER.format(
-          result.new_baseline_count,
+        const formattedCount = formatCount(result.new_baseline_count);
+        const successNotice = tx(
+          `Güncel liste yeni başlangıç noktası olarak kaydedildi (${formattedCount} kayıt)`,
+          `Current list saved as the new starting point (${formattedCount} ${result.new_baseline_count === 1 ? "record" : "records"})`,
         );
-        const successNotice = `Güncel liste yeni başlangıç noktası olarak kaydedildi (${formattedCount} kayıt)`;
 
         if (selectedSourceIdRef.current === trimmedId) {
           setDetail(result.source);
@@ -2092,7 +2120,7 @@ export function useSourceMonitor(
 
         if (selectedSourceIdRef.current === trimmedId) {
           setRepairError(null);
-          setRepairNotice(REPAIR_STARTED_NOTICE_TR);
+          setRepairNotice(repairStartedNotice());
           await refreshAll();
         } else {
           await refreshSourcesOnly();

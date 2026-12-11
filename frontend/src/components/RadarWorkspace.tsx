@@ -22,6 +22,8 @@ import {
   getHealthLabelTr,
   localizeApiErrorDetailTr,
 } from "../lib/recordView";
+import { type Locale, tx, useLocale } from "../i18n";
+import { formatCount } from "../lib/format";
 import { BriefCard } from "./BriefCard";
 import {
   AlertOctagonIcon,
@@ -79,10 +81,6 @@ const MAX_RADAR_NAME_LENGTH = 120;
 const MAX_RADAR_DESCRIPTION_LENGTH = 500;
 const MAX_ERROR_MESSAGE_LENGTH = 240;
 
-const TR_INT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
-
 function sanitizeSingleLine(
   message: string | null | undefined,
 ): string | null {
@@ -104,12 +102,21 @@ function sanitizeSingleLine(
   return `${chars.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1).join("")}…`;
 }
 
-function extractErrorMessage(error: unknown, fallback: string): string {
+function extractErrorMessage(
+  error: unknown,
+  fallback: string,
+  locale: Locale,
+): string {
   if (error instanceof ApiError) {
-    return localizeApiErrorDetailTr(error.status, error.detail, fallback);
+    return localizeApiErrorDetailTr(
+      error.status,
+      error.detail,
+      fallback,
+      locale,
+    );
   }
   if (error instanceof Error) {
-    return localizeApiErrorDetailTr(null, error.message, fallback);
+    return localizeApiErrorDetailTr(null, error.message, fallback, locale);
   }
   return fallback;
 }
@@ -123,21 +130,37 @@ function invokeCallbackSafely(result: void | Promise<unknown>): void {
 function validateRadarFields(
   name: string,
   description: string,
+  locale: Locale,
 ): { readonly field: "name" | "description"; readonly message: string } | null {
   const trimmedName = name.trim();
   if (trimmedName.length === 0) {
-    return { field: "name", message: "Radar adı boş bırakılamaz." };
+    return {
+      field: "name",
+      message: tx(
+        "Radar adı boş bırakılamaz.",
+        "Radar name can't be empty.",
+        locale,
+      ),
+    };
   }
   if (Array.from(trimmedName).length > MAX_RADAR_NAME_LENGTH) {
     return {
       field: "name",
-      message: `Radar adı en fazla ${MAX_RADAR_NAME_LENGTH} karakter olabilir.`,
+      message: tx(
+        `Radar adı en fazla ${MAX_RADAR_NAME_LENGTH} karakter olabilir.`,
+        `Radar name can be at most ${MAX_RADAR_NAME_LENGTH} characters.`,
+        locale,
+      ),
     };
   }
   if (Array.from(description.trim()).length > MAX_RADAR_DESCRIPTION_LENGTH) {
     return {
       field: "description",
-      message: `Açıklama en fazla ${MAX_RADAR_DESCRIPTION_LENGTH} karakter olabilir.`,
+      message: tx(
+        `Açıklama en fazla ${MAX_RADAR_DESCRIPTION_LENGTH} karakter olabilir.`,
+        `Description can be at most ${MAX_RADAR_DESCRIPTION_LENGTH} characters.`,
+        locale,
+      ),
     };
   }
   return null;
@@ -165,8 +188,11 @@ function mergeMemberOptions(
   return merged;
 }
 
-function renderMemberHealth(source: SourceSummaryDTO): ReactNode {
-  const label = getHealthLabelTr(source.health_state);
+function renderMemberHealth(
+  source: SourceSummaryDTO,
+  locale: Locale,
+): ReactNode {
+  const label = getHealthLabelTr(source.health_state, locale);
 
   switch (source.health_state) {
     case "healthy":
@@ -203,6 +229,7 @@ function RadarCreateView({
   onCreate,
   onCancel,
 }: RadarCreateModeProps) {
+  const { locale, tx: t } = useLocale();
   const headingId = useId();
   const nameInputId = useId();
   const descInputId = useId();
@@ -252,7 +279,7 @@ function RadarCreateView({
       return;
     }
 
-    const validation = validateRadarFields(name, description);
+    const validation = validateRadarFields(name, description, locale);
     if (validation !== null) {
       setInvalidField(validation.field);
       setLocalError(validation.message);
@@ -276,7 +303,13 @@ function RadarCreateView({
       });
     } catch (err: unknown) {
       if (mountedRef.current) {
-        setLocalError(extractErrorMessage(err, "Radar oluşturulamadı."));
+        setLocalError(
+          extractErrorMessage(
+            err,
+            t("Radar oluşturulamadı.", "Couldn't create the radar."),
+            locale,
+          ),
+        );
       }
     } finally {
       submittingRef.current = false;
@@ -293,11 +326,13 @@ function RadarCreateView({
       data-radar-mode="create"
     >
       <h1 id={headingId} className="radar-panel-title">
-        Yeni radar oluştur
+        {t("Yeni radar oluştur", "Create a new radar")}
       </h1>
       <p className="radar-panel-lead">
-        İlgili kaynakları tek bir radar altında toplayın. Bağlı kaynaklarda
-        değişiklik yakalandığında ortak özet ve uyarılar burada birleşir.
+        {t(
+          "İlgili kaynakları tek bir radar altında toplayın. Bağlı kaynaklarda değişiklik yakalandığında ortak özet ve uyarılar burada birleşir.",
+          "Group related sources under one radar. When a change shows up on a linked source, the shared summary and alerts come together here.",
+        )}
       </p>
 
       <form
@@ -323,7 +358,7 @@ function RadarCreateView({
 
         <div className="radar-field">
           <label className="radar-field-label" htmlFor={nameInputId}>
-            Radar adı
+            {t("Radar adı", "Radar name")}
           </label>
           <input
             id={nameInputId}
@@ -340,7 +375,10 @@ function RadarCreateView({
                 setLocalError(null);
               }
             }}
-            placeholder="Örn: Yüksek Lisans Bursları"
+            placeholder={t(
+              "Örn: Yüksek Lisans Bursları",
+              "E.g. Graduate scholarships",
+            )}
             disabled={busy}
             autoComplete="off"
             aria-invalid={invalidField === "name" ? true : undefined}
@@ -354,7 +392,7 @@ function RadarCreateView({
 
         <div className="radar-field">
           <label className="radar-field-label" htmlFor={descInputId}>
-            Kısa açıklama (isteğe bağlı)
+            {t("Kısa açıklama (isteğe bağlı)", "Short description (optional)")}
           </label>
           <textarea
             id={descInputId}
@@ -370,7 +408,10 @@ function RadarCreateView({
                 setLocalError(null);
               }
             }}
-            placeholder="Örn: Doktora burs tutarları, son başvuru uzatmaları ve yeni açılan çağrılar öncelikli olsun."
+            placeholder={t(
+              "Örn: Doktora burs tutarları, son başvuru uzatmaları ve yeni açılan çağrılar öncelikli olsun.",
+              "E.g. Prioritize PhD scholarship amounts, deadline extensions and newly opened calls.",
+            )}
             disabled={busy}
             aria-invalid={invalidField === "description" ? true : undefined}
             aria-describedby={
@@ -383,12 +424,14 @@ function RadarCreateView({
 
         <fieldset className="radar-member-fieldset">
           <legend className="radar-field-label">
-            Bağlı kaynaklar (isteğe bağlı)
+            {t("Bağlı kaynaklar (isteğe bağlı)", "Linked sources (optional)")}
           </legend>
           {sources.length === 0 ? (
             <p className="radar-empty-note">
-              Henüz eklenmiş kaynak yok; radarı oluşturduktan sonra kaynak
-              bağlayabilirsiniz.
+              {t(
+                "Henüz eklenmiş kaynak yok; radarı oluşturduktan sonra kaynak bağlayabilirsiniz.",
+                "No sources added yet; you can link sources after creating the radar.",
+              )}
             </p>
           ) : (
             <ul className="radar-member-checklist">
@@ -413,7 +456,9 @@ function RadarCreateView({
                     </label>
                     {source.radar_id !== null &&
                     source.radar_id !== undefined ? (
-                      <span className="radar-member-hint">Başka radarda</span>
+                      <span className="radar-member-hint">
+                        {t("Başka radarda", "In another radar")}
+                      </span>
                     ) : null}
                   </li>
                 );
@@ -430,7 +475,9 @@ function RadarCreateView({
             aria-busy={busy}
           >
             {busy ? <RefreshIcon className="spin" /> : <RadarIcon />}
-            <span>{busy ? "Oluşturuluyor…" : "Radarı oluştur"}</span>
+            <span>{busy
+                ? t("Oluşturuluyor…", "Creating…")
+                : t("Radarı oluştur", "Create radar")}</span>
           </button>
 
           <button
@@ -439,7 +486,7 @@ function RadarCreateView({
             disabled={busy}
             onClick={onCancel}
           >
-            Vazgeç
+            {t("Vazgeç", "Cancel")}
           </button>
         </div>
       </form>
@@ -465,6 +512,7 @@ function RadarDetailView({
   onDismissNotice,
   now,
 }: RadarDetailModeProps) {
+  const { locale, tx: t } = useLocale();
   const editNameId = useId();
   const editDescId = useId();
   const editErrorId = useId();
@@ -544,7 +592,11 @@ function RadarDetailView({
       return;
     }
 
-    const validation = validateRadarFields(editName, editDescription);
+    const validation = validateRadarFields(
+      editName,
+      editDescription,
+      locale,
+    );
     if (validation !== null) {
       setEditInvalidField(validation.field);
       setEditError(validation.message);
@@ -571,7 +623,13 @@ function RadarDetailView({
       }
     } catch (err: unknown) {
       if (mountedRef.current) {
-        setEditError(extractErrorMessage(err, "Radar güncellenemedi."));
+        setEditError(
+          extractErrorMessage(
+            err,
+            t("Radar güncellenemedi.", "Couldn't update the radar."),
+            locale,
+          ),
+        );
       }
     } finally {
       submittingRef.current = false;
@@ -629,7 +687,7 @@ function RadarDetailView({
               }
             >
               {isActive ? <PlayIcon /> : <PauseIcon />}
-              <span>{isActive ? "Aktif" : "Duraklatıldı"}</span>
+              <span>{isActive ? t("Aktif", "Active") : t("Duraklatıldı", "Paused")}</span>
             </span>
           </div>
 
@@ -639,7 +697,10 @@ function RadarDetailView({
 
           <div className="meta">
             <span className="num">
-              {TR_INT_FORMATTER.format(radar.sources.length)} kaynak
+              {t(
+                `${formatCount(radar.sources.length, locale)} kaynak`,
+                `${formatCount(radar.sources.length, locale)} ${radar.sources.length === 1 ? "source" : "sources"}`,
+              )}
             </span>
             {radar.unread_alert_count > 0 ? (
               <>
@@ -647,8 +708,10 @@ function RadarDetailView({
                   ·
                 </span>
                 <span className="num">
-                  {TR_INT_FORMATTER.format(radar.unread_alert_count)} okunmamış
-                  uyarı
+                  {t(
+                    `${formatCount(radar.unread_alert_count, locale)} okunmamış uyarı`,
+                    `${formatCount(radar.unread_alert_count, locale)} unread ${radar.unread_alert_count === 1 ? "alert" : "alerts"}`,
+                  )}
                 </span>
               </>
             ) : null}
@@ -664,7 +727,9 @@ function RadarDetailView({
             onClick={() => invokeCallbackSafely(onTriggerRun(radar.radar_id))}
           >
             <RefreshIcon className={batchRunning ? "spin" : undefined} />
-            <span>{batchRunning ? "Kontrol sürüyor…" : "Şimdi kontrol et"}</span>
+            <span>{batchRunning
+                ? t("Kontrol sürüyor…", "Checking…")
+                : t("Şimdi kontrol et", "Check now")}</span>
           </button>
 
           <button
@@ -674,7 +739,7 @@ function RadarDetailView({
             onClick={handleTogglePause}
           >
             {isActive ? <PauseIcon /> : <PlayIcon />}
-            <span>{isActive ? "Duraklat" : "Devam et"}</span>
+            <span>{isActive ? t("Duraklat", "Pause") : t("Devam et", "Resume")}</span>
           </button>
 
           <button
@@ -684,7 +749,7 @@ function RadarDetailView({
             disabled={busy}
             onClick={openEditMode}
           >
-            Düzenle
+            {t("Düzenle", "Edit")}
           </button>
 
           <button
@@ -697,7 +762,7 @@ function RadarDetailView({
               setConfirmDelete((prev) => !prev);
             }}
           >
-            Sil
+            {t("Sil", "Delete")}
           </button>
         </div>
       </header>
@@ -735,7 +800,7 @@ function RadarDetailView({
                     className="btn quiet"
                     onClick={onDismissNotice}
                   >
-                    Kapat
+                    {t("Kapat", "Close")}
                   </button>
                 </div>
               ) : null}
@@ -748,21 +813,25 @@ function RadarDetailView({
         <div
           className="radar-confirm-delete"
           role="region"
-          aria-label="Radar silme onayı"
+          aria-label={t("Radar silme onayı", "Confirm radar deletion")}
           data-confirm-delete="true"
         >
           <div className="radar-confirm-body">
             <AlertTriangleIcon />
             <p className="radar-confirm-copy">
-              Bu radar ve radara bağlı özetler ile uyarılar silinir. Bağlı
-              kaynaklar ve kayıtlar korunur, yalnızca bağımsız kaynak hâline
-              gelir.
+              {t(
+                "Bu radar ve radara bağlı özetler ile uyarılar silinir. Bağlı kaynaklar ve kayıtlar korunur, yalnızca bağımsız kaynak hâline gelir.",
+                "This deletes the radar along with its summaries and alerts. Linked sources and their records are kept; they simply stop belonging to a radar.",
+              )}
             </p>
           </div>
 
           {batchRunning ? (
             <p className="radar-edit-notice" role="status">
-              Toplu kontrol sürerken radar silinemez.
+              {t(
+                "Toplu kontrol sürerken radar silinemez.",
+                "The radar can't be deleted while a check is running.",
+              )}
             </p>
           ) : null}
 
@@ -776,7 +845,7 @@ function RadarDetailView({
                 void handleConfirmDelete();
               }}
             >
-              Radarı sil
+              {t("Radarı sil", "Delete radar")}
             </button>
             <button
               type="button"
@@ -784,7 +853,7 @@ function RadarDetailView({
               disabled={busy}
               onClick={() => setConfirmDelete(false)}
             >
-              Vazgeç
+              {t("Vazgeç", "Cancel")}
             </button>
           </div>
         </div>
@@ -793,12 +862,15 @@ function RadarDetailView({
       {isEditing ? (
         <section
           className="radar-edit-card"
-          aria-label="Radarı düzenle"
+          aria-label={t("Radarı düzenle", "Edit radar")}
           data-radar-editing="true"
         >
           {batchRunning ? (
             <p className="radar-edit-notice" role="status">
-              Toplu kontrol sürerken radar ayarları değiştirilemez.
+              {t(
+                "Toplu kontrol sürerken radar ayarları değiştirilemez.",
+                "Radar settings can't be changed while a check is running.",
+              )}
             </p>
           ) : null}
 
@@ -825,7 +897,7 @@ function RadarDetailView({
 
             <div className="radar-field">
               <label className="radar-field-label" htmlFor={editNameId}>
-                Radar adı
+                {t("Radar adı", "Radar name")}
               </label>
               <input
                 id={editNameId}
@@ -855,7 +927,10 @@ function RadarDetailView({
 
             <div className="radar-field">
               <label className="radar-field-label" htmlFor={editDescId}>
-                Kısa açıklama (isteğe bağlı)
+                {t(
+                  "Kısa açıklama (isteğe bağlı)",
+                  "Short description (optional)",
+                )}
               </label>
               <textarea
                 id={editDescId}
@@ -884,9 +959,13 @@ function RadarDetailView({
             </div>
 
             <fieldset className="radar-member-fieldset">
-              <legend className="radar-field-label">Bağlı kaynaklar</legend>
+              <legend className="radar-field-label">
+                {t("Bağlı kaynaklar", "Linked sources")}
+              </legend>
               {memberOptions.length === 0 ? (
-                <p className="radar-empty-note">Henüz eklenmiş kaynak yok.</p>
+                <p className="radar-empty-note">
+                  {t("Henüz eklenmiş kaynak yok.", "No sources added yet.")}
+                </p>
               ) : (
                 <ul className="radar-member-checklist">
                   {memberOptions.map((source) => {
@@ -918,7 +997,7 @@ function RadarDetailView({
                         </label>
                         {inOtherRadar ? (
                           <span className="radar-member-hint">
-                            Başka radarda
+                            {t("Başka radarda", "In another radar")}
                           </span>
                         ) : null}
                       </li>
@@ -935,7 +1014,7 @@ function RadarDetailView({
                 disabled={busy || batchRunning}
                 aria-busy={localSubmitting}
               >
-                Kaydet
+                {t("Kaydet", "Save")}
               </button>
               <button
                 type="button"
@@ -947,7 +1026,7 @@ function RadarDetailView({
                   setEditInvalidField(null);
                 }}
               >
-                Vazgeç
+                {t("Vazgeç", "Cancel")}
               </button>
             </div>
           </form>
@@ -956,21 +1035,26 @@ function RadarDetailView({
 
       <section className="radar-section" aria-labelledby={membersHeadingId}>
         <h2 id={membersHeadingId} className="radar-section-title">
-          Bağlı Kaynaklar
+          {t("Bağlı Kaynaklar", "Linked sources")}
         </h2>
 
         {radar.sources.length === 0 ? (
           <p className="radar-empty-note" data-empty="radar-members">
-            Bu radara henüz kaynak bağlanmadı. Düzenle seçeneğiyle mevcut
-            kaynakları ekleyebilirsiniz.
+            {t(
+              "Bu radara henüz kaynak bağlanmadı. Düzenle seçeneğiyle mevcut kaynakları ekleyebilirsiniz.",
+              "No sources are linked to this radar yet. Use Edit to add existing sources.",
+            )}
           </p>
         ) : (
           <ul className="radar-members-list">
             {radar.sources.map((source) => {
-              const graduationLabel = getGraduationBadgeLabelTr(source);
+              const graduationLabel = getGraduationBadgeLabelTr(source, locale);
               const scheduleLabel = source.schedule_enabled
-                ? `Her ${formatScheduleInterval(source.schedule_interval_s)}`
-                : "Otomatik kontrol kapalı";
+                ? t(
+                    `Her ${formatScheduleInterval(source.schedule_interval_s, locale)}`,
+                    `Every ${formatScheduleInterval(source.schedule_interval_s, locale)}`,
+                  )
+                : t("Otomatik kontrol kapalı", "Automatic checks off");
 
               return (
                 <li key={source.source_id} className="radar-member-item">
@@ -982,7 +1066,7 @@ function RadarDetailView({
                     <span className="radar-member-name">{source.name}</span>
 
                     <span className="radar-member-meta">
-                      {renderMemberHealth(source)}
+                      {renderMemberHealth(source, locale)}
 
                       {graduationLabel !== null ? (
                         <>
@@ -1005,8 +1089,10 @@ function RadarDetailView({
                         ·
                       </span>
                       <span className="num">
-                        {TR_INT_FORMATTER.format(source.active_record_count)}{" "}
-                        kayıt
+                        {t(
+                          `${formatCount(source.active_record_count, locale)} kayıt`,
+                          `${formatCount(source.active_record_count, locale)} ${source.active_record_count === 1 ? "record" : "records"}`,
+                        )}
                       </span>
                     </span>
                   </button>
@@ -1019,13 +1105,15 @@ function RadarDetailView({
 
       <section className="radar-section" aria-labelledby={briefsHeadingId}>
         <h2 id={briefsHeadingId} className="radar-section-title">
-          Radar Özetleri
+          {t("Radar Özetleri", "Radar summaries")}
         </h2>
 
         {radar.recent_briefs.length === 0 ? (
           <p className="radar-empty-note" data-empty="radar-briefs">
-            Bu radar için henüz değişiklik özeti yok. Bağlı kaynaklarda
-            değişiklik olmadıkça dil modeli çağrılmaz ($0).
+            {t(
+              "Bu radar için henüz değişiklik özeti yok. Bağlı kaynaklarda değişiklik olmadıkça dil modeli çağrılmaz ($0).",
+              "No change summaries for this radar yet. The AI model isn't called unless a linked source changes ($0).",
+            )}
           </p>
         ) : (
           <div className="radar-briefs-list">
@@ -1033,7 +1121,7 @@ function RadarDetailView({
               <BriefCard
                 key={brief.brief_id}
                 brief={brief}
-                heading="Radar Özeti"
+                heading={t("Radar Özeti", "Radar summary")}
                 sourceNamesById={sourceNamesById}
                 feedbackByKey={feedbackByKey}
                 feedbackBusy={feedbackBusy}
