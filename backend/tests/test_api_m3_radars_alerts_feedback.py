@@ -1828,3 +1828,302 @@ async def test_m3_validation_edge_cases_and_pending_probation_badge(tmp_path: Pa
                 json={"unexpected": True},
             )
         ).status_code == 422
+
+
+async def test_create_app_preserves_forbidden_llm_on_analyst_and_raises_on_changed_run(
+    tmp_path: Path,
+) -> None:
+    """C6: create_app(llm=ForbiddenLLM()) wires ForbiddenLLM to AnalystService (not None)."""
+    now = datetime.now(UTC)
+
+    # Cannot specify both analyst_service and analyst_llm.
+    dummy_db = Database(tmp_path / "dummy.db")
+    with pytest.raises(ValueError, match="analyst_service and analyst_llm"):
+        create_app(
+            db_path=tmp_path / "conflict.db",
+            analyst_service=AnalystService(db=dummy_db, llm=None),
+            analyst_llm=None,
+        )
+
+    app = create_app(db_path=tmp_path / "forbidden_wiring.db", llm=ForbiddenLLM())
+
+    # Startup sweep and baseline/unchanged runs execute with 0 LLM calls under ForbiddenLLM.
+    with pytest.raises(AssertionError):
+        async with _lifespan_client(app):
+            assert app.state.llm_configured is False
+            assert isinstance(app.state.analyst_service._llm, ForbiddenLLM)
+            db: Database = app.state.db
+            fetcher = _MutableFetcher(default_html=_HTML_V1)
+            orchestrator = SourceRunOrchestrator(
+                db=db,
+                fetcher=fetcher,
+                snapshot_store=app.state.snapshot_store,
+                sandbox_runner=app.state.sandbox_runner,
+                event_publisher=app.state.event_bus,
+                llm=app.state.llm,
+                analyst_service=app.state.analyst_service,
+            )
+
+            await db.run(
+                lambda conn: _seed_scripted_source(
+                    conn,
+                    source_id="src_f",
+                    name="Forbidden Source",
+                    seed_url="http://127.0.0.1:8765/f",
+                    now=now,
+                )
+            )
+            # Baseline + unchanged run: 0 LLM calls, wait_idle() succeeds cleanly.
+            assert (await orchestrator.run_source("src_f")).status == "ok"
+            assert (await orchestrator.run_source("src_f")).status == "ok"
+            await app.state.analyst_service.wait_idle()
+
+            # Changed run wakes AnalystService -> ForbiddenLLM raises AssertionError!
+            fetcher.default_html = _HTML_V2
+            assert (await orchestrator.run_source("src_f")).status == "ok"
+            with pytest.raises(AssertionError):
+                await app.state.analyst_service.wait_idle()
+
+            # Trigger another changed run right before exiting lifespan -> shutdown propagates!
+            fetcher.default_html = _HTML_V1
+            assert (await orchestrator.run_source("src_f")).status == "ok"
+            await asyncio.sleep(0.05)
+
+
+async def test_feedback_rejects_cross_source_brief_and_mismatched_or_null_key_event(
+    tmp_path: Path,
+) -> None:
+    """D5: POST /api/feedback validates brief_id belongs to source and event_id matches record."""
+    now = datetime.now(UTC)
+    app = create_app(db_path=tmp_path / "fb_validation.db", llm=ForbiddenLLM())
+
+    async with _lifespan_client(app) as client:
+        db: Database = app.state.db
+
+        def _seed(conn: sqlite3.Connection) -> None:
+            RadarRepository.insert(
+                conn,
+                RadarRow(
+                    radar_id="rad_fb",
+                    name="FB Radar",
+                    description="",
+                    status="active",
+                    created_at=now,
+                    updated_at=now,
+                ),
+            )
+            _seed_scripted_source(
+                conn,
+                source_id="src_1",
+                name="Source 1",
+                seed_url="http://127.0.0.1:8765/1",
+                now=now,
+                radar_id="rad_fb",
+            )
+            _seed_scripted_source(
+                conn,
+                source_id="src_2",
+                name="Source 2",
+                seed_url="http://127.0.0.1:8765/2",
+                now=now,
+                radar_id="rad_fb",
+            )
+            for sid, key in (("src_1", "rec-1"), ("src_1", "rec-other"), ("src_2", "rec-2")):
+                RecordRepository.insert(
+                    conn,
+                    sid,
+                    Record(
+                        record_key=key,
+                        data={"id": key, "title": f"Title {key}"},
+                        status="active",
+                        first_seen=now,
+                        last_seen=now,
+                    ),
+                )
+            RunRepository.insert(
+                conn,
+                RunRow(
+                    run_id="run_fb1",
+                    source_id="src_1",
+                    spec_version=1,
+                    status="ok",
+                    started_at=now,
+                    finished_at=now,
+                    duration_ms=5.0,
+                    records_extracted=2,
+                    changes_detected=1,
+                ),
+            )
+            ChangeEventRepository.insert(
+                conn,
+                ChangeEvent(
+                    event_id="evt_rec_other",
+                    source_id="src_1",
+                    run_id="run_fb1",
+                    record_key="rec-other",
+                    kind="new",
+                    changed_fields=[],
+                    created_at=now,
+                ),
+            )
+            ChangeEventRepository.insert(
+                conn,
+                ChangeEvent(
+                    event_id="evt_incident",
+                    source_id="src_1",
+                    run_id="run_fb1",
+                    record_key=None,
+                    kind="incident",
+                    changed_fields=[],
+                    quarantined=True,
+                    created_at=now,
+                ),
+            )
+            ChangeEventRepository.insert(
+                conn,
+                ChangeEvent(
+                    event_id="evt_match",
+                    source_id="src_1",
+                    run_id="run_fb1",
+                    record_key="rec-1",
+                    kind="new",
+                    changed_fields=[],
+                    created_at=now,
+                ),
+            )
+            # Brief owned solely by src_2
+            RadarBriefRepository.insert(
+                conn,
+                RadarBriefRow(
+                    brief_id="brf_src2_only",
+                    radar_id="rad_fb",
+                    source_id="src_2",
+                    run_id=None,
+                    headline="Source 2 brief",
+                    summary="Only src_2",
+                    items=[],
+                    source_ids=["src_2"],
+                    change_event_ids=[],
+                    status="fallback_host",
+                    created_at=now,
+                ),
+            )
+            # Multi-source Radar batch brief (source_id=None, source_ids includes src_1 & src_2)
+            RadarBriefRepository.insert(
+                conn,
+                RadarBriefRow(
+                    brief_id="brf_radar_multi",
+                    radar_id="rad_fb",
+                    source_id=None,
+                    run_id=None,
+                    headline="Combined brief",
+                    summary="Includes src_1 and src_2",
+                    items=[],
+                    source_ids=["src_1", "src_2"],
+                    change_event_ids=[],
+                    status="fallback_host",
+                    created_at=now,
+                ),
+            )
+
+        await db.run(_seed)
+
+        # Cross-source brief_id -> 404
+        assert (
+            await client.post(
+                "/api/feedback",
+                headers=_WRITE_HEADERS,
+                json={
+                    "source_id": "src_1",
+                    "record_key": "rec-1",
+                    "vote": "up",
+                    "brief_id": "brf_src2_only",
+                },
+            )
+        ).status_code == 404
+
+        # Cross-record event_id (same source, different record_key) -> 404
+        assert (
+            await client.post(
+                "/api/feedback",
+                headers=_WRITE_HEADERS,
+                json={
+                    "source_id": "src_1",
+                    "record_key": "rec-1",
+                    "vote": "up",
+                    "event_id": "evt_rec_other",
+                },
+            )
+        ).status_code == 404
+
+        # Incident event with record_key=None -> 404
+        assert (
+            await client.post(
+                "/api/feedback",
+                headers=_WRITE_HEADERS,
+                json={
+                    "source_id": "src_1",
+                    "record_key": "rec-1",
+                    "vote": "down",
+                    "event_id": "evt_incident",
+                },
+            )
+        ).status_code == 404
+
+        # Matching event_id + multi-source batch brief containing src_1 in source_ids -> 200!
+        ok_resp = await client.post(
+            "/api/feedback",
+            headers=_WRITE_HEADERS,
+            json={
+                "source_id": "src_1",
+                "record_key": "rec-1",
+                "vote": "up",
+                "event_id": "evt_match",
+                "brief_id": "brf_radar_multi",
+            },
+        )
+        assert ok_resp.status_code == 200
+        ok_dto = FeedbackDTO.model_validate(ok_resp.json())
+        assert ok_dto.event_id == "evt_match"
+        assert ok_dto.brief_id == "brf_radar_multi"
+
+
+async def test_lifespan_shutdown_completes_downstream_cleanup_when_early_steps_fail(
+    tmp_path: Path,
+) -> None:
+    """C9: Errors in explore_service.close() or event_bus.close_all() never skip db.close()."""
+    steps: list[str] = []
+    app = create_app(db_path=tmp_path / "shutdown_resilience.db", llm=ForbiddenLLM())
+
+    with pytest.raises(AssertionError, match="explore close assertion"):
+        async with _lifespan_client(app):
+            orig_explore_close = app.state.explore_service.close
+            orig_bus_close = app.state.event_bus.close_all
+            orig_sandbox_close = app.state.sandbox_runner.close
+            orig_db_close = app.state.db.close
+
+            async def _failing_explore_close() -> None:
+                steps.append("explore")
+                await orig_explore_close()
+                raise AssertionError("explore close assertion")
+
+            def _failing_bus_close() -> int:
+                steps.append("event_bus")
+                orig_bus_close()
+                raise RuntimeError("simulated bus teardown failure")
+
+            async def _spy_sandbox_close() -> None:
+                steps.append("sandbox")
+                await orig_sandbox_close()
+
+            async def _spy_db_close() -> None:
+                steps.append("db")
+                await orig_db_close()
+
+            app.state.explore_service.close = _failing_explore_close
+            app.state.event_bus.close_all = _failing_bus_close
+            app.state.sandbox_runner.close = _spy_sandbox_close
+            app.state.db.close = _spy_db_close
+
+    assert steps == ["explore", "event_bus", "sandbox", "db"]
+    assert app.state.db is None

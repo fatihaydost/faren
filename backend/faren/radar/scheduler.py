@@ -91,6 +91,7 @@ class RadarScheduler:
         self._jitter_fn = jitter_fn
         self._in_flight: set[str] = set()
         self._run_tasks: dict[asyncio.Task[None], str] = {}
+        self._background_errors: list[BaseException] = []
         self._loop_task: asyncio.Task[None] | None = None
         self._tick_lock = asyncio.Lock()
         self._closed = False
@@ -116,6 +117,8 @@ class RadarScheduler:
             try:
                 await self.run_once()
             except asyncio.CancelledError:
+                raise
+            except AssertionError:
                 raise
             except Exception:
                 logger.exception("Radar scheduler tick failed; retrying on next tick")
@@ -207,6 +210,11 @@ class RadarScheduler:
         if source_id is not None:
             self._in_flight.discard(source_id)
             self._concurrency_semaphore.release()
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            self._background_errors.append(exc)
 
     async def _run_scheduled(self, source_id: str) -> None:
         try:
@@ -218,16 +226,40 @@ class RadarScheduler:
             )
         except asyncio.CancelledError:
             raise
+        except AssertionError:
+            raise
         except _clean_skip_exception_types() as exc:
             logger.debug("Scheduled run for source %s skipped cleanly: %s", source_id, exc)
         except Exception:
             logger.exception("Scheduled run for source %s failed unexpectedly", source_id)
 
     async def wait_active_runs(self) -> None:
-        """Await every currently tracked scheduled run task (deterministic test helper)."""
+        """Await every tracked scheduled run task and propagate ``AssertionError`` (C6)."""
+        collected: list[BaseException] = []
+        seen_ids: set[int] = set()
+
+        def _record_error(exc: BaseException) -> None:
+            if isinstance(exc, asyncio.CancelledError):
+                return
+            exc_id = id(exc)
+            if exc_id not in seen_ids:
+                seen_ids.add(exc_id)
+                collected.append(exc)
+
         while self._run_tasks:
             tasks = list(self._run_tasks)
-            await asyncio.gather(*tasks, return_exceptions=True)
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for item in results:
+                if isinstance(item, BaseException):
+                    _record_error(item)
+
+        await asyncio.sleep(0)
+        while self._background_errors:
+            _record_error(self._background_errors.pop(0))
+
+        for err in collected:
+            if isinstance(err, AssertionError):
+                raise err
 
     async def close(self, timeout_s: float = 5.0) -> None:
         """Stop the tick loop and cancel/await active scheduled runs within ``timeout_s``."""
@@ -236,26 +268,59 @@ class RadarScheduler:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
 
+        collected: list[BaseException] = []
+        seen_ids: set[int] = set()
+
+        def _record_error(exc: BaseException) -> None:
+            if isinstance(exc, asyncio.CancelledError):
+                return
+            exc_id = id(exc)
+            if exc_id not in seen_ids:
+                seen_ids.add(exc_id)
+                collected.append(exc)
+
         def _remaining() -> float:
             return max(0.0, deadline - loop.time())
 
         loop_task = self._loop_task
         self._loop_task = None
-        if loop_task is not None and not loop_task.done():
-            loop_task.cancel()
-            # asyncio.wait never raises the task's own CancelledError; only an external
-            # cancellation of close() itself propagates from here.
-            _, loop_pending = await asyncio.wait({loop_task}, timeout=_remaining())
-            if loop_pending:
-                logger.warning("Radar scheduler close timed out waiting for the tick loop")
+        if loop_task is not None:
+            if not loop_task.done():
+                loop_task.cancel()
+                # asyncio.wait never raises the task's own CancelledError; only an external
+                # cancellation of close() itself propagates from here.
+                _, loop_pending = await asyncio.wait({loop_task}, timeout=_remaining())
+                if loop_pending:
+                    logger.warning("Radar scheduler close timed out waiting for the tick loop")
+            if loop_task.done() and not loop_task.cancelled():
+                loop_exc = loop_task.exception()
+                if loop_exc is not None:
+                    _record_error(loop_exc)
 
-        tasks = [task for task in self._run_tasks if not task.done()]
+        tasks = list(self._run_tasks)
         for task in tasks:
-            task.cancel()
+            if not task.done():
+                task.cancel()
         if tasks:
-            _, pending = await asyncio.wait(tasks, timeout=_remaining())
+            done, pending = await asyncio.wait(tasks, timeout=_remaining())
+            for task in done:
+                try:
+                    task.result()
+                except asyncio.CancelledError:
+                    pass
+                except BaseException as exc:
+                    _record_error(exc)
             if pending:
                 logger.warning(
                     "Radar scheduler close timed out with %d run task(s) still pending",
                     len(pending),
                 )
+
+        # Let queued done callbacks run so _background_errors is drained cleanly.
+        await asyncio.sleep(0)
+        while self._background_errors:
+            _record_error(self._background_errors.pop(0))
+
+        for err in collected:
+            if isinstance(err, AssertionError):
+                raise err

@@ -475,7 +475,7 @@ def create_radars_router() -> APIRouter:
                         body.description if body.description is not None else existing.description
                     ),
                     "status": new_status,
-                    "updated_at": max(now, existing.created_at),
+                    "updated_at": max(now, existing.created_at, existing.updated_at),
                 }
             )
             RadarRepository.update(conn, updated)
@@ -723,10 +723,18 @@ def create_radars_router() -> APIRouter:
                 )
             if body.event_id is not None:
                 event = ChangeEventRepository.get(conn, body.event_id)
-                if event is None or event.source_id != body.source_id:
+                if (
+                    event is None
+                    or event.source_id != body.source_id
+                    or event.record_key != body.record_key
+                ):
                     raise _RouteNotFoundError(f"ChangeEvent not found: {body.event_id!r}")
-            if body.brief_id is not None and RadarBriefRepository.get(conn, body.brief_id) is None:
-                raise _RouteNotFoundError(f"Brief not found: {body.brief_id!r}")
+            if body.brief_id is not None:
+                brief = RadarBriefRepository.get(conn, body.brief_id)
+                if brief is None or (
+                    brief.source_id != body.source_id and body.source_id not in brief.source_ids
+                ):
+                    raise _RouteNotFoundError(f"Brief not found: {body.brief_id!r}")
 
             row = FeedbackRow(
                 feedback_id=f"fbk_{new_ulid()}",

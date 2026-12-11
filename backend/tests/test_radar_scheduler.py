@@ -887,3 +887,46 @@ async def test_external_cancellation_of_close_propagates(db: Database) -> None:
     assert closer.cancelled()
     finish.set()
     await scheduler.wait_active_runs()
+
+
+async def test_assertion_error_propagates_from_wait_active_runs_and_close(db: Database) -> None:
+    """C6: ForbiddenLLM / AssertionError in scheduled runs propagates and releases permits."""
+    await _insert(db, _source("src_a"), _source("src_b"))
+
+    async def _forbidden(source_id: str) -> RunResult:
+        raise AssertionError(f"ForbiddenLLM invoked for {source_id}")
+
+    semaphore = asyncio.Semaphore(2)
+    clock = _Clock(_T0)
+    scheduler = RadarScheduler(
+        db=db,
+        executor=FakeExecutor(_forbidden),
+        concurrency_semaphore=semaphore,
+        tick_interval_s=60.0,
+        max_concurrent_runs=2,
+        now_fn=clock,
+    )
+    launched = await scheduler.run_once()
+    assert sorted(launched) == ["src_a", "src_b"]
+
+    with pytest.raises(AssertionError, match="ForbiddenLLM invoked"):
+        await scheduler.wait_active_runs()
+
+    # Semaphore permits and in_flight state are fully released after the AssertionError.
+    assert scheduler.in_flight == frozenset()
+    assert not semaphore.locked()
+    await semaphore.acquire()
+    await semaphore.acquire()
+    semaphore.release()
+    semaphore.release()
+
+    # Trigger another due run and verify close() also propagates AssertionError uncaught.
+    clock.now += timedelta(seconds=3600)
+    launched_2 = await scheduler.run_once()
+    assert sorted(launched_2) == ["src_a", "src_b"]
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    with pytest.raises(AssertionError, match="ForbiddenLLM invoked"):
+        await scheduler.close()
+    assert scheduler.in_flight == frozenset()

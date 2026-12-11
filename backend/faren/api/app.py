@@ -13,8 +13,9 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import TypeAdapter
@@ -147,6 +148,15 @@ DEFAULT_LLM_RPM_BURST: int = 4
 DEFAULT_RETENTION_DAYS: int = 90
 DEFAULT_MAX_CONCURRENT_BACKGROUND_RUNS: int = 2
 DEFAULT_SCHEDULER_TICK_INTERVAL_S: float = 5.0
+
+
+class _UnsetType(Enum):
+    """Sentinel type distinguishing omitted parameters from explicit ``None``."""
+
+    UNSET = "UNSET"
+
+
+_UNSET: Final = _UnsetType.UNSET
 
 _SSE_UNION_ADAPTER: TypeAdapter[SSEEvent] = TypeAdapter(SSEEvent)
 
@@ -462,6 +472,7 @@ def create_app(
     enable_scheduler: bool = False,
     scheduler_tick_interval_s: float = DEFAULT_SCHEDULER_TICK_INTERVAL_S,
     analyst_service: AnalystService | None = None,
+    analyst_llm: Any = _UNSET,
 ) -> FastAPI:
     """Create the Faren FastAPI app without opening SQLite or touching disk until lifespan start."""
     if (
@@ -488,6 +499,8 @@ def create_app(
             f"analyst_service must be an AnalystService or None, "
             f"got {type(analyst_service).__name__}"
         )
+    if analyst_service is not None and analyst_llm is not _UNSET:
+        raise ValueError("Cannot specify both analyst_service and analyst_llm")
     if sandbox_runner is not None and docker_runner is not None:
         raise ValueError("Cannot specify both sandbox_runner and docker_runner")
     if sandbox_runner is not None and not isinstance(sandbox_runner, SandboxRunner):
@@ -762,7 +775,17 @@ def create_app(
                         )
                         llm_configured = True
 
-                analyst_llm = None if isinstance(active_llm, ForbiddenLLM) else active_llm
+                effective_analyst_llm = active_llm if analyst_llm is _UNSET else analyst_llm
+                analyst_secrets = target_secrets
+                if isinstance(effective_analyst_llm, LLMRouter) and (
+                    effective_analyst_llm is not active_llm
+                ):
+                    extra_analyst_secrets = _collect_router_secrets(
+                        effective_analyst_llm.config, api_key=None
+                    )
+                    analyst_secrets = tuple(
+                        dict.fromkeys((*target_secrets, *extra_analyst_secrets))
+                    )
                 run_concurrency_semaphore = asyncio.Semaphore(
                     DEFAULT_MAX_CONCURRENT_BACKGROUND_RUNS
                 )
@@ -771,9 +794,9 @@ def create_app(
                     if analyst_service is not None
                     else AnalystService(
                         db=db,
-                        llm=analyst_llm,
+                        llm=effective_analyst_llm,
                         event_publisher=bus,
-                        secrets=target_secrets,
+                        secrets=analyst_secrets,
                     )
                 )
                 orchestrator = SourceRunOrchestrator(
@@ -909,6 +932,9 @@ def create_app(
                 if explore_service is not None:
                     try:
                         await explore_service.close()
+                    except AssertionError as exc:
+                        if shutdown_assertion is None:
+                            shutdown_assertion = exc
                     except Exception:
                         logger.warning(
                             "Failed to close ExploreService during shutdown",
@@ -916,7 +942,16 @@ def create_app(
                         )
                 active_bus: EventBus | None = getattr(fastapi_app.state, "event_bus", None)
                 if active_bus is not None:
-                    active_bus.close_all()
+                    try:
+                        active_bus.close_all()
+                    except AssertionError as exc:
+                        if shutdown_assertion is None:
+                            shutdown_assertion = exc
+                    except Exception:
+                        logger.warning(
+                            "Failed to close EventBus during shutdown",
+                            exc_info=True,
+                        )
                 runners_to_close: list[object] = []
                 seen_runner_ids: set[int] = set()
                 fallback_runners: tuple[object, ...] = (

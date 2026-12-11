@@ -3429,35 +3429,6 @@ class RadarBriefRepository:
         return _row_to_radar_brief(row) if row is not None else None
 
     @staticmethod
-    def get_probation_badges_by_brief_ids(
-        conn: sqlite3.Connection,
-        brief_ids: Sequence[str],
-    ) -> dict[str, str]:
-        """Return ``brief_id -> probation_badge`` for alerts with a non-null badge."""
-        unique_ids = list(dict.fromkeys(bid for bid in brief_ids if bid))
-        if not unique_ids:
-            return {}
-        badges: dict[str, str] = {}
-        for start in range(0, len(unique_ids), _DELETE_CHUNK_SIZE):
-            chunk = unique_ids[start : start + _DELETE_CHUNK_SIZE]
-            placeholders = ", ".join("?" for _ in chunk)
-            rows = conn.execute(
-                f"""
-                SELECT brief_id, probation_badge
-                FROM alerts
-                WHERE brief_id IN ({placeholders})
-                  AND probation_badge IS NOT NULL
-                ORDER BY created_at DESC, alert_id DESC
-                """,
-                chunk,
-            ).fetchall()
-            for row in rows:
-                bid = str(row["brief_id"])
-                if bid not in badges:
-                    badges[bid] = str(row["probation_badge"])
-        return badges
-
-    @staticmethod
     def prune_older_than(conn: sqlite3.Connection, *, cutoff: datetime) -> int:
         """Delete finalized briefs strictly older than ``cutoff``; never prunes ``pending`` rows (D4/n6)."""  # noqa: E501
         cutoff_iso = format_sqlite_utc(cutoff)
