@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
+from faren.actions.models import McpTransport
 from faren.browser.config import BrowserSandboxMode
 from faren.llm.models import MIN_MAX_TOKENS, ResponseFormatMode, RoleName
 from faren.radar.models import (
@@ -39,6 +40,9 @@ from faren.sources.models import (
 from faren.storage.repositories import (
     AppLocale,
     ExploreSessionState,
+    McpToolCallStatus,
+    McpToolInvocationKind,
+    McpToolPolicy,
     ProbationOutcome,
     RadarStatus,
     RepairAttemptStatus,
@@ -1615,6 +1619,7 @@ class SecretMetadataDTO(BaseModel):
     created_at: UtcDatetime
     updated_at: UtcDatetime
     referenced_by_source_ids: list[str] = Field(default_factory=list)
+    referenced_by_mcp_server_ids: list[str] = Field(default_factory=list)
 
 
 class SecretsListResponse(BaseModel):
@@ -1744,6 +1749,177 @@ class PreferencesUpdateRequest(BaseModel):
     ui_locale: AppLocale
 
 
+# ---------------------------------------------------------------------------
+# M6a DTOs: MCP Server Registry, Default-Deny Tool Policies & Read-Only Tests
+# ---------------------------------------------------------------------------
+
+
+class McpDiscoveredToolDTO(BaseModel):
+    """Sanitized metadata for a discovered MCP tool."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(..., min_length=1, max_length=128)
+    description: str = ""
+    input_schema: dict[str, Any] = Field(default_factory=lambda: {"type": "object"})
+    read_only_hint: bool | None = None
+
+
+class McpServerDTO(BaseModel):
+    """Registered Streamable HTTP MCP server with discovered tools and policies."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    server_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1, max_length=120)
+    transport: McpTransport = "streamable_http"
+    endpoint_url: str = Field(..., min_length=1)
+    auth_secret_name: str | None = None
+    auth_header_name: str = "Authorization"
+    auth_prefix: str = ""
+    enabled: bool = True
+    timeout_s: float = Field(..., ge=1.0, le=60.0, allow_inf_nan=False)
+    discovered_tools: list[McpDiscoveredToolDTO] = Field(default_factory=list)
+    tool_policies: dict[str, McpToolPolicy] = Field(default_factory=dict)
+    last_discovered_at: UtcDatetime | None = None
+    last_error: str | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+
+class McpServersListResponse(BaseModel):
+    """Collection payload returned by ``GET /api/mcp-servers``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[McpServerDTO]
+
+
+class McpServerCreateRequest(BaseModel):
+    """Creation payload for ``POST /api/mcp-servers`` (remote Streamable HTTP only)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(..., min_length=1, max_length=120)
+    endpoint_url: str = Field(..., min_length=1)
+    transport: McpTransport = "streamable_http"
+    auth_secret_name: str | None = Field(default=None, max_length=64)
+    auth_header_name: str = Field(default="Authorization", min_length=1, max_length=128)
+    auth_prefix: str = Field(default="", max_length=32)
+    enabled: bool = True
+    timeout_s: float = Field(default=15.0, ge=1.0, le=60.0, allow_inf_nan=False)
+
+    @field_validator("timeout_s", mode="before")
+    @classmethod
+    def _validate_timeout(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+    @field_validator("name", "endpoint_url", "auth_header_name")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("auth_secret_name")
+    @classmethod
+    def _validate_optional_secret(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            return None
+        return value
+
+
+class McpServerUpdateRequest(BaseModel):
+    """Partial/full update payload for ``PUT /api/mcp-servers/{server_id}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    endpoint_url: str | None = Field(default=None, min_length=1)
+    auth_secret_name: str | None = Field(default=None, max_length=64)
+    auth_header_name: str | None = Field(default=None, min_length=1, max_length=128)
+    auth_prefix: str | None = Field(default=None, max_length=32)
+    enabled: bool | None = None
+    timeout_s: float | None = Field(default=None, ge=1.0, le=60.0, allow_inf_nan=False)
+    tool_policies: dict[str, McpToolPolicy] | None = None
+
+    @field_validator("timeout_s", mode="before")
+    @classmethod
+    def _validate_timeout(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        return _reject_bool_and_non_finite(value)
+
+    @field_validator("name", "endpoint_url", "auth_header_name")
+    @classmethod
+    def _validate_non_blank_when_present(
+        cls, value: str | None, info: ValidationInfo
+    ) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "value")
+        return value
+
+    @field_validator("auth_secret_name")
+    @classmethod
+    def _validate_optional_secret(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _require_any_field(self) -> McpServerUpdateRequest:
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one field to update")
+        return self
+
+
+class McpServerDeleteResponse(BaseModel):
+    """Response payload for ``DELETE /api/mcp-servers/{server_id}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    deleted: bool
+    server_id: str = Field(..., min_length=1)
+
+
+class McpServerDiscoverRequest(BaseModel):
+    """Request payload for ``POST /api/mcp-servers/{server_id}/discover`` (accepts ``{}``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class McpToolTestRequest(BaseModel):
+    """Request payload for ``POST /api/mcp-servers/{server_id}/tools/{tool_name}/test``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class McpToolCallDTO(BaseModel):
+    """Persisted bounded, redacted MCP tool call audit record."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    call_id: str = Field(..., min_length=1)
+    server_id: str = Field(..., min_length=1)
+    tool_name: str = Field(..., min_length=1, max_length=128)
+    invocation_kind: McpToolInvocationKind
+    args_json: str = "{}"
+    status: McpToolCallStatus
+    result_preview: str | None = None
+    error_message: str | None = None
+    duration_ms: int = Field(..., ge=0)
+    created_at: UtcDatetime
+
+
+class McpToolCallsListResponse(BaseModel):
+    """Collection payload returned by ``GET /api/mcp-servers/{server_id}/calls``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    server_id: str = Field(..., min_length=1)
+    items: list[McpToolCallDTO]
+
+
 __all__ = [
     "AlertDTO",
     "AlertLinkDTO",
@@ -1777,6 +1953,16 @@ __all__ = [
     "LatestRunSummaryDTO",
     "ManualSpecEditPayloadDTO",
     "ManualSpecEditResponse",
+    "McpDiscoveredToolDTO",
+    "McpServerCreateRequest",
+    "McpServerDTO",
+    "McpServerDeleteResponse",
+    "McpServerDiscoverRequest",
+    "McpServerUpdateRequest",
+    "McpServersListResponse",
+    "McpToolCallDTO",
+    "McpToolCallsListResponse",
+    "McpToolTestRequest",
     "ModelConfigRoleUpdateRequest",
     "ModelConfigRoleUpdateResponse",
     "ModelConfigSourceKind",

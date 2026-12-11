@@ -96,6 +96,7 @@ def _secret_meta_to_dto(meta: SecretMetadataRow) -> SecretMetadataDTO:
         created_at=meta.created_at,
         updated_at=meta.updated_at,
         referenced_by_source_ids=list(meta.referenced_by_source_ids),
+        referenced_by_mcp_server_ids=list(meta.referenced_by_mcp_server_ids),
     )
 
 

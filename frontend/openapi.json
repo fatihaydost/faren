@@ -2725,6 +2725,517 @@
         "title": "ManualSpecEditResponse",
         "type": "object"
       },
+      "McpDiscoveredToolDTO": {
+        "additionalProperties": false,
+        "description": "Sanitized metadata for a discovered MCP tool.",
+        "properties": {
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "title": "Input Schema",
+            "type": "object"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "read_only_hint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Only Hint"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "McpDiscoveredToolDTO",
+        "type": "object"
+      },
+      "McpServerCreateRequest": {
+        "additionalProperties": false,
+        "description": "Creation payload for ``POST /api/mcp-servers`` (remote Streamable HTTP only).",
+        "properties": {
+          "auth_header_name": {
+            "default": "Authorization",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Auth Header Name",
+            "type": "string"
+          },
+          "auth_prefix": {
+            "default": "",
+            "maxLength": 32,
+            "title": "Auth Prefix",
+            "type": "string"
+          },
+          "auth_secret_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Secret Name"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "endpoint_url": {
+            "minLength": 1,
+            "title": "Endpoint Url",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "timeout_s": {
+            "default": 15.0,
+            "maximum": 60.0,
+            "minimum": 1.0,
+            "title": "Timeout S",
+            "type": "number"
+          },
+          "transport": {
+            "const": "streamable_http",
+            "default": "streamable_http",
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "endpoint_url"
+        ],
+        "title": "McpServerCreateRequest",
+        "type": "object"
+      },
+      "McpServerDTO": {
+        "additionalProperties": false,
+        "description": "Registered Streamable HTTP MCP server with discovered tools and policies.",
+        "properties": {
+          "auth_header_name": {
+            "default": "Authorization",
+            "title": "Auth Header Name",
+            "type": "string"
+          },
+          "auth_prefix": {
+            "default": "",
+            "title": "Auth Prefix",
+            "type": "string"
+          },
+          "auth_secret_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Secret Name"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "discovered_tools": {
+            "items": {
+              "$ref": "#/components/schemas/McpDiscoveredToolDTO"
+            },
+            "title": "Discovered Tools",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "endpoint_url": {
+            "minLength": 1,
+            "title": "Endpoint Url",
+            "type": "string"
+          },
+          "last_discovered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Discovered At"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "server_id": {
+            "minLength": 1,
+            "title": "Server Id",
+            "type": "string"
+          },
+          "timeout_s": {
+            "maximum": 60.0,
+            "minimum": 1.0,
+            "title": "Timeout S",
+            "type": "number"
+          },
+          "tool_policies": {
+            "additionalProperties": {
+              "enum": [
+                "disabled",
+                "read_only",
+                "require_approval"
+              ],
+              "type": "string"
+            },
+            "title": "Tool Policies",
+            "type": "object"
+          },
+          "transport": {
+            "const": "streamable_http",
+            "default": "streamable_http",
+            "title": "Transport",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "name",
+          "endpoint_url",
+          "timeout_s",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "McpServerDTO",
+        "type": "object"
+      },
+      "McpServerDeleteResponse": {
+        "additionalProperties": false,
+        "description": "Response payload for ``DELETE /api/mcp-servers/{server_id}``.",
+        "properties": {
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "server_id": {
+            "minLength": 1,
+            "title": "Server Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "server_id"
+        ],
+        "title": "McpServerDeleteResponse",
+        "type": "object"
+      },
+      "McpServerDiscoverRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/mcp-servers/{server_id}/discover`` (accepts ``{}``).",
+        "properties": {},
+        "title": "McpServerDiscoverRequest",
+        "type": "object"
+      },
+      "McpServerUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Partial/full update payload for ``PUT /api/mcp-servers/{server_id}``.",
+        "properties": {
+          "auth_header_name": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Header Name"
+          },
+          "auth_prefix": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Prefix"
+          },
+          "auth_secret_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Secret Name"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "endpoint_url": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoint Url"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "timeout_s": {
+            "anyOf": [
+              {
+                "maximum": 60.0,
+                "minimum": 1.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout S"
+          },
+          "tool_policies": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "enum": [
+                    "disabled",
+                    "read_only",
+                    "require_approval"
+                  ],
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Policies"
+          }
+        },
+        "title": "McpServerUpdateRequest",
+        "type": "object"
+      },
+      "McpServersListResponse": {
+        "additionalProperties": false,
+        "description": "Collection payload returned by ``GET /api/mcp-servers``.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/McpServerDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "McpServersListResponse",
+        "type": "object"
+      },
+      "McpToolCallDTO": {
+        "additionalProperties": false,
+        "description": "Persisted bounded, redacted MCP tool call audit record.",
+        "properties": {
+          "args_json": {
+            "default": "{}",
+            "title": "Args Json",
+            "type": "string"
+          },
+          "call_id": {
+            "minLength": 1,
+            "title": "Call Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "duration_ms": {
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "invocation_kind": {
+            "enum": [
+              "test",
+              "read",
+              "approved_action"
+            ],
+            "title": "Invocation Kind",
+            "type": "string"
+          },
+          "result_preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Preview"
+          },
+          "server_id": {
+            "minLength": 1,
+            "title": "Server Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "error",
+              "timeout",
+              "blocked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tool_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tool Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "server_id",
+          "tool_name",
+          "invocation_kind",
+          "status",
+          "duration_ms",
+          "created_at"
+        ],
+        "title": "McpToolCallDTO",
+        "type": "object"
+      },
+      "McpToolCallsListResponse": {
+        "additionalProperties": false,
+        "description": "Collection payload returned by ``GET /api/mcp-servers/{server_id}/calls``.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/McpToolCallDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "server_id": {
+            "minLength": 1,
+            "title": "Server Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "items"
+        ],
+        "title": "McpToolCallsListResponse",
+        "type": "object"
+      },
+      "McpToolTestRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/mcp-servers/{server_id}/tools/{tool_name}/test``.",
+        "properties": {
+          "arguments": {
+            "additionalProperties": true,
+            "title": "Arguments",
+            "type": "object"
+          }
+        },
+        "title": "McpToolTestRequest",
+        "type": "object"
+      },
       "ModelConfigRoleUpdateRequest": {
         "additionalProperties": false,
         "description": "Request payload for ``PUT /api/model-configs/{role}``.",
@@ -4732,7 +5243,8 @@
           "kind": {
             "enum": [
               "header",
-              "cookie"
+              "cookie",
+              "mcp_token"
             ],
             "title": "Kind",
             "type": "string"
@@ -4798,7 +5310,8 @@
           "kind": {
             "enum": [
               "header",
-              "cookie"
+              "cookie",
+              "mcp_token"
             ],
             "title": "Kind",
             "type": "string"
@@ -4808,6 +5321,13 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "referenced_by_mcp_server_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Referenced By Mcp Server Ids",
+            "type": "array"
           },
           "referenced_by_source_ids": {
             "items": {
@@ -4862,7 +5382,8 @@
               {
                 "enum": [
                   "header",
-                  "cookie"
+                  "cookie",
+                  "mcp_token"
                 ],
                 "type": "string"
               },
@@ -7374,6 +7895,365 @@
         "summary": "Health",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/mcp-servers": {
+      "get": {
+        "operationId": "list_mcp_servers_api_mcp_servers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServersListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Mcp Servers",
+        "tags": [
+          "mcp"
+        ]
+      },
+      "post": {
+        "operationId": "create_mcp_server_api_mcp_servers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Mcp Server",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/api/mcp-servers/{server_id}": {
+      "delete": {
+        "operationId": "delete_mcp_server_api_mcp_servers__server_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDeleteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Mcp Server",
+        "tags": [
+          "mcp"
+        ]
+      },
+      "get": {
+        "operationId": "get_mcp_server_api_mcp_servers__server_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Mcp Server",
+        "tags": [
+          "mcp"
+        ]
+      },
+      "put": {
+        "operationId": "update_mcp_server_api_mcp_servers__server_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Mcp Server",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/api/mcp-servers/{server_id}/calls": {
+      "get": {
+        "operationId": "list_mcp_tool_calls_api_mcp_servers__server_id__calls_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpToolCallsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Mcp Tool Calls",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/api/mcp-servers/{server_id}/discover": {
+      "post": {
+        "operationId": "discover_mcp_server_tools_api_mcp_servers__server_id__discover_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServerDiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Discover Mcp Server Tools",
+        "tags": [
+          "mcp"
+        ]
+      }
+    },
+    "/api/mcp-servers/{server_id}/tools/{tool_name}/test": {
+      "post": {
+        "operationId": "test_mcp_tool_api_mcp_servers__server_id__tools__tool_name__test_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "server_id",
+            "required": true,
+            "schema": {
+              "title": "Server Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "tool_name",
+            "required": true,
+            "schema": {
+              "title": "Tool Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpToolTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpToolCallDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Test Mcp Tool",
+        "tags": [
+          "mcp"
         ]
       }
     },
