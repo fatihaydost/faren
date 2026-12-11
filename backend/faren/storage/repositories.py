@@ -91,7 +91,17 @@ _SOURCE_SELECT_COLUMNS: str = (
     "probation_verified_runs, probation_required_runs, last_healthy_bundle_id, "
     "last_run_at, last_healthy_at, created_at, updated_at, "
     "radar_id, schedule_enabled, schedule_interval_s, next_run_at, "
-    "consecutive_fetch_errors, notify_on_gone"
+    "consecutive_fetch_errors, notify_on_gone, repair_attempts_for_incident"
+)
+_REPAIR_ATTEMPT_SELECT_COLUMNS: str = (
+    "attempt_id, source_id, run_id, from_spec_version, to_spec_version, trigger_reason, "
+    "attempt_number, status, patch_ops_json, shadow_overlap_score, shadow_fill_rate, "
+    "shadow_record_count, model, detail, llm_calls, total_tokens, duration_ms, "
+    "started_at, finished_at"
+)
+_HEALTH_CANARY_SELECT_COLUMNS: str = (
+    "check_id, source_id, spec_version, dom_fingerprint, outcome, extracted_count, "
+    "estimated_count, llm_calls, total_tokens, checked_at"
 )
 _RADAR_BRIEF_SELECT_COLUMNS: str = (
     "brief_id, radar_id, source_id, run_id, headline, summary, items_json, "
@@ -372,6 +382,7 @@ class SourceRow(BaseModel):
     next_run_at: UtcDatetime | None = None
     consecutive_fetch_errors: int = Field(default=0, ge=0)
     notify_on_gone: bool = False
+    repair_attempts_for_incident: int = Field(default=0, ge=0)
     created_at: UtcDatetime
     updated_at: UtcDatetime
 
@@ -403,6 +414,7 @@ class SourceRow(BaseModel):
         "probation_required_runs",
         "schedule_interval_s",
         "consecutive_fetch_errors",
+        "repair_attempts_for_incident",
         mode="before",
     )
     @classmethod
@@ -937,6 +949,7 @@ def _row_to_source(row: sqlite3.Row) -> SourceRow:
         next_run_at=parse_sqlite_utc(str(next_run_raw)) if next_run_raw is not None else None,
         consecutive_fetch_errors=int(row["consecutive_fetch_errors"]),
         notify_on_gone=bool(row["notify_on_gone"]),
+        repair_attempts_for_incident=int(row["repair_attempts_for_incident"]),
         created_at=parse_sqlite_utc(str(row["created_at"])),
         updated_at=parse_sqlite_utc(str(row["updated_at"])),
     )
@@ -1211,9 +1224,10 @@ class SourceRepository:
                 next_run_at,
                 consecutive_fetch_errors,
                 notify_on_gone,
+                repair_attempts_for_incident,
                 created_at,
                 updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 source.source_id,
@@ -1240,6 +1254,7 @@ class SourceRepository:
                 format_sqlite_utc(source.next_run_at) if source.next_run_at is not None else None,
                 source.consecutive_fetch_errors,
                 int(source.notify_on_gone),
+                source.repair_attempts_for_incident,
                 format_sqlite_utc(source.created_at),
                 format_sqlite_utc(source.updated_at),
             ),
@@ -1294,7 +1309,8 @@ class SourceRepository:
     ) -> list[SourceRow]:
         """Return scheduled sources due at or before ``now`` in deterministic order.
 
-        Excludes ``schedule_enabled = 0``, ``exploring`` sources, ``needs_attention`` sources,
+        Excludes ``schedule_enabled = 0``, ``exploring`` sources, ``needs_attention``,
+        ``confirmed_drift``, and ``repairing`` sources (keeping ``probation`` eligible),
         future ``next_run_at``, and sources attached to a paused Radar.
         """
         _validate_positive_limit(limit)
@@ -1305,7 +1321,7 @@ class SourceRepository:
             FROM sources
             WHERE schedule_enabled = 1
               AND graduation_state IN ('probation', 'scripted')
-              AND health_state != 'needs_attention'
+              AND health_state NOT IN ('needs_attention', 'confirmed_drift', 'repairing')
               AND (next_run_at IS NULL OR next_run_at <= ?)
               AND (
                   radar_id IS NULL
@@ -1342,7 +1358,7 @@ class SourceRepository:
             WHERE source_id = ?
               AND schedule_enabled = 1
               AND graduation_state IN ('probation', 'scripted')
-              AND health_state != 'needs_attention'
+              AND health_state NOT IN ('needs_attention', 'confirmed_drift', 'repairing')
               AND (
                   radar_id IS NULL
                   OR EXISTS (
@@ -1577,6 +1593,7 @@ class SourceRepository:
                 next_run_at = ?,
                 consecutive_fetch_errors = ?,
                 notify_on_gone = ?,
+                repair_attempts_for_incident = ?,
                 updated_at = ?
             WHERE source_id = ?
             """,
@@ -1612,6 +1629,7 @@ class SourceRepository:
                 ),
                 validated.consecutive_fetch_errors,
                 int(validated.notify_on_gone),
+                validated.repair_attempts_for_incident,
                 format_sqlite_utc(validated.updated_at),
                 validated.source_id,
             ),
@@ -1619,6 +1637,36 @@ class SourceRepository:
         if cursor.rowcount == 0:
             raise LookupError(f"Source not found: {validated.source_id}")
         return validated
+
+    @staticmethod
+    def reset_stuck_repair_states(
+        conn: sqlite3.Connection,
+        *,
+        updated_at: datetime,
+    ) -> list[str]:
+        """Reset stuck ``confirmed_drift``/``repairing`` sources to ``needs_attention`` (m1)."""
+        updated_iso = format_sqlite_utc(updated_at)
+        rows = conn.execute(
+            """
+            SELECT source_id
+            FROM sources
+            WHERE health_state IN ('confirmed_drift', 'repairing')
+            ORDER BY source_id ASC
+            """
+        ).fetchall()
+        source_ids = [str(row["source_id"]) for row in rows]
+        if not source_ids:
+            return []
+        conn.execute(
+            """
+            UPDATE sources
+            SET health_state = 'needs_attention',
+                updated_at = CASE WHEN created_at > ? THEN created_at ELSE ? END
+            WHERE health_state IN ('confirmed_drift', 'repairing')
+            """,
+            (updated_iso, updated_iso),
+        )
+        return source_ids
 
     @staticmethod
     def delete(conn: sqlite3.Connection, source_id: str) -> bool:
@@ -3833,6 +3881,507 @@ class FeedbackRepository:
         return deleted
 
 
+RepairTriggerReason = Literal["extract_error", "empty_drift", "key_drift", "manual"]
+RepairAttemptStatus = Literal["running", "succeeded", "failed", "rejected_shadow", "exhausted"]
+HealthCanaryOutcome = Literal["confirmed_drift", "empty_ok", "count_ok", "inconclusive"]
+
+
+class RepairAttemptRow(BaseModel):
+    """Persisted representation of a row in the ``repair_attempts`` table (0006)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempt_id: str = Field(..., min_length=1)
+    source_id: str = Field(..., min_length=1)
+    run_id: str | None = None
+    from_spec_version: int = Field(..., ge=1)
+    to_spec_version: int | None = Field(default=None, ge=2)
+    trigger_reason: RepairTriggerReason
+    attempt_number: int = Field(..., ge=1, le=2)
+    status: RepairAttemptStatus
+    patch_ops_json: str | None = None
+    shadow_overlap_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    shadow_fill_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    shadow_record_count: int | None = Field(default=None, ge=0)
+    model: str | None = None
+    detail: str | None = None
+    llm_calls: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    duration_ms: float | None = Field(default=None, ge=0.0)
+    started_at: UtcDatetime
+    finished_at: UtcDatetime | None = None
+
+    @field_validator("attempt_id", "source_id")
+    @classmethod
+    def _validate_required_ids(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("run_id")
+    @classmethod
+    def _validate_optional_run_id(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "run_id")
+        return value
+
+    @field_validator(
+        "from_spec_version",
+        "to_spec_version",
+        "attempt_number",
+        "shadow_overlap_score",
+        "shadow_fill_rate",
+        "shadow_record_count",
+        "llm_calls",
+        "total_tokens",
+        "duration_ms",
+        mode="before",
+    )
+    @classmethod
+    def _validate_numeric_fields(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+    @model_validator(mode="after")
+    def _validate_cross_fields(self) -> RepairAttemptRow:
+        if self.to_spec_version is not None and self.to_spec_version <= self.from_spec_version:
+            raise ValueError("to_spec_version must be strictly greater than from_spec_version")
+        if self.finished_at is not None and self.finished_at < self.started_at:
+            raise ValueError("finished_at must be greater than or equal to started_at")
+        return self
+
+
+class HealthCanaryCheckRow(BaseModel):
+    """Persisted representation of a row in the ``health_canary_checks`` table (0006)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    check_id: str = Field(..., min_length=1)
+    source_id: str = Field(..., min_length=1)
+    spec_version: int = Field(..., ge=1)
+    dom_fingerprint: str = Field(..., min_length=1)
+    outcome: HealthCanaryOutcome
+    extracted_count: int = Field(..., ge=0)
+    estimated_count: int | None = Field(default=None, ge=0)
+    llm_calls: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    checked_at: UtcDatetime
+
+    @field_validator("check_id", "source_id", "dom_fingerprint")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator(
+        "spec_version",
+        "extracted_count",
+        "estimated_count",
+        "llm_calls",
+        "total_tokens",
+        mode="before",
+    )
+    @classmethod
+    def _validate_numeric_fields(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+def _row_to_repair_attempt(row: sqlite3.Row) -> RepairAttemptRow:
+    run_id_raw = row["run_id"]
+    to_ver_raw = row["to_spec_version"]
+    patch_raw = row["patch_ops_json"]
+    overlap_raw = row["shadow_overlap_score"]
+    fill_raw = row["shadow_fill_rate"]
+    rec_cnt_raw = row["shadow_record_count"]
+    model_raw = row["model"]
+    detail_raw = row["detail"]
+    dur_raw = row["duration_ms"]
+    fin_raw = row["finished_at"]
+    return RepairAttemptRow(
+        attempt_id=str(row["attempt_id"]),
+        source_id=str(row["source_id"]),
+        run_id=str(run_id_raw) if run_id_raw is not None else None,
+        from_spec_version=int(row["from_spec_version"]),
+        to_spec_version=int(to_ver_raw) if to_ver_raw is not None else None,
+        trigger_reason=cast(RepairTriggerReason, str(row["trigger_reason"])),
+        attempt_number=int(row["attempt_number"]),
+        status=cast(RepairAttemptStatus, str(row["status"])),
+        patch_ops_json=str(patch_raw) if patch_raw is not None else None,
+        shadow_overlap_score=float(overlap_raw) if overlap_raw is not None else None,
+        shadow_fill_rate=float(fill_raw) if fill_raw is not None else None,
+        shadow_record_count=int(rec_cnt_raw) if rec_cnt_raw is not None else None,
+        model=str(model_raw) if model_raw is not None else None,
+        detail=str(detail_raw) if detail_raw is not None else None,
+        llm_calls=int(row["llm_calls"]),
+        total_tokens=int(row["total_tokens"]),
+        duration_ms=float(dur_raw) if dur_raw is not None else None,
+        started_at=parse_sqlite_utc(str(row["started_at"])),
+        finished_at=parse_sqlite_utc(str(fin_raw)) if fin_raw is not None else None,
+    )
+
+
+def _row_to_health_canary_check(row: sqlite3.Row) -> HealthCanaryCheckRow:
+    est_raw = row["estimated_count"]
+    return HealthCanaryCheckRow(
+        check_id=str(row["check_id"]),
+        source_id=str(row["source_id"]),
+        spec_version=int(row["spec_version"]),
+        dom_fingerprint=str(row["dom_fingerprint"]),
+        outcome=cast(HealthCanaryOutcome, str(row["outcome"])),
+        extracted_count=int(row["extracted_count"]),
+        estimated_count=int(est_raw) if est_raw is not None else None,
+        llm_calls=int(row["llm_calls"]),
+        total_tokens=int(row["total_tokens"]),
+        checked_at=parse_sqlite_utc(str(row["checked_at"])),
+    )
+
+
+class RepairAttemptRepository:
+    """Transactional CRUD repository for ``repair_attempts`` (C3, C5, D6, m1)."""
+
+    @staticmethod
+    def insert(conn: sqlite3.Connection, attempt: RepairAttemptRow) -> RepairAttemptRow:
+        """Insert a new repair attempt row (enforces ``ux_repair_attempts_single_running``)."""
+        validated = RepairAttemptRow.model_validate(attempt.model_dump())
+        conn.execute(
+            """
+            INSERT INTO repair_attempts (
+                attempt_id,
+                source_id,
+                run_id,
+                from_spec_version,
+                to_spec_version,
+                trigger_reason,
+                attempt_number,
+                status,
+                patch_ops_json,
+                shadow_overlap_score,
+                shadow_fill_rate,
+                shadow_record_count,
+                model,
+                detail,
+                llm_calls,
+                total_tokens,
+                duration_ms,
+                started_at,
+                finished_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                validated.attempt_id,
+                validated.source_id,
+                validated.run_id,
+                validated.from_spec_version,
+                validated.to_spec_version,
+                validated.trigger_reason,
+                validated.attempt_number,
+                validated.status,
+                validated.patch_ops_json,
+                validated.shadow_overlap_score,
+                validated.shadow_fill_rate,
+                validated.shadow_record_count,
+                validated.model,
+                validated.detail,
+                validated.llm_calls,
+                validated.total_tokens,
+                validated.duration_ms,
+                format_sqlite_utc(validated.started_at),
+                (
+                    format_sqlite_utc(validated.finished_at)
+                    if validated.finished_at is not None
+                    else None
+                ),
+            ),
+        )
+        return validated
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, attempt_id: str) -> RepairAttemptRow | None:
+        """Return a repair attempt by ``attempt_id``, or ``None`` if not found."""
+        row = conn.execute(
+            f"""
+            SELECT {_REPAIR_ATTEMPT_SELECT_COLUMNS}
+            FROM repair_attempts
+            WHERE attempt_id = ?
+            """,
+            (attempt_id,),
+        ).fetchone()
+        return _row_to_repair_attempt(row) if row is not None else None
+
+    @staticmethod
+    def update(conn: sqlite3.Connection, attempt: RepairAttemptRow) -> RepairAttemptRow:
+        """Update an existing repair attempt row; raises ``LookupError`` if missing."""
+        validated = RepairAttemptRow.model_validate(attempt.model_dump())
+        cursor = conn.execute(
+            """
+            UPDATE repair_attempts
+            SET to_spec_version = ?,
+                status = ?,
+                patch_ops_json = ?,
+                shadow_overlap_score = ?,
+                shadow_fill_rate = ?,
+                shadow_record_count = ?,
+                model = ?,
+                detail = ?,
+                llm_calls = ?,
+                total_tokens = ?,
+                duration_ms = ?,
+                finished_at = ?
+            WHERE attempt_id = ?
+            """,
+            (
+                validated.to_spec_version,
+                validated.status,
+                validated.patch_ops_json,
+                validated.shadow_overlap_score,
+                validated.shadow_fill_rate,
+                validated.shadow_record_count,
+                validated.model,
+                validated.detail,
+                validated.llm_calls,
+                validated.total_tokens,
+                validated.duration_ms,
+                (
+                    format_sqlite_utc(validated.finished_at)
+                    if validated.finished_at is not None
+                    else None
+                ),
+                validated.attempt_id,
+            ),
+        )
+        if cursor.rowcount == 0:
+            raise LookupError(f"RepairAttempt not found: {validated.attempt_id}")
+        return validated
+
+    @staticmethod
+    def get_running_for_source(
+        conn: sqlite3.Connection,
+        source_id: str,
+    ) -> RepairAttemptRow | None:
+        """Return the active ``status='running'`` repair attempt for ``source_id``, if any."""
+        row = conn.execute(
+            f"""
+            SELECT {_REPAIR_ATTEMPT_SELECT_COLUMNS}
+            FROM repair_attempts
+            WHERE source_id = ?
+              AND status = 'running'
+            LIMIT 1
+            """,
+            (source_id,),
+        ).fetchone()
+        return _row_to_repair_attempt(row) if row is not None else None
+
+    @staticmethod
+    def latest_for_source(
+        conn: sqlite3.Connection,
+        source_id: str,
+    ) -> RepairAttemptRow | None:
+        """Return the most recent repair attempt for ``source_id``, or ``None``."""
+        row = conn.execute(
+            f"""
+            SELECT {_REPAIR_ATTEMPT_SELECT_COLUMNS}
+            FROM repair_attempts
+            WHERE source_id = ?
+            ORDER BY started_at DESC, attempt_id DESC
+            LIMIT 1
+            """,
+            (source_id,),
+        ).fetchone()
+        return _row_to_repair_attempt(row) if row is not None else None
+
+    @staticmethod
+    def list_for_source(
+        conn: sqlite3.Connection,
+        source_id: str,
+        *,
+        limit: int = 20,
+    ) -> list[RepairAttemptRow]:
+        """List recent repair attempts for ``source_id`` newest-first."""
+        validated_limit = _validate_bounded_limit(limit)
+        rows = conn.execute(
+            f"""
+            SELECT {_REPAIR_ATTEMPT_SELECT_COLUMNS}
+            FROM repair_attempts
+            WHERE source_id = ?
+            ORDER BY started_at DESC, attempt_id DESC
+            LIMIT ?
+            """,
+            (source_id, validated_limit),
+        ).fetchall()
+        return [_row_to_repair_attempt(row) for row in rows]
+
+    @staticmethod
+    def count_for_day(
+        conn: sqlite3.Connection,
+        *,
+        source_id: str,
+        day_utc: str,
+    ) -> int:
+        """Count total repair attempts started for ``source_id`` on ``day_utc`` (C3/C4)."""
+        _require_non_blank(source_id, "source_id")
+        day_start_iso, next_day_start_iso = _parse_utc_day_bounds(day_utc)
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM repair_attempts
+            WHERE source_id = ?
+              AND started_at >= ?
+              AND started_at < ?
+            """,
+            (source_id, day_start_iso, next_day_start_iso),
+        ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    @staticmethod
+    def fail_orphaned_running(
+        conn: sqlite3.Connection,
+        *,
+        finished_at: datetime,
+        detail: str = "interrupted_by_shutdown",
+    ) -> list[RepairAttemptRow]:
+        """Mark all orphaned ``status='running'`` repair attempts as ``failed`` (m1)."""
+        finished_utc = validate_utc_datetime(finished_at)
+        _require_non_blank(detail, "detail")
+        rows = conn.execute(
+            f"""
+            SELECT {_REPAIR_ATTEMPT_SELECT_COLUMNS}
+            FROM repair_attempts
+            WHERE status = 'running'
+            ORDER BY started_at ASC, attempt_id ASC
+            """
+        ).fetchall()
+        if not rows:
+            return []
+        updated_rows: list[RepairAttemptRow] = []
+        for raw in rows:
+            existing = _row_to_repair_attempt(raw)
+            effective_finished = max(finished_utc, existing.started_at)
+            updated = existing.model_copy(
+                update={
+                    "status": "failed",
+                    "detail": detail,
+                    "finished_at": effective_finished,
+                }
+            )
+            RepairAttemptRepository.update(conn, updated)
+            updated_rows.append(updated)
+        return updated_rows
+
+
+class HealthCanaryCheckRepository:
+    """Transactional CRUD repository for ``health_canary_checks`` (C2, n5)."""
+
+    @staticmethod
+    def insert(conn: sqlite3.Connection, check: HealthCanaryCheckRow) -> HealthCanaryCheckRow:
+        """Insert a persisted Health Canary evaluation row."""
+        validated = HealthCanaryCheckRow.model_validate(check.model_dump())
+        conn.execute(
+            """
+            INSERT INTO health_canary_checks (
+                check_id,
+                source_id,
+                spec_version,
+                dom_fingerprint,
+                outcome,
+                extracted_count,
+                estimated_count,
+                llm_calls,
+                total_tokens,
+                checked_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                validated.check_id,
+                validated.source_id,
+                validated.spec_version,
+                validated.dom_fingerprint,
+                validated.outcome,
+                validated.extracted_count,
+                validated.estimated_count,
+                validated.llm_calls,
+                validated.total_tokens,
+                format_sqlite_utc(validated.checked_at),
+            ),
+        )
+        return validated
+
+    @staticmethod
+    def latest_cached_positive(
+        conn: sqlite3.Connection,
+        *,
+        source_id: str,
+        spec_version: int,
+        dom_fingerprint: str,
+        since: datetime,
+    ) -> HealthCanaryCheckRow | None:
+        """Return newest ``empty_ok``/``count_ok`` row matching fingerprint at/after ``since``."""
+        _require_non_blank(source_id, "source_id")
+        validated_version = _validate_positive_int(spec_version, "spec_version")
+        _require_non_blank(dom_fingerprint, "dom_fingerprint")
+        since_iso = format_sqlite_utc(since)
+        row = conn.execute(
+            f"""
+            SELECT {_HEALTH_CANARY_SELECT_COLUMNS}
+            FROM health_canary_checks
+            WHERE source_id = ?
+              AND spec_version = ?
+              AND dom_fingerprint = ?
+              AND outcome IN ('empty_ok', 'count_ok')
+              AND checked_at >= ?
+            ORDER BY checked_at DESC, check_id DESC
+            LIMIT 1
+            """,
+            (source_id, validated_version, dom_fingerprint, since_iso),
+        ).fetchone()
+        return _row_to_health_canary_check(row) if row is not None else None
+
+    @staticmethod
+    def count_llm_calls_for_day(
+        conn: sqlite3.Connection,
+        *,
+        source_id: str,
+        day_utc: str,
+    ) -> int:
+        """Count Health Canary rows that invoked an LLM (``llm_calls > 0``) on ``day_utc``."""
+        _require_non_blank(source_id, "source_id")
+        day_start_iso, next_day_start_iso = _parse_utc_day_bounds(day_utc)
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM health_canary_checks
+            WHERE source_id = ?
+              AND llm_calls > 0
+              AND checked_at >= ?
+              AND checked_at < ?
+            """,
+            (source_id, day_start_iso, next_day_start_iso),
+        ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    @staticmethod
+    def latest_for_day(
+        conn: sqlite3.Connection,
+        *,
+        source_id: str,
+        spec_version: int,
+        day_utc: str,
+    ) -> HealthCanaryCheckRow | None:
+        """Return the newest same-UTC-day Health Canary check for ``(source_id, spec_version)``."""
+        _require_non_blank(source_id, "source_id")
+        validated_version = _validate_positive_int(spec_version, "spec_version")
+        day_start_iso, next_day_start_iso = _parse_utc_day_bounds(day_utc)
+        row = conn.execute(
+            f"""
+            SELECT {_HEALTH_CANARY_SELECT_COLUMNS}
+            FROM health_canary_checks
+            WHERE source_id = ?
+              AND spec_version = ?
+              AND checked_at >= ?
+              AND checked_at < ?
+            ORDER BY checked_at DESC, check_id DESC
+            LIMIT 1
+            """,
+            (source_id, validated_version, day_start_iso, next_day_start_iso),
+        ).fetchone()
+        return _row_to_health_canary_check(row) if row is not None else None
+
+
 __all__ = [
     "DEFAULT_STALE_EXPLORE_FAILURE_REASON",
     "DEFAULT_STALE_RUN_ERROR_MESSAGE",
@@ -3848,6 +4397,9 @@ __all__ = [
     "FeedbackRepository",
     "FeedbackRow",
     "FeedbackVote",
+    "HealthCanaryCheckRepository",
+    "HealthCanaryCheckRow",
+    "HealthCanaryOutcome",
     "InvalidCursorError",
     "LatestRunEventSummary",
     "ProbationOutcome",
@@ -3862,6 +4414,10 @@ __all__ = [
     "RecordPage",
     "RecordRepository",
     "RecordStatusFilter",
+    "RepairAttemptRepository",
+    "RepairAttemptRow",
+    "RepairAttemptStatus",
+    "RepairTriggerReason",
     "RunRepository",
     "RunRow",
     "RunRowStatus",

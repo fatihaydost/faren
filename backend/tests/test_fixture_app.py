@@ -424,6 +424,69 @@ async def test_v1b_fixture_mode_distinct_records_endpoints_and_builtin_extractio
     assert logs
 
 
+async def test_fixture_v3_redesign_renders_same_six_v1_keys_in_incompatible_dom() -> None:
+    """v3_redesign keeps the exact 6 v1 keys in a table layout that breaks v1 card selectors."""
+    v1_cards = _parse_announcement_cards(render_fixture_html("v1"))
+    redesign_html = render_fixture_html("v3_redesign")
+    assert redesign_html == render_fixture_html("v3_redesign")
+
+    soup = BeautifulSoup(redesign_html, "lxml")
+    assert soup.select("article.announcement-card") == []
+    assert soup.select("section#announcements-list") == []
+
+    rows = soup.select("table.grant-table tbody tr.grant-row")
+    assert len(rows) == 6
+    parsed_ids = [str(row.get("data-grant-code")) for row in rows]
+    assert parsed_ids == [card["id"] for card in v1_cards]
+    for row, v1_card in zip(rows, v1_cards, strict=True):
+        link = row.select_one("td.grant-title a")
+        assert link is not None
+        assert link.get_text(strip=True) == v1_card["title"]
+        assert link.get("href") == v1_card["href"]
+        deadline_td = row.select_one("td.grant-deadline")
+        stipend_td = row.select_one("td.grant-stipend")
+        views_td = row.select_one("td.grant-views")
+        assert deadline_td is not None and deadline_td.get_text(strip=True) == v1_card["deadline"]
+        assert stipend_td is not None and int(stipend_td.get_text(strip=True)) == v1_card["stipend"]
+        assert views_td is not None and views_td.get_text(strip=True) == v1_card["views_text"]
+
+    # Built-in v1 card extractor raises ValueError on v3_redesign (proving incompatible DOM).
+    raw_bytes = redesign_html.encode("utf-8")
+    bundle = SnapshotBundle(
+        bundle_id="bnd_v3_redesign",
+        source_id="src_v3_redesign",
+        fetched_at=datetime(2026, 12, 11, 12, 0, tzinfo=UTC),
+        documents=[
+            SnapshotDoc(
+                url="http://127.0.0.1:8765/announcements",
+                content_type="text/html; charset=utf-8",
+                status_code=200,
+                sha256=hashlib.sha256(raw_bytes).hexdigest(),
+                raw_bytes_path="doc_redesign.html",
+            )
+        ],
+    )
+    reader = SnapshotReader.from_mapping(bundle, {"doc_redesign.html": raw_bytes})
+    with pytest.raises(ValueError, match="announcements-list"):
+        extract_fixture_announcements(reader, lambda _l, _m: None)
+
+    # HTTP mode switch + detail route work cleanly for v3_redesign.
+    app = create_fixture_app(initial_mode="v1")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://fixture.test",
+    ) as client:
+        switch = await client.post("/_fixture/mode", json={"mode": "v3_redesign"})
+        assert switch.status_code == 200
+        assert switch.json() == {"mode": "v3_redesign"}
+        page = await client.get("/announcements")
+        assert page.status_code == 200
+        assert page.text == redesign_html
+        detail = await client.get("/announcements/SCH-2026-01")
+        assert detail.status_code == 200
+        assert "Graduate Robotics Fellowship" in detail.text
+
+
 async def test_announcement_detail_endpoint_and_error_modes() -> None:
     """Detail route serves deterministic item HTML for active mode, 404 when absent, or error."""
     app = create_fixture_app(initial_mode="v1")
@@ -635,6 +698,7 @@ def test_fixture_app_exports_and_import_isolation() -> None:
             "v1b",
             "v2",
             "v3_layout",
+            "v3_redesign",
             "v3_empty",
             "v3_keydrift",
             "bulk_rotation",

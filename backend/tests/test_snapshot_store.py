@@ -683,6 +683,78 @@ def test_prune_source_db_and_cleanup_files_enforce_commit_before_unlink(
         conn.close()
 
 
+def test_snapshot_store_ephemeral_pin_refcounts_and_protects_db_and_disk_from_prune(
+    tmp_path: Path,
+) -> None:
+    """In-memory ref-counted ephemeral pins protect snapshots across DB prune and disk cleanup."""
+    store_root = tmp_path / "snapshots"
+    store = SnapshotStore(store_root)
+    conn = open_connection(tmp_path / "ephemeral_pin.db")
+    try:
+        run_migrations(conn)
+        SourceRepository.insert(conn, _make_source_row("src_epin"))
+        base_old = _NOW - timedelta(days=45)
+        for idx in range(4):
+            bid = f"ep_{idx:03d}"
+            bundle = store.save_bundle(
+                "src_epin",
+                [_make_fetched_doc(f"ep-{idx}".encode())],
+                fetched_at=base_old + timedelta(seconds=idx),
+                bundle_id=bid,
+            )
+            SnapshotRepository.insert(conn, bundle)
+        conn.commit()
+
+        # Overlapping double pin on ep_000 (refcount = 2) + context manager pin on ep_001.
+        store.add_ephemeral_pin("ep_000")
+        store.add_ephemeral_pin("ep_000")
+        assert store.ephemeral_pinned_bundle_ids() == frozenset({"ep_000"})
+
+        with store.pin_bundle("ep_001"):
+            assert store.ephemeral_pinned_bundle_ids() == frozenset({"ep_000", "ep_001"})
+            pruned_ids, swept = store.prune_source(
+                conn,
+                "src_epin",
+                now=_NOW,
+                min_keep_count=1,
+            )
+            conn.commit()
+            # Only ep_002 is pruned; ep_003 is newest, ep_000 and ep_001 are ephemerally pinned!
+            assert pruned_ids == ["ep_002"]
+            assert swept == []
+            assert (store_root / "src_epin" / "ep_000" / "doc_000.bin").is_file()
+            assert (store_root / "src_epin" / "ep_001" / "doc_000.bin").is_file()
+            assert not (store_root / "src_epin" / "ep_002").exists()
+
+            # Defense-in-depth: cleanup_pruned_and_orphan_files never deletes an ephemerally
+            # pinned bundle even if passed in pruned_bundle_ids or absent from remaining_bundle_ids.
+            store.cleanup_pruned_and_orphan_files("src_epin", ["ep_000"], frozenset({"ep_003"}))
+            assert (store_root / "src_epin" / "ep_000" / "doc_000.bin").is_file()
+            assert (store_root / "src_epin" / "ep_001" / "doc_000.bin").is_file()
+
+        # Exiting context manager releases ep_001; releasing ep_000 once still keeps refcount = 1.
+        assert store.ephemeral_pinned_bundle_ids() == frozenset({"ep_000"})
+        store.remove_ephemeral_pin("ep_000")
+        assert store.ephemeral_pinned_bundle_ids() == frozenset({"ep_000"})
+
+        pruned_ids_2, _ = store.prune_source(conn, "src_epin", now=_NOW, min_keep_count=1)
+        conn.commit()
+        assert pruned_ids_2 == ["ep_001"]
+        assert (store_root / "src_epin" / "ep_000" / "doc_000.bin").is_file()
+
+        # Second release drops refcount to 0; extra remove is a safe no-op.
+        store.remove_ephemeral_pin("ep_000")
+        store.remove_ephemeral_pin("ep_000")
+        assert store.ephemeral_pinned_bundle_ids() == frozenset()
+
+        pruned_ids_3, _ = store.prune_source(conn, "src_epin", now=_NOW, min_keep_count=1)
+        conn.commit()
+        assert pruned_ids_3 == ["ep_000"]
+        assert not (store_root / "src_epin" / "ep_000").exists()
+    finally:
+        conn.close()
+
+
 def test_snapshot_store_exports_and_import_boundaries() -> None:
     """faren.fetch re-exports SnapshotStore symbols and forbids API/LLM imports."""
     assert DEFAULT_RETENTION_DAYS is ModuleDefaultRetentionDays

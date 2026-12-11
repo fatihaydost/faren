@@ -1088,3 +1088,55 @@ def test_memorization_gate_catches_reversed_slice_literals() -> None:
     report = check_literal_memorization(other_slice_code, records)
     assert report.rejected is False
     assert report.memorized_values == ()
+
+
+def test_dom_parse_cache_populated_even_if_cancelled_immediately_after_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M4a-1 m1: if cancel fires during BeautifulSoup parse, finished cleaned tree still caches."""
+    import faren.agent.dom_inspector as dom_mod
+    from faren.agent.dom_inspector import DomParseCache
+
+    page = b"<html><body><script>bad()</script><main><p class='x'>Hello</p></main></body></html>"
+    reader = _make_reader(page)
+    cache = DomParseCache()
+    cancel_event = threading.Event()
+    parse_calls = 0
+    real_bs = BeautifulSoup
+
+    def _slow_parse_sets_cancel(*args: Any, **kwargs: Any) -> BeautifulSoup:
+        nonlocal parse_calls
+        parse_calls += 1
+        soup = real_bs(*args, **kwargs)
+        # Simulate INSPECT_TIMEOUT_S expiring while lxml/BeautifulSoup was parsing.
+        cancel_event.set()
+        return soup
+
+    monkeypatch.setattr(dom_mod, "BeautifulSoup", _slow_parse_sets_cancel)
+
+    # First call cancels right after caching the finished cleaned tree.
+    with pytest.raises(_InspectCancelledError):
+        _sync_inspect_snapshot(
+            reader,
+            selector="p.x",
+            text_range=None,
+            doc_index=0,
+            cancel_event=cancel_event,
+            cache=cache,
+        )
+    assert parse_calls == 1
+    assert len(cache) == 1
+
+    # Second call hits the cached cleaned tree with ZERO additional parses and stripped <script>.
+    result = _sync_inspect_snapshot(
+        reader,
+        selector="p.x",
+        text_range=None,
+        doc_index=0,
+        cancel_event=None,
+        cache=cache,
+    )
+    assert parse_calls == 1
+    assert result.match_count == 1
+    assert "Hello" in result.content
+    assert "bad()" not in result.content
