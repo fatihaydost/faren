@@ -2,7 +2,7 @@
 
 - **Milestone / Task:** M3 Task 10c (`Radar baseline/unchanged at $0.00 -> v1 -> v2 + prompt injection -> live Analyst -> host-verified Web alert`, plus probation badge)
 - **Run Date (UTC):** `2026-12-11T00:47:19Z` – `2026-12-11T00:47:34Z` (~14.8 s end-to-end, 1 attempt, 0 retries)
-- **Result:** **PASS.** 3/3 scenarios passed. 3 live `:free` calls (2 Analyst, 1 Canary), all `200`/`finish_reason="stop"`. 0 injected or unverified URLs, 0 paid models, 0 leftover containers. Baseline and unchanged runs cost `$0.00` under `ForbiddenLLM`.
+- **Result:** **PASS.** 3/3 scenarios passed. 3 live `:free` calls (2 Analyst, 1 Canary), all `status="ok"`/`finish_reason="stop"`. 0 injected or unverified URLs, 0 paid models, 0 leftover containers. Baseline and unchanged runs cost `$0.00` under `ForbiddenLLM`.
 - **Target Fixture:** Local two-page pricing/announcements fixture (`M3FixtureSite` in `backend/tests/test_l4_m3_radar_analyst.py`, modes `v1` -> `v2` -> `v3`)
 - **Raw Machine Evidence (secret-free):** [`docs/evals/M3-live.results.json`](M3-live.results.json)
 

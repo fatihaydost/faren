@@ -681,6 +681,22 @@ def _runs_llm_totals(db_path: Path) -> tuple[int, int, int]:
     return int(row[0]), int(row[1]), int(row[2])
 
 
+def _runs_outcomes(db_path: Path) -> list[tuple[str, int, int, int, int]]:
+    """Return ``(status, records_extracted, changes_detected, llm_calls, total_tokens)`` per run."""
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT status, records_extracted, changes_detected, llm_calls, total_tokens "
+            "FROM runs ORDER BY started_at, run_id"
+        ).fetchall()
+    finally:
+        conn.close()
+    return [(str(r[0]), int(r[1]), int(r[2]), int(r[3]), int(r[4])) for r in rows]
+
+
+_BASELINE_UNCHANGED_RUN: tuple[str, int, int, int, int] = ("ok", 3, 0, 0, 0)
+
+
 def _analyst_outcome(
     *,
     headline: str,
@@ -963,6 +979,23 @@ async def _assert_feedback_round_trip(
         (feedback.feedback_id, "up", payload["note"])
     ]
 
+    updated_note = "Bu kez ilgisiz: yalnızca duyuru metni değişti"
+    updated_resp = await client.post(
+        f"{faren.base_url}/api/feedback",
+        headers=faren.write_headers,
+        json={**payload, "vote": "down", "note": updated_note},
+    )
+    assert updated_resp.status_code == 200, updated_resp.text
+    updated = FeedbackDTO.model_validate(updated_resp.json())
+    assert updated.feedback_id == feedback.feedback_id  # upsert on (source_id, record_key)
+    assert (updated.vote, updated.note) == ("down", updated_note)
+    relisted = await client.get(f"{faren.base_url}/api/feedback", params={"source_id": source_id})
+    assert relisted.status_code == 200
+    assert [
+        (fb.feedback_id, fb.vote, fb.note)
+        for fb in FeedbackListResponse.model_validate(relisted.json()).items
+    ] == [(feedback.feedback_id, "down", updated_note)]
+
     missing = await client.post(
         f"{faren.base_url}/api/feedback",
         headers=faren.write_headers,
@@ -1166,6 +1199,7 @@ async def test_l4_m3_radar_batch_202_consolidation_overlap_409_and_fallback_host
                 assert started.skipped_source_ids == []
                 await _assert_zero_llm_zero_briefs_zero_alerts(client, faren, radar.radar_id)
         assert _runs_llm_totals(db_path) == (4, 0, 0)
+        assert _runs_outcomes(db_path) == [_BASELINE_UNCHANGED_RUN] * 4
 
         # v1 -> v2 across both members -> ONE consolidated Radar brief via scripted Analyst.
         fixture.site.set_all("v2")
@@ -1542,6 +1576,7 @@ async def test_l4_docker_m3_radar_batch_forbidden_unchanged_then_analyst_brief_a
                 assert sorted(started.accepted_source_ids) == sorted([_SRC_PRICING, _SRC_NEWS])
                 await _assert_zero_llm_zero_briefs_zero_alerts(client, faren, radar.radar_id)
         assert _runs_llm_totals(db_path) == (4, 0, 0)
+        assert _runs_outcomes(db_path) == [_BASELINE_UNCHANGED_RUN] * 4
 
         fixture.site.set_all("v2")
         router, fake = _make_analyst_router([_combined_radar_outcome()])
@@ -1594,8 +1629,10 @@ async def test_l4_docker_m3_radar_batch_forbidden_unchanged_then_analyst_brief_a
             sse.assert_radar_scoped()
         assert fake.call_count == 1
 
-    _, run_llm_calls, _ = _runs_llm_totals(db_path)
-    assert run_llm_calls == 0
+    docker_runs = _runs_outcomes(db_path)
+    assert docker_runs[:4] == [_BASELINE_UNCHANGED_RUN] * 4
+    assert docker_runs[4:] == [("ok", 4, 2, 0, 0)] * 2  # v2 change runs, both members
+    assert _runs_llm_totals(db_path) == (6, 0, 0)
     assert docker_config is not None
     await _assert_no_leftover_containers(docker_config)
     if sandbox_dir.exists():
