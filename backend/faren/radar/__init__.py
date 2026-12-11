@@ -1,5 +1,11 @@
 """Radar change event, health metrics, M3 analyst/alert/feedback, and scheduler contracts."""
 
+from faren.radar.batch_runner import (
+    RadarBatchAlreadyRunningError,
+    RadarBatchService,
+    RadarBatchStartResult,
+    RadarNotFoundError,
+)
 from faren.radar.models import (
     MAX_ANALYST_ITEMS_FOR_LLM,
     MAX_FETCH_BACKOFF_EXP,
@@ -42,7 +48,11 @@ __all__ = [
     "HealthMetrics",
     "HealthState",
     "ItemScore",
+    "RadarBatchAlreadyRunningError",
+    "RadarBatchService",
+    "RadarBatchStartResult",
     "RadarBrief",
+    "RadarNotFoundError",
     "RadarScheduler",
     "RunResult",
     "RunStatus",

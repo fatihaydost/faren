@@ -3429,6 +3429,35 @@ class RadarBriefRepository:
         return _row_to_radar_brief(row) if row is not None else None
 
     @staticmethod
+    def get_probation_badges_by_brief_ids(
+        conn: sqlite3.Connection,
+        brief_ids: Sequence[str],
+    ) -> dict[str, str]:
+        """Return ``brief_id -> probation_badge`` for alerts with a non-null badge."""
+        unique_ids = list(dict.fromkeys(bid for bid in brief_ids if bid))
+        if not unique_ids:
+            return {}
+        badges: dict[str, str] = {}
+        for start in range(0, len(unique_ids), _DELETE_CHUNK_SIZE):
+            chunk = unique_ids[start : start + _DELETE_CHUNK_SIZE]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT brief_id, probation_badge
+                FROM alerts
+                WHERE brief_id IN ({placeholders})
+                  AND probation_badge IS NOT NULL
+                ORDER BY created_at DESC, alert_id DESC
+                """,
+                chunk,
+            ).fetchall()
+            for row in rows:
+                bid = str(row["brief_id"])
+                if bid not in badges:
+                    badges[bid] = str(row["probation_badge"])
+        return badges
+
+    @staticmethod
     def prune_older_than(conn: sqlite3.Connection, *, cutoff: datetime) -> int:
         """Delete finalized briefs strictly older than ``cutoff``; never prunes ``pending`` rows (D4/n6)."""  # noqa: E501
         cutoff_iso = format_sqlite_utc(cutoff)
@@ -3609,6 +3638,35 @@ class AlertRepository:
         return cursor.rowcount
 
     @staticmethod
+    def get_probation_badges_by_brief_ids(
+        conn: sqlite3.Connection,
+        brief_ids: Sequence[str],
+    ) -> dict[str, str]:
+        """Return ``brief_id -> probation_badge`` for alerts with a non-null badge."""
+        unique_ids = list(dict.fromkeys(bid for bid in brief_ids if bid))
+        if not unique_ids:
+            return {}
+        badges: dict[str, str] = {}
+        for start in range(0, len(unique_ids), _DELETE_CHUNK_SIZE):
+            chunk = unique_ids[start : start + _DELETE_CHUNK_SIZE]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT brief_id, probation_badge
+                FROM alerts
+                WHERE brief_id IN ({placeholders})
+                  AND probation_badge IS NOT NULL
+                ORDER BY created_at DESC, alert_id DESC
+                """,
+                chunk,
+            ).fetchall()
+            for row in rows:
+                bid = str(row["brief_id"])
+                if bid not in badges:
+                    badges[bid] = str(row["probation_badge"])
+        return badges
+
+    @staticmethod
     def prune_older_than(conn: sqlite3.Connection, *, cutoff: datetime) -> int:
         """Delete alerts strictly older than ``cutoff`` and return the deleted row count (D4/n6)."""
         cutoff_iso = format_sqlite_utc(cutoff)
@@ -3725,6 +3783,46 @@ class FeedbackRepository:
             LIMIT ?
             """,
             (validated_limit,),
+        ).fetchall()
+        return [_row_to_feedback(row) for row in rows]
+
+    @staticmethod
+    def list_filtered(
+        conn: sqlite3.Connection,
+        *,
+        source_id: str | None = None,
+        radar_id: str | None = None,
+        record_key: str | None = None,
+        limit: int = 200,
+    ) -> list[FeedbackRow]:
+        """Return feedback rows filtered by optional ``source_id``, ``radar_id``, and ``record_key``."""  # noqa: E501
+        validated_limit = _validate_bounded_limit(limit, max_limit=500)
+        conditions: list[str] = []
+        params: list[Any] = []
+        from_sql = "FROM feedback f"
+        if radar_id is not None:
+            from_sql = "FROM feedback f JOIN sources s ON s.source_id = f.source_id"
+            conditions.append("s.radar_id = ?")
+            params.append(radar_id)
+        if source_id is not None:
+            conditions.append("f.source_id = ?")
+            params.append(source_id)
+        if record_key is not None:
+            conditions.append("f.record_key = ?")
+            params.append(record_key)
+
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        params.append(validated_limit)
+        rows = conn.execute(
+            f"""
+            SELECT f.feedback_id, f.source_id, f.record_key, f.event_id, f.brief_id,
+                   f.vote, f.note, f.created_at, f.updated_at
+            {from_sql}
+            {where_sql}
+            ORDER BY f.updated_at DESC, f.feedback_id DESC
+            LIMIT ?
+            """,
+            params,
         ).fetchall()
         return [_row_to_feedback(row) for row in rows]
 

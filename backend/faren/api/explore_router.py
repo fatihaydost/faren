@@ -123,6 +123,12 @@ def create_explore_router() -> APIRouter:
             last_run_at=source_row.last_run_at,
             last_healthy_at=source_row.last_healthy_at,
             last_run_status=None,
+            radar_id=source_row.radar_id,
+            schedule_enabled=source_row.schedule_enabled,
+            schedule_interval_s=source_row.schedule_interval_s,
+            notify_on_gone=source_row.notify_on_gone,
+            next_run_at=source_row.next_run_at,
+            consecutive_fetch_errors=source_row.consecutive_fetch_errors,
         )
         return ExploreStartResponse(
             source=source_dto,

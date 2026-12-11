@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -23,9 +24,12 @@ from faren.api.dto import (
     RunTriggerRequest,
     RunTriggerResponse,
     SourceDetailDTO,
+    SourceScheduleUpdateRequest,
     SourceSummaryDTO,
 )
+from faren.radar.batch_runner import RadarBatchService
 from faren.radar.models import HealthState
+from faren.sandbox.base import SandboxConfigurationError
 from faren.sources.models import SourceSpec
 from faren.sources.orchestrator import (
     RunAlreadyInProgressError,
@@ -41,6 +45,7 @@ from faren.storage.repositories import (
     InvalidCursorError,
     ProbationVerificationRepository,
     ProbationVerificationRow,
+    RadarRepository,
     RecordRepository,
     RunRepository,
     SourceRepository,
@@ -66,6 +71,14 @@ def _require_orchestrator(request: Request) -> SourceRunOrchestrator:
     if orchestrator is None:
         raise HTTPException(status_code=503, detail="Run orchestrator is not initialized")
     return orchestrator
+
+
+class _RouteNotFoundError(Exception):
+    """Internal transaction-boundary error mapped to HTTP 404."""
+
+
+class _RouteConflictError(Exception):
+    """Internal transaction-boundary error mapped to HTTP 409."""
 
 
 def build_probation_verification_dto(
@@ -186,6 +199,12 @@ def build_source_summary_dto(
         last_run_at=source.last_run_at,
         last_healthy_at=source.last_healthy_at,
         last_run_status=latest_run.status if latest_run is not None else None,
+        radar_id=source.radar_id,
+        schedule_enabled=source.schedule_enabled,
+        schedule_interval_s=source.schedule_interval_s,
+        notify_on_gone=source.notify_on_gone,
+        next_run_at=source.next_run_at,
+        consecutive_fetch_errors=source.consecutive_fetch_errors,
     )
 
 
@@ -263,6 +282,12 @@ def build_source_detail_dto(
         last_run_at=source.last_run_at,
         last_healthy_at=source.last_healthy_at,
         last_run_status=latest_run.status if latest_run is not None else None,
+        radar_id=source.radar_id,
+        schedule_enabled=source.schedule_enabled,
+        schedule_interval_s=source.schedule_interval_s,
+        notify_on_gone=source.notify_on_gone,
+        next_run_at=source.next_run_at,
+        consecutive_fetch_errors=source.consecutive_fetch_errors,
         record_schema=active_spec.record_schema if active_spec is not None else None,
         record_key=list(active_spec.record_key) if active_spec is not None else [],
         schema_locked=source.schema_locked,
@@ -429,6 +454,11 @@ def create_sources_router() -> APIRouter:
                     "for this source."
                 )
             },
+            503: {
+                "description": (
+                    "Sandbox runner is misconfigured or unavailable for this extractor."
+                )
+            },
         },
     )
     async def trigger_source_run(
@@ -446,6 +476,9 @@ def create_sources_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (SourceNotReadyError, RunAlreadyInProgressError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SandboxConfigurationError as exc:
+            detail = str(exc).strip() or "Sandbox runner is not configured for this extractor"
+            raise HTTPException(status_code=503, detail=detail) from exc
 
         health_state: HealthState
         if run_result.health_metrics is not None:
@@ -464,6 +497,86 @@ def create_sources_router() -> APIRouter:
             is_stale=health_state != "healthy",
             duration_ms=run_result.duration_ms,
         )
+
+    @router.patch(
+        "/api/sources/{source_id}/schedule",
+        response_model=SourceDetailDTO,
+        responses={
+            404: {"description": "Source or target Radar not found."},
+            409: {
+                "description": (
+                    "Cannot change Radar membership while the source's current or target "
+                    "Radar has an active batch run."
+                )
+            },
+        },
+    )
+    async def update_source_schedule(
+        source_id: str,
+        body: SourceScheduleUpdateRequest,
+        request: Request,
+    ) -> SourceDetailDTO:
+        db = _require_db(request)
+        batch_service: RadarBatchService | None = getattr(
+            request.app.state, "radar_batch_service", None
+        )
+        active_radar_ids = (
+            batch_service.active_radar_ids if batch_service is not None else frozenset()
+        )
+        radar_id_provided = "radar_id" in body.model_fields_set
+        now = datetime.now(UTC)
+
+        def _update_tx(conn: sqlite3.Connection) -> SourceDetailDTO:
+            existing = SourceRepository.get(conn, source_id)
+            if existing is None:
+                raise _RouteNotFoundError(f"Source not found: {source_id!r}")
+
+            if radar_id_provided and body.radar_id != existing.radar_id:
+                if body.radar_id is not None and RadarRepository.get(conn, body.radar_id) is None:
+                    raise _RouteNotFoundError(f"Radar not found: {body.radar_id!r}")
+                if existing.radar_id is not None and existing.radar_id in active_radar_ids:
+                    raise _RouteConflictError(
+                        f"Cannot detach source {source_id!r} while Radar "
+                        f"{existing.radar_id!r} has an active batch run"
+                    )
+                if body.radar_id is not None and body.radar_id in active_radar_ids:
+                    raise _RouteConflictError(
+                        f"Cannot attach source {source_id!r} while Radar "
+                        f"{body.radar_id!r} has an active batch run"
+                    )
+
+            if radar_id_provided:
+                updated = SourceRepository.update_schedule(
+                    conn,
+                    source_id,
+                    schedule_enabled=body.schedule_enabled,
+                    schedule_interval_s=body.schedule_interval_s,
+                    notify_on_gone=body.notify_on_gone,
+                    radar_id=body.radar_id,
+                    now=now,
+                )
+            else:
+                updated = SourceRepository.update_schedule(
+                    conn,
+                    source_id,
+                    schedule_enabled=body.schedule_enabled,
+                    schedule_interval_s=body.schedule_interval_s,
+                    notify_on_gone=body.notify_on_gone,
+                    now=now,
+                )
+            if updated is None:
+                raise _RouteNotFoundError(f"Source not found: {source_id!r}")
+            detail = build_source_detail_dto(conn, updated)
+            if detail is None:
+                raise _RouteNotFoundError(f"Active SourceSpec not found for source: {source_id!r}")
+            return detail
+
+        try:
+            return await db.run(_update_tx)
+        except _RouteNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except _RouteConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return router
 

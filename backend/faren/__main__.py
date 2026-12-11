@@ -345,6 +345,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         db_path=args.db_path,
         heartbeat_interval_s=args.heartbeat_interval,
         bind_port=args.port,
+        enable_scheduler=True,
     )
     config = uvicorn.Config(
         app,

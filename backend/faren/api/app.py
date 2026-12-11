@@ -12,7 +12,7 @@ import tempfile
 import time
 from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,12 +21,22 @@ from pydantic import TypeAdapter
 from pydantic.json_schema import models_json_schema
 
 from faren import __version__
+from faren.agent.analyst import AnalystService
 from faren.agent.service import (
     DEFAULT_GLOBAL_DAILY_TOKEN_BUDGET,
     FAREN_GLOBAL_DAILY_TOKEN_BUDGET_ENV,
     ExploreService,
 )
 from faren.api.dto import (
+    AlertDTO,
+    AlertLinkDTO,
+    AlertReadAllRequest,
+    AlertReadRequest,
+    AlertsListResponse,
+    AlertsReadAllResponse,
+    BriefDTO,
+    BriefItemScoreDTO,
+    BriefsListResponse,
     CanaryDiffRowDTO,
     ChangeEventDTO,
     ChangeEventsListResponse,
@@ -38,10 +48,20 @@ from faren.api.dto import (
     ExploreSessionDTO,
     ExploreStartRequest,
     ExploreStartResponse,
+    FeedbackCreateRequest,
+    FeedbackDTO,
+    FeedbackListResponse,
     HealthResponse,
     LatestRunSummaryDTO,
     ProbationStatusResponse,
     ProbationVerificationDTO,
+    RadarBatchRunRequest,
+    RadarBatchStartResponse,
+    RadarCreateRequest,
+    RadarDetailDTO,
+    RadarsListResponse,
+    RadarSummaryDTO,
+    RadarUpdateRequest,
     RecordDTO,
     RecordsListResponse,
     ReExploreRequest,
@@ -51,9 +71,11 @@ from faren.api.dto import (
     RunTriggerResponse,
     SandboxImagePinSource,
     SourceDetailDTO,
+    SourceScheduleUpdateRequest,
     SourceSummaryDTO,
 )
 from faren.api.explore_router import create_explore_router
+from faren.api.radars_router import create_radars_router
 from faren.api.security import (
     LocalhostGuardMiddleware,
     build_allowed_origin_ports,
@@ -82,6 +104,8 @@ from faren.llm.openai_transport import OpenAICompatTransport
 from faren.llm.rate_limit import KeyedRpmLimiter
 from faren.llm.redaction import install_log_record_redaction
 from faren.llm.router import LLMRouter
+from faren.radar.batch_runner import RadarBatchService
+from faren.radar.scheduler import RadarScheduler
 from faren.sandbox.base import (
     SandboxConfigurationError,
     SandboxRequest,
@@ -108,13 +132,21 @@ from faren.storage.instance_lock import (
     DataDirInstanceLock,
     InstanceLockError,
 )
-from faren.storage.repositories import ExploreSessionRepository, RunRepository
+from faren.storage.repositories import (
+    AlertRepository,
+    ExploreSessionRepository,
+    RadarBriefRepository,
+    RunRepository,
+)
 from faren.testing.forbidden_llm import ForbiddenLLM
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_LLM_REQUESTS_PER_MINUTE: float = 20.0
 DEFAULT_LLM_RPM_BURST: int = 4
+DEFAULT_RETENTION_DAYS: int = 90
+DEFAULT_MAX_CONCURRENT_BACKGROUND_RUNS: int = 2
+DEFAULT_SCHEDULER_TICK_INTERVAL_S: float = 5.0
 
 _SSE_UNION_ADAPTER: TypeAdapter[SSEEvent] = TypeAdapter(SSEEvent)
 
@@ -125,6 +157,7 @@ _API_DTO_MODELS: tuple[type[Any], ...] = (
     ProbationVerificationDTO,
     SourceSummaryDTO,
     SourceDetailDTO,
+    SourceScheduleUpdateRequest,
     RecordDTO,
     RecordsListResponse,
     ChangeEventDTO,
@@ -143,6 +176,25 @@ _API_DTO_MODELS: tuple[type[Any], ...] = (
     ReplayRequest,
     ReplayVerificationResponse,
     ProbationStatusResponse,
+    BriefItemScoreDTO,
+    BriefDTO,
+    BriefsListResponse,
+    RadarSummaryDTO,
+    RadarDetailDTO,
+    RadarsListResponse,
+    RadarCreateRequest,
+    RadarUpdateRequest,
+    RadarBatchRunRequest,
+    RadarBatchStartResponse,
+    AlertLinkDTO,
+    AlertDTO,
+    AlertsListResponse,
+    AlertReadRequest,
+    AlertReadAllRequest,
+    AlertsReadAllResponse,
+    FeedbackDTO,
+    FeedbackCreateRequest,
+    FeedbackListResponse,
 )
 
 
@@ -407,6 +459,9 @@ def create_app(
     llm: Any = None,
     secrets_env_path: Path | None = None,
     global_daily_token_budget: int | None = None,
+    enable_scheduler: bool = False,
+    scheduler_tick_interval_s: float = DEFAULT_SCHEDULER_TICK_INTERVAL_S,
+    analyst_service: AnalystService | None = None,
 ) -> FastAPI:
     """Create the Faren FastAPI app without opening SQLite or touching disk until lifespan start."""
     if (
@@ -416,6 +471,22 @@ def create_app(
     ):
         raise ValueError(
             f"heartbeat_interval_s must be a positive finite number, got {heartbeat_interval_s!r}"
+        )
+    if not isinstance(enable_scheduler, bool):
+        raise TypeError(f"enable_scheduler must be a bool, got {type(enable_scheduler).__name__}")
+    if (
+        isinstance(scheduler_tick_interval_s, bool)
+        or not math.isfinite(scheduler_tick_interval_s)
+        or scheduler_tick_interval_s <= 0.0
+    ):
+        raise ValueError(
+            "scheduler_tick_interval_s must be a positive finite number, "
+            f"got {scheduler_tick_interval_s!r}"
+        )
+    if analyst_service is not None and not isinstance(analyst_service, AnalystService):
+        raise TypeError(
+            f"analyst_service must be an AnalystService or None, "
+            f"got {type(analyst_service).__name__}"
         )
     if sandbox_runner is not None and docker_runner is not None:
         raise ValueError("Cannot specify both sandbox_runner and docker_runner")
@@ -504,6 +575,9 @@ def create_app(
             created_docker_runner: DockerSandboxRunner | None = None
             created_llm_transport: OpenAICompatTransport | None = None
             uninstall_log_redaction: Callable[[], None] | None = None
+            active_analyst_service: AnalystService | None = None
+            radar_batch_service: RadarBatchService | None = None
+            radar_scheduler: RadarScheduler | None = None
             explore_service: ExploreService | None = None
             try:
                 await db.initialize()
@@ -649,6 +723,8 @@ def create_app(
                 if llm is not None:
                     active_llm = llm
                     llm_configured = not isinstance(llm, ForbiddenLLM)
+                    if isinstance(llm, LLMRouter):
+                        target_secrets = _collect_router_secrets(llm.config, api_key=None)
                 else:
                     global_budget = _resolve_global_daily_token_budget(global_daily_token_budget)
                     resolved_secrets_path = (
@@ -686,6 +762,20 @@ def create_app(
                         )
                         llm_configured = True
 
+                analyst_llm = None if isinstance(active_llm, ForbiddenLLM) else active_llm
+                run_concurrency_semaphore = asyncio.Semaphore(
+                    DEFAULT_MAX_CONCURRENT_BACKGROUND_RUNS
+                )
+                active_analyst_service = (
+                    analyst_service
+                    if analyst_service is not None
+                    else AnalystService(
+                        db=db,
+                        llm=analyst_llm,
+                        event_publisher=bus,
+                        secrets=target_secrets,
+                    )
+                )
                 orchestrator = SourceRunOrchestrator(
                     db=db,
                     fetcher=fetcher,
@@ -693,6 +783,20 @@ def create_app(
                     sandbox_runner=active_sandbox_runner,
                     event_publisher=bus,
                     llm=active_llm,
+                    analyst_service=active_analyst_service,
+                    secrets=target_secrets,
+                )
+                radar_batch_service = RadarBatchService(
+                    db=db,
+                    executor=orchestrator,
+                    analyst_service=active_analyst_service,
+                    concurrency_semaphore=run_concurrency_semaphore,
+                )
+                radar_scheduler = RadarScheduler(
+                    db=db,
+                    executor=orchestrator,
+                    concurrency_semaphore=run_concurrency_semaphore,
+                    tick_interval_s=scheduler_tick_interval_s,
                 )
                 explore_service = ExploreService(
                     db=db,
@@ -707,6 +811,33 @@ def create_app(
                     secrets=target_secrets,
                 )
 
+                # n6: Startup-only 90-day retention pruning (preserves pending briefs).
+                retention_cutoff = datetime.now(UTC) - timedelta(days=DEFAULT_RETENTION_DAYS)
+
+                def _prune_retention(conn: sqlite3.Connection) -> tuple[int, int]:
+                    pruned_alerts = AlertRepository.prune_older_than(conn, cutoff=retention_cutoff)
+                    pruned_briefs = RadarBriefRepository.prune_older_than(
+                        conn, cutoff=retention_cutoff
+                    )
+                    return pruned_briefs, pruned_alerts
+
+                pruned_briefs, pruned_alerts = await db.run(_prune_retention)
+                if pruned_briefs > 0 or pruned_alerts > 0:
+                    logger.info(
+                        "Pruned %d old radar_briefs and %d old alerts (> %d days) on startup",
+                        pruned_briefs,
+                        pruned_alerts,
+                        DEFAULT_RETENTION_DAYS,
+                    )
+
+                # C3: Crash recovery sweep converting orphaned pending briefs to fallback_host.
+                recovered_briefs = await active_analyst_service.sweep_pending_briefs_on_startup()
+                if recovered_briefs > 0:
+                    logger.warning(
+                        "Recovered %d orphaned 'pending' radar_brief(s) via fallback_host on startup",  # noqa: E501
+                        recovered_briefs,
+                    )
+
                 fastapi_app.state.db = db
                 fastapi_app.state.instance_lock = instance_lock
                 fastapi_app.state.sandbox_run_dir_lock = sandbox_run_dir_lock
@@ -719,15 +850,62 @@ def create_app(
                 fastapi_app.state.snapshot_store = snapshot_store
                 fastapi_app.state.fetcher = fetcher
                 fastapi_app.state.sandbox_semaphore = sandbox_semaphore
+                fastapi_app.state.run_concurrency_semaphore = run_concurrency_semaphore
                 fastapi_app.state.docker_runner = active_docker_runner
                 fastapi_app.state.sandbox_runner = active_sandbox_runner
                 fastapi_app.state.sandbox_run_base_dir = resolved_sandbox_run_dir
                 fastapi_app.state.sandbox_image_pin_source = sandbox_image_pin_source
+                fastapi_app.state.analyst_service = active_analyst_service
                 fastapi_app.state.orchestrator = orchestrator
+                fastapi_app.state.radar_batch_service = radar_batch_service
+                fastapi_app.state.radar_scheduler = radar_scheduler
                 fastapi_app.state.explore_service = explore_service
+
+                # C9: Start background scheduler ONLY when explicitly enabled (CLI `faren`).
+                if enable_scheduler:
+                    radar_scheduler.start()
+
                 yield
             finally:
                 fastapi_app.state.shutting_down = True
+                shutdown_assertion: AssertionError | None = None
+
+                # C9 strict shutdown order:
+                # 1. RadarScheduler -> 2. RadarBatchService + AnalystService -> 3. ExploreService
+                # -> 4. EventBus -> 5. SandboxRunner -> 6. LLM transport -> 7. Database.
+                if radar_scheduler is not None:
+                    try:
+                        await radar_scheduler.close()
+                    except AssertionError as exc:
+                        if shutdown_assertion is None:
+                            shutdown_assertion = exc
+                    except Exception:
+                        logger.warning(
+                            "Failed to close RadarScheduler during shutdown",
+                            exc_info=True,
+                        )
+                if radar_batch_service is not None:
+                    try:
+                        await radar_batch_service.close()
+                    except AssertionError as exc:
+                        if shutdown_assertion is None:
+                            shutdown_assertion = exc
+                    except Exception:
+                        logger.warning(
+                            "Failed to close RadarBatchService during shutdown",
+                            exc_info=True,
+                        )
+                if active_analyst_service is not None:
+                    try:
+                        await active_analyst_service.close()
+                    except AssertionError as exc:
+                        if shutdown_assertion is None:
+                            shutdown_assertion = exc
+                    except Exception:
+                        logger.warning(
+                            "Failed to close AnalystService during shutdown",
+                            exc_info=True,
+                        )
                 if explore_service is not None:
                     try:
                         await explore_service.close()
@@ -773,7 +951,11 @@ def create_app(
                             exc_info=True,
                         )
                 fastapi_app.state.explore_service = None
+                fastapi_app.state.radar_scheduler = None
+                fastapi_app.state.radar_batch_service = None
                 fastapi_app.state.orchestrator = None
+                fastapi_app.state.analyst_service = None
+                fastapi_app.state.run_concurrency_semaphore = None
                 fastapi_app.state.sandbox_runner = None
                 fastapi_app.state.docker_runner = None
                 fastapi_app.state.sandbox_semaphore = None
@@ -791,6 +973,8 @@ def create_app(
                 fastapi_app.state.instance_lock = None
                 fastapi_app.state.db = None
                 await db.close()
+                if shutdown_assertion is not None:
+                    raise shutdown_assertion
         finally:
             if sandbox_run_dir_lock is not None:
                 sandbox_run_dir_lock.release()
@@ -828,9 +1012,14 @@ def create_app(
     app.state.snapshot_store = None
     app.state.fetcher = None
     app.state.sandbox_semaphore = None
+    app.state.run_concurrency_semaphore = None
     app.state.docker_runner = None
     app.state.sandbox_runner = None
+    app.state.analyst_service = None
     app.state.orchestrator = None
+    app.state.radar_batch_service = None
+    app.state.radar_scheduler = None
+    app.state.enable_scheduler = enable_scheduler
     app.state.explore_service = None
     app.state.shutting_down = False
     app.state.server = None
@@ -864,6 +1053,7 @@ def create_app(
     app.include_router(create_sse_router())
     app.include_router(create_explore_router())
     app.include_router(create_sources_router())
+    app.include_router(create_radars_router())
 
     return app
 

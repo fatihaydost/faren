@@ -607,7 +607,8 @@ async def test_l4_baseline_and_v1_to_v2_live_diff_and_sse(tmp_path: Path) -> Non
             assert v2_run.health_state == "healthy"
             assert v2_run.is_stale is False
 
-            v2_sse_events = sse.domain_events_for_run(v2_run.run_id)
+            v2_all_sse_events = sse.domain_events_for_run(v2_run.run_id)
+            v2_sse_events = [evt for evt in v2_all_sse_events if evt.type != "analyst.completed"]
             assert [evt.type for evt in v2_sse_events] == [
                 "run.started",
                 "fetch.completed",
@@ -615,6 +616,12 @@ async def test_l4_baseline_and_v1_to_v2_live_diff_and_sse(tmp_path: Path) -> Non
                 "diff.computed",
                 "run.finished",
             ]
+            # Async M3 analyst.completed (if already arrived) must trail run.finished with 0 LLM.
+            for async_evt in v2_all_sse_events[len(v2_sse_events) :]:
+                assert async_evt.type == "analyst.completed"
+                assert async_evt.payload.status == "fallback_host"
+                assert async_evt.payload.llm_calls == 0
+                assert async_evt.payload.total_tokens == 0
             assert all(evt.source_id == source_id for evt in v2_sse_events)
             assert all(evt.run_id == v2_run.run_id for evt in v2_sse_events)
 
