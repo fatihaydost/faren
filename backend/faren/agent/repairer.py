@@ -284,8 +284,8 @@ def _build_repair_system_prompt(attempt_number: int) -> str:
         "Closed action union — return ONLY a single valid JSON object matching ONE of these "
         "exact shapes (no markdown fences, no commentary, extra keys are FORBIDDEN on every "
         "object):\n"
-        '1. Inspect DOM: {"action": "inspect", "selector": "<optional CSS selector or null>", '
-        '"text_range": [start, end] | null, "doc_index": 0}\n'
+        "1. Inspect DOM (`selector` CSS string or null, `text_range` `[start, end]` or null):\n"
+        '{"action": "inspect", "selector": "main", "text_range": null, "doc_index": 0}\n'
         "2a. Propose targeted search/replace patch (preferred on Attempt 1):\n"
         '{"action": "propose_patch", "patch": {"summary": "<short summary>", '
         '"operations": [{"op": "patch_extractor_blocks", "blocks": '
@@ -294,7 +294,7 @@ def _build_repair_system_prompt(attempt_number: int) -> str:
         "2b. Propose full extractor replacement (Attempt 2, or Attempt 1 only after a "
         "patch_extractor_blocks error):\n"
         '{"action": "propose_patch", "patch": {"summary": "<short summary>", '
-        '"operations": [{"op": "replace_extractor_code", "source": "<full Python source>"}]}}\n'
+        '"operations": [{"op": "replace_extractor_code", "code": "<full Python source>"}]}}\n'
         "3. Abort if the page genuinely has no matching items or cannot be repaired:\n"
         '{"action": "give_up", "reason": "<concise reason>"}\n\n'
         "Strict rules:\n"

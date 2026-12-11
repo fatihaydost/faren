@@ -1171,15 +1171,24 @@ async def test_repair_prompt_flat_nested_envelope_pre_network_calls_and_crash_re
 
     from faren.agent.repairer import _build_repair_system_prompt, _count_network_attempts
 
-    # 1. System prompt explicitly documents all JSON action shapes and sandbox API.
+    # 1. System prompt explicitly documents all JSON action shapes and EVERY JSON example
+    # line must parse verbatim into RepairActionEnvelope without validation errors.
     p1 = _build_repair_system_prompt(1)
     p2 = _build_repair_system_prompt(2)
     for prompt in (p1, p2):
-        assert '"action": "inspect"' in prompt
-        assert '"action": "propose_patch"' in prompt
-        assert '"op": "patch_extractor_blocks"' in prompt
-        assert '"op": "replace_extractor_code"' in prompt
-        assert '"action": "give_up"' in prompt
+        json_lines = [line.strip() for line in prompt.splitlines() if line.strip().startswith("{")]
+        assert len(json_lines) == 4
+        parsed_examples = [RepairActionEnvelope.model_validate_json(line) for line in json_lines]
+        assert [ex.action.action for ex in parsed_examples] == [
+            "inspect",
+            "propose_patch",
+            "propose_patch",
+            "give_up",
+        ]
+        assert isinstance(parsed_examples[1].action, RepairProposePatchAction)
+        assert isinstance(parsed_examples[1].action.patch.operations[0], PatchExtractorBlocksOp)
+        assert isinstance(parsed_examples[2].action, RepairProposePatchAction)
+        assert isinstance(parsed_examples[2].action.patch.operations[0], ReplaceExtractorCodeOp)
         assert "reader.read_text(doc)" in prompt
 
     # 2. RepairActionEnvelope accepts both flat and nested JSON while enforcing extra="forbid".
