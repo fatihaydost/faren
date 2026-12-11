@@ -33,6 +33,7 @@ from faren.api.dto import (
 )
 from faren.api.sources_router import build_source_detail_dto
 from faren.fetch.snapshot_store import SnapshotStore
+from faren.llm.redaction import SecretRedactionRegistry, redact_secrets
 from faren.records.models import schemas_match_for_lock
 from faren.sources.models import SnapshotBundle
 from faren.sources.spec_manager import (
@@ -445,6 +446,10 @@ def create_xray_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
         def _build_items() -> list[SnapshotBundleSummaryDTO]:
+            reg: SecretRedactionRegistry | None = getattr(
+                request.app.state, "redaction_registry", None
+            )
+            active_secrets: tuple[str, ...] = reg.snapshot() if reg is not None else ()
             items: list[SnapshotBundleSummaryDTO] = []
             for bundle_id, bundle, pinned in raw_items:
                 docs_meta: list[SnapshotDocMetaDTO] = []
@@ -452,12 +457,14 @@ def create_xray_router() -> APIRouter:
                     docs_meta.append(
                         SnapshotDocMetaDTO(
                             doc_index=idx,
-                            url=doc.url,
+                            url=redact_secrets(doc.url, active_secrets),
                             content_type=doc.content_type,
                             status_code=doc.status_code,
                             is_pdf=is_pdf_document(doc),
                             xhr_count=len(doc.captured_xhr),
-                            xhr_urls=[xhr.url for xhr in doc.captured_xhr],
+                            xhr_urls=[
+                                redact_secrets(xhr.url, active_secrets) for xhr in doc.captured_xhr
+                            ],
                         )
                     )
                 items.append(

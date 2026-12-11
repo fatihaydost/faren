@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import logging
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -897,3 +899,120 @@ async def test_xray_specs_manual_edit_rollback_snapshots_usage_and_preferences(
                 lambda conn: RunEventRepository.list_for_source(conn, "src_xray")
             )
             assert len(persisted.items) == 2
+
+
+async def test_snapshots_list_redacts_urls_and_rejected_secret_does_not_pollute_registry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Regression for I1 (snapshot URL redaction), m1 (registry), W2 (FAREN_SECRETS_PATH)."""
+    missing_env = tmp_path / "does_not_exist.env"
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("FAREN_SECRETS_PATH", str(missing_env))
+
+    app = create_app(
+        db_path=tmp_path / "redact_i1.db",
+        snapshot_dir=tmp_path / "snaps_i1",
+        master_key_path=tmp_path / "master_i1.key",
+        sandbox_runner=_FakeSandbox(),
+    )
+    caplog.set_level(logging.WARNING, logger="faren.llm.model_config")
+    async with app.router.lifespan_context(app):
+        # W2: Missing FAREN_SECRETS_PATH emitted WARNING during create_app() startup!
+        assert any(str(missing_env) in rec.getMessage() for rec in caplog.records)
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as c:
+            # m1: Rejected POST /api/secrets (wildcard domain) must NOT pollute redaction registry!
+            res_bad = await c.post(
+                "/api/secrets",
+                headers=LOCAL_ORIGIN_HEADERS,
+                json={
+                    "name": "bad_short",
+                    "kind": "header",
+                    "value": "ok",
+                    "allowed_domains": ["*.example.org"],
+                },
+            )
+            assert res_bad.status_code == 422
+            assert "ok" not in app.state.redaction_registry.snapshot()
+
+            # Register a real secret value via POST /api/secrets
+            secret_val = "ULTRA_SECRET_URL_TOKEN_98765"
+            res_good = await c.post(
+                "/api/secrets",
+                headers=LOCAL_ORIGIN_HEADERS,
+                json={
+                    "name": "url_tok",
+                    "kind": "header",
+                    "value": secret_val,
+                    "allowed_domains": ["example.org"],
+                },
+            )
+            assert res_good.status_code == 201
+            assert secret_val in app.state.redaction_registry.snapshot()
+
+            # Seed source + snapshot bundle with secret & sk-or-v1 token inside doc.url & xhr.url
+            now = datetime(2026, 12, 11, 14, 0, tzinfo=UTC)
+            html_bytes = b"<html><body>ok</body></html>"
+            xhr_bytes = b'{"ok":true}'
+            from faren.fetch.http_fetcher import FetchedXHR
+
+            bundle = app.state.snapshot_store.save_bundle(
+                "src_snap_url",
+                [
+                    FetchedDocument(
+                        url=f"https://example.org/items?tok={secret_val}",
+                        status_code=200,
+                        content_type="text/html; charset=utf-8",
+                        raw_bytes=html_bytes,
+                        sha256=hashlib.sha256(html_bytes).hexdigest(),
+                        captured_xhr=(
+                            FetchedXHR(
+                                url=f"https://api.example.org/data?key=sk-or-v1-leakedtoken1234567890&s={secret_val}",
+                                method="GET",
+                                status_code=200,
+                                content_type="application/json",
+                                raw_bytes=xhr_bytes,
+                                body_sha256=hashlib.sha256(xhr_bytes).hexdigest(),
+                            ),
+                        ),
+                    )
+                ],
+                fetched_at=now,
+            )
+
+            def _seed(conn: sqlite3.Connection) -> None:
+                SourceRepository.insert(
+                    conn,
+                    SourceRow(
+                        source_id="src_snap_url",
+                        name="Snap URL Redaction",
+                        seed_url="https://example.org/items",
+                        active_spec_version=None,
+                        graduation_state="scripted",
+                        health_state="healthy",
+                        baseline_established=True,
+                        schema_locked=True,
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                )
+                SnapshotRepository.insert(conn, bundle)
+
+            await app.state.db.run(_seed)
+
+            # I1: GET /api/sources/{id}/snapshots scrubs DB secret & sk-or-v1 token!
+            res_list = await c.get(
+                "/api/sources/src_snap_url/snapshots",
+                headers=LOCAL_READ_HEADERS,
+            )
+            assert res_list.status_code == 200
+            doc_meta = res_list.json()["items"][0]["documents"][0]
+            assert secret_val not in doc_meta["url"]
+            assert REDACTED_TOKEN in doc_meta["url"]
+            assert len(doc_meta["xhr_urls"]) == 1
+            assert secret_val not in doc_meta["xhr_urls"][0]
+            assert "sk-or-v1-leakedtoken1234567890" not in doc_meta["xhr_urls"][0]
+            assert REDACTED_TOKEN in doc_meta["xhr_urls"][0]

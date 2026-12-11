@@ -123,7 +123,7 @@ function makeXRayPayload() {
         radar_id: null,
         run_id: "run-1",
         event_type: "spec.updated",
-        payload: { version: 2, author: "manual" },
+        payload: { to_version: 2, author: "manual" },
         created_at: "2026-12-11T09:00:00Z",
       },
     ],

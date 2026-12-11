@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import type { SecretMetadataDTO } from "../api/settingsClient";
 import {
@@ -121,6 +121,8 @@ export function SpecHistoryPanel({
   now,
 }: SpecHistoryPanelProps) {
   const { locale, tx } = useLocale();
+  const localeRef = useRef<Locale>(locale);
+  localeRef.current = locale;
   const fromSelectId = useId();
   const toSelectId = useId();
   const seedUrlId = useId();
@@ -233,11 +235,11 @@ export function SpecHistoryPanel({
         }
         const status = err instanceof ApiError ? err.status : null;
         const msg = err instanceof ApiError ? err.detail : null;
-        setDiffError(formatXRayErrorMessage(status, msg, locale));
+        setDiffError(formatXRayErrorMessage(status, msg, localeRef.current));
         setDiffLoading(false);
       });
     return () => controller.abort();
-  }, [sourceId, diffFromVersion, diffToVersion, locale]);
+  }, [sourceId, diffFromVersion, diffToVersion]);
 
   // Load active spec into editor when sourceId or active_spec_version changes
   const activeVersion =
@@ -286,11 +288,11 @@ export function SpecHistoryPanel({
         }
         const status = err instanceof ApiError ? err.status : null;
         const msg = err instanceof ApiError ? err.detail : null;
-        setActionError(formatXRayErrorMessage(status, msg, locale));
+        setActionError(formatXRayErrorMessage(status, msg, localeRef.current));
         setEditorLoading(false);
       });
     return () => controller.abort();
-  }, [sourceId, activeVersion, locale]);
+  }, [sourceId, activeVersion]);
 
   const loadVersionIntoEditor = (version: number): void => {
     setEditorLoading(true);

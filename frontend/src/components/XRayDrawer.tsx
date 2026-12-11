@@ -128,7 +128,11 @@ function extractEventMetaSummary(
     );
   }
 
-  const version = payload["version"];
+  const version =
+    payload["to_version"] ??
+    payload["spec_version"] ??
+    payload["to_spec_version"] ??
+    payload["version"];
   if (typeof version === "number" && Number.isFinite(version)) {
     parts.push(`v${version}`);
   }
@@ -184,6 +188,8 @@ export function XRayDrawer({
   now,
 }: XRayDrawerProps) {
   const { locale, tx } = useLocale();
+  const localeRef = useRef<Locale>(locale);
+  localeRef.current = locale;
   const titleId = useId();
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -255,7 +261,7 @@ export function XRayDrawer({
           }
           const status = err instanceof ApiError ? err.status : null;
           const msg = err instanceof ApiError ? err.detail : null;
-          setXRayError(formatXRayErrorMessage(status, msg, locale));
+          setXRayError(formatXRayErrorMessage(status, msg, localeRef.current));
           setXRayLoading(false);
         });
 
@@ -275,7 +281,7 @@ export function XRayDrawer({
           }
           const status = err instanceof ApiError ? err.status : null;
           const msg = err instanceof ApiError ? err.detail : null;
-          setSpecsError(formatXRayErrorMessage(status, msg, locale));
+          setSpecsError(formatXRayErrorMessage(status, msg, localeRef.current));
           setSpecsLoading(false);
         });
 
@@ -304,11 +310,13 @@ export function XRayDrawer({
           }
           const status = err instanceof ApiError ? err.status : null;
           const msg = err instanceof ApiError ? err.detail : null;
-          setSnapshotsError(formatXRayErrorMessage(status, msg, locale));
+          setSnapshotsError(
+            formatXRayErrorMessage(status, msg, localeRef.current),
+          );
           setSnapshotsLoading(false);
         });
     },
-    [sourceId, locale],
+    [sourceId],
   );
 
   // Fetch initial data & move focus when drawer opens

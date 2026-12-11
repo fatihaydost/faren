@@ -83,6 +83,8 @@ function parseDomainsInput(raw: string): string[] {
 
 export function SettingsView({ now }: SettingsViewProps) {
   const { locale, tx } = useLocale();
+  const localeRef = useRef<Locale>(locale);
+  localeRef.current = locale;
   const headingId = useId();
   const secretNameId = useId();
   const secretKindId = useId();
@@ -127,65 +129,67 @@ export function SettingsView({ now }: SettingsViewProps) {
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelsNotice, setModelsNotice] = useState<string | null>(null);
   const [selectedRole, setSelectedRole] = useState<RoleName>("explorer");
+  const selectedRoleRef = useRef<RoleName>(selectedRole);
+  selectedRoleRef.current = selectedRole;
   const [draftTargets, setDraftTargets] = useState<ModelTargetDTO[]>([]);
   const [savingModels, setSavingModels] = useState(false);
 
-  const loadSecrets = useCallback(
-    (signal?: AbortSignal): void => {
-      setSecretsLoading(true);
-      setSecretsError(null);
-      void fetchSecrets(signal)
-        .then((res) => {
-          if (!signal?.aborted) {
-            setSecrets(res.items);
-            setSecretsLoading(false);
-          }
-        })
-        .catch((err: unknown) => {
-          if (signal?.aborted) {
-            return;
-          }
-          const status = err instanceof ApiError ? err.status : null;
-          const msg = err instanceof ApiError ? err.detail : null;
-          setSecretsError(formatSettingsErrorMessage(status, msg, locale));
+  const loadSecrets = useCallback((signal?: AbortSignal): void => {
+    setSecretsLoading(true);
+    setSecretsError(null);
+    void fetchSecrets(signal)
+      .then((res) => {
+        if (!signal?.aborted) {
+          setSecrets(res.items);
           setSecretsLoading(false);
-        });
-    },
-    [locale],
-  );
+        }
+      })
+      .catch((err: unknown) => {
+        if (signal?.aborted) {
+          return;
+        }
+        const status = err instanceof ApiError ? err.status : null;
+        const msg = err instanceof ApiError ? err.detail : null;
+        setSecretsError(
+          formatSettingsErrorMessage(status, msg, localeRef.current),
+        );
+        setSecretsLoading(false);
+      });
+  }, []);
 
-  const loadModelsAndUsage = useCallback(
-    (signal?: AbortSignal): void => {
-      setModelsLoading(true);
-      setModelsError(null);
-      void Promise.all([
-        fetchModelConfigs(signal),
-        fetchWorkspaceUsage(signal),
-      ])
-        .then(([cfg, usage]) => {
-          if (signal?.aborted) {
-            return;
-          }
-          setModelConfigs(cfg);
-          setWorkspaceUsage(usage);
-          const roleEntry = cfg.roles.find((r) => r.role === selectedRole);
-          setDraftTargets(
-            roleEntry ? roleEntry.targets.map((t) => ({ ...t })) : [],
-          );
-          setModelsLoading(false);
-        })
-        .catch((err: unknown) => {
-          if (signal?.aborted) {
-            return;
-          }
-          const status = err instanceof ApiError ? err.status : null;
-          const msg = err instanceof ApiError ? err.detail : null;
-          setModelsError(formatSettingsErrorMessage(status, msg, locale));
-          setModelsLoading(false);
-        });
-    },
-    [locale, selectedRole],
-  );
+  const loadModelsAndUsage = useCallback((signal?: AbortSignal): void => {
+    setModelsLoading(true);
+    setModelsError(null);
+    void Promise.all([
+      fetchModelConfigs(signal),
+      fetchWorkspaceUsage(signal),
+    ])
+      .then(([cfg, usage]) => {
+        if (signal?.aborted) {
+          return;
+        }
+        setModelConfigs(cfg);
+        setWorkspaceUsage(usage);
+        const roleEntry = cfg.roles.find(
+          (r) => r.role === selectedRoleRef.current,
+        );
+        setDraftTargets(
+          roleEntry ? roleEntry.targets.map((t) => ({ ...t })) : [],
+        );
+        setModelsLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (signal?.aborted) {
+          return;
+        }
+        const status = err instanceof ApiError ? err.status : null;
+        const msg = err instanceof ApiError ? err.detail : null;
+        setModelsError(
+          formatSettingsErrorMessage(status, msg, localeRef.current),
+        );
+        setModelsLoading(false);
+      });
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -726,10 +730,11 @@ export function SettingsView({ now }: SettingsViewProps) {
                           >
                             <div className="xray-field-grid">
                               <div className="xray-field">
-                                <label>
+                                <label htmlFor={`rotate-val-${item.secret_id}`}>
                                   {tx("Yeni değer (isteğe bağlı)", "New value (optional)")}
                                 </label>
                                 <input
+                                  id={`rotate-val-${item.secret_id}`}
                                   type="password"
                                   autoComplete="new-password"
                                   className="xray-input"
@@ -740,10 +745,11 @@ export function SettingsView({ now }: SettingsViewProps) {
                                 />
                               </div>
                               <div className="xray-field">
-                                <label>
+                                <label htmlFor={`rotate-dom-${item.secret_id}`}>
                                   {tx("İzin verilen alan adları", "Allowed domains")}
                                 </label>
                                 <input
+                                  id={`rotate-dom-${item.secret_id}`}
                                   type="text"
                                   className="xray-input"
                                   value={rotateDomains}
@@ -962,8 +968,11 @@ export function SettingsView({ now }: SettingsViewProps) {
                     >
                       <div className="xray-field-grid">
                         <div className="xray-field">
-                          <label>{tx("Hedef adı", "Target name")}</label>
+                          <label htmlFor={`mt-${selectedRole}-${index}-name`}>
+                            {tx("Hedef adı", "Target name")}
+                          </label>
                           <input
+                            id={`mt-${selectedRole}-${index}-name`}
                             type="text"
                             className="xray-input"
                             value={target.target_name}
@@ -978,8 +987,11 @@ export function SettingsView({ now }: SettingsViewProps) {
                         </div>
 
                         <div className="xray-field">
-                          <label>{tx("Öncelik", "Priority")}</label>
+                          <label htmlFor={`mt-${selectedRole}-${index}-prio`}>
+                            {tx("Öncelik", "Priority")}
+                          </label>
                           <input
+                            id={`mt-${selectedRole}-${index}-prio`}
                             type="number"
                             min={1}
                             max={1000}
@@ -999,8 +1011,11 @@ export function SettingsView({ now }: SettingsViewProps) {
                         </div>
 
                         <div className="xray-field">
-                          <label>{tx("Sağlayıcı", "Provider")}</label>
+                          <label htmlFor={`mt-${selectedRole}-${index}-prov`}>
+                            {tx("Sağlayıcı", "Provider")}
+                          </label>
                           <select
+                            id={`mt-${selectedRole}-${index}-prov`}
                             className="xray-select"
                             value={target.provider}
                             onChange={(e) =>
@@ -1017,8 +1032,11 @@ export function SettingsView({ now }: SettingsViewProps) {
                         </div>
 
                         <div className="xray-field">
-                          <label>{tx("Model kimliği", "Model ID")}</label>
+                          <label htmlFor={`mt-${selectedRole}-${index}-model`}>
+                            {tx("Model kimliği", "Model ID")}
+                          </label>
                           <input
+                            id={`mt-${selectedRole}-${index}-model`}
                             type="text"
                             className="xray-input"
                             value={target.model}
@@ -1033,13 +1051,14 @@ export function SettingsView({ now }: SettingsViewProps) {
                         </div>
 
                         <div className="xray-field">
-                          <label>
+                          <label htmlFor={`mt-${selectedRole}-${index}-url`}>
                             {tx(
                               "Uç nokta (isteğe bağlı base_url)",
                               "Endpoint (optional base_url)",
                             )}
                           </label>
                           <input
+                            id={`mt-${selectedRole}-${index}-url`}
                             type="url"
                             className="xray-input"
                             placeholder={tx(
@@ -1060,8 +1079,11 @@ export function SettingsView({ now }: SettingsViewProps) {
                         </div>
 
                         <div className="xray-field">
-                          <label>{tx("Zaman aşımı (sn)", "Timeout (s)")}</label>
+                          <label htmlFor={`mt-${selectedRole}-${index}-timeout`}>
+                            {tx("Zaman aşımı (sn)", "Timeout (s)")}
+                          </label>
                           <input
+                            id={`mt-${selectedRole}-${index}-timeout`}
                             type="number"
                             min={1}
                             max={300}
@@ -1081,8 +1103,11 @@ export function SettingsView({ now }: SettingsViewProps) {
                         </div>
 
                         <div className="xray-field">
-                          <label>{tx("Maks. token", "Max tokens")}</label>
+                          <label htmlFor={`mt-${selectedRole}-${index}-maxtok`}>
+                            {tx("Maks. token", "Max tokens")}
+                          </label>
                           <input
+                            id={`mt-${selectedRole}-${index}-maxtok`}
                             type="number"
                             min={64}
                             max={65536}

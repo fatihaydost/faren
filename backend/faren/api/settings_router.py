@@ -254,11 +254,11 @@ def create_settings_router() -> APIRouter:
         policy = _require_fetch_policy(request)
         allowed_loopback_ips = extract_allowed_loopback_ips(policy)
 
-        # Register plaintext into process-wide redaction BEFORE DB work so any error logs scrub it.
         reg = _get_redaction_registry(request)
-        if reg is not None and payload.value.strip():
-            reg.add_one(payload.value)
-        active_secrets = _current_redaction_secrets(request)
+        active_secrets = (
+            *_current_redaction_secrets(request),
+            *([payload.value] if payload.value.strip() else []),
+        )
 
         def _tx(conn: sqlite3.Connection) -> SecretMetadataRow:
             now = datetime.now(UTC)
@@ -293,6 +293,8 @@ def create_settings_router() -> APIRouter:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except SecretAlreadyExistsError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if reg is not None and payload.value.strip():
+            reg.add_one(payload.value)
         return _secret_meta_to_dto(meta)
 
     @router.put("/secrets/{name}", response_model=SecretMetadataDTO)
@@ -307,9 +309,10 @@ def create_settings_router() -> APIRouter:
         allowed_loopback_ips = extract_allowed_loopback_ips(policy)
 
         reg = _get_redaction_registry(request)
-        if reg is not None and payload.value is not None and payload.value.strip():
-            reg.add_one(payload.value)
-        active_secrets = _current_redaction_secrets(request)
+        active_secrets = (
+            *_current_redaction_secrets(request),
+            *([payload.value] if payload.value is not None and payload.value.strip() else []),
+        )
 
         def _tx(conn: sqlite3.Connection) -> SecretMetadataRow:
             now = datetime.now(UTC)
@@ -347,6 +350,8 @@ def create_settings_router() -> APIRouter:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except SecretInUseError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if reg is not None and payload.value is not None and payload.value.strip():
+            reg.add_one(payload.value)
         return _secret_meta_to_dto(meta)
 
     @router.delete("/secrets/{name}", response_model=SecretDeleteResponse)

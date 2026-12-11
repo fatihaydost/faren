@@ -1465,7 +1465,7 @@ class RepairerService:
                     run_id=run_id,
                     broken_extracted_count=broken_extracted_count,
                     broken_error_detail=sanitize_repair_detail(
-                        broken_error_detail, secrets=self._secrets
+                        broken_error_detail, secrets=self._active_secrets()
                     ),
                     pinned_bundles=pinned,
                 ),
@@ -1493,7 +1493,7 @@ class RepairerService:
                 logger.error(
                     "Repair task for source %s terminated with unexpected error: %s",
                     source_id,
-                    sanitize_repair_detail(str(exc), secrets=self._secrets),
+                    sanitize_repair_detail(str(exc), secrets=self._active_secrets()),
                 )
 
         task.add_done_callback(_on_done)

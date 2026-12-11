@@ -448,7 +448,9 @@ class Tier1HttpFetcher:
                                 if raw_location is None or not raw_location.strip(" \t"):
                                     raise FetchError(
                                         code="http_status",
-                                        url=current_url,
+                                        url=self._scrub_text(
+                                            current_url, hop0_secret_headers.values()
+                                        ),
                                         status_code=status_code,
                                         message=(
                                             f"Redirect HTTP {status_code} response is missing "
@@ -458,7 +460,9 @@ class Tier1HttpFetcher:
                                 if redirects_followed >= self._policy.max_redirects:
                                     raise FetchError(
                                         code="too_many_redirects",
-                                        url=current_url,
+                                        url=self._scrub_text(
+                                            current_url, hop0_secret_headers.values()
+                                        ),
                                         status_code=status_code,
                                         message=(
                                             f"Exceeded max_redirects ({self._policy.max_redirects})"
@@ -471,7 +475,7 @@ class Tier1HttpFetcher:
                             if not (200 <= status_code < 300):
                                 raise FetchError(
                                     code="http_status",
-                                    url=current_url,
+                                    url=self._scrub_text(current_url, hop0_secret_headers.values()),
                                     status_code=status_code,
                                     message=f"Unexpected HTTP status {status_code}",
                                 )
@@ -496,14 +500,14 @@ class Tier1HttpFetcher:
             )
             raise FetchError(
                 code="timeout",
-                url=current_url,
+                url=self._scrub_text(current_url, hop0_secret_headers.values()),
                 message=self._scrub_text(raw_msg, hop0_secret_headers.values()),
             ) from exc
         except (httpx.HTTPError, OSError) as exc:
             raw_msg = str(exc) or type(exc).__name__
             raise FetchError(
                 code="network_error",
-                url=current_url,
+                url=self._scrub_text(current_url, hop0_secret_headers.values()),
                 message=self._scrub_text(raw_msg, hop0_secret_headers.values()),
             ) from exc
 

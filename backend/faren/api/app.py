@@ -144,8 +144,8 @@ from faren.fetch.ssrf import (
 from faren.llm.budget_store import SqliteTokenBudgetStore
 from faren.llm.model_config import (
     DEFAULT_SECRETS_ENV_PATH,
+    FAREN_SECRETS_PATH_ENV,
     load_openrouter_api_key,
-    resolve_secrets_env_path,
 )
 from faren.llm.models import RouterConfig
 from faren.llm.openai_transport import OpenAICompatTransport
@@ -938,10 +938,11 @@ def create_app(
                         redaction_registry.add(target_secrets)
                 else:
                     global_budget = _resolve_global_daily_token_budget(global_daily_token_budget)
+                    explicit_secrets_env = os.environ.get(FAREN_SECRETS_PATH_ENV, "").strip()
                     resolved_secrets_path = (
                         secrets_env_path
                         if secrets_env_path is not None
-                        else resolve_secrets_env_path(default=DEFAULT_SECRETS_ENV_PATH)
+                        else (None if explicit_secrets_env else DEFAULT_SECRETS_ENV_PATH)
                     )
                     api_key = load_openrouter_api_key(secrets_path=resolved_secrets_path)
                     openrouter_api_key = api_key
