@@ -32,11 +32,19 @@ from faren.agent.dom_inspector import (
     UNTRUSTED_END,
     UNTRUSTED_START,
     CleanedDomResult,
+    collect_captured_xhr_grounding_text,
     escape_untrusted_delimiters,
+    is_pdf_document,
     load_and_clean_primary_document,
     wrap_untrusted_snapshot,
 )
 from faren.agent.models import sanitize_single_line_summary
+from faren.agent.pdf_preview import (
+    DEFAULT_PDF_PREVIEW_TIMEOUT_S,
+    PdfPreviewError,
+    PdfSandboxUnavailableError,
+    inspect_pdf_via_sandbox,
+)
 from faren.llm.guards import estimate_messages_tokens
 from faren.llm.model_config import PaidModelNotAllowedError
 from faren.llm.models import (
@@ -49,7 +57,7 @@ from faren.llm.models import (
 )
 from faren.llm.redaction import redact_secrets
 from faren.records.models import Expectations, RecordSchema
-from faren.sandbox.base import SnapshotReader
+from faren.sandbox.base import SandboxRunner, SnapshotReader
 from faren.storage.db import Database
 from faren.storage.repositories import (
     HealthCanaryCheckRepository,
@@ -167,14 +175,41 @@ class HealthCanaryResult:
 class _CleanedSnapshot:
     cleaned_dom: CleanedDomResult
     dom_fingerprint: str
+    xhr_context: str | None = None
+
+
+def _merge_xhr_into_cleaned(
+    cleaned: CleanedDomResult,
+    reader: SnapshotReader,
+) -> tuple[CleanedDomResult, str | None]:
+    if not reader.bundle.documents[0].captured_xhr:
+        return cleaned, None
+    xhr_text, xhr_urls = collect_captured_xhr_grounding_text(
+        reader, doc_index=0, max_chars=MAX_INITIAL_DOM_CHARS
+    )
+    if not xhr_text:
+        return cleaned, None
+    merged_plain = f"{cleaned.plain_text} {xhr_text}".strip() if cleaned.plain_text else xhr_text
+    merged_hrefs = tuple(dict.fromkeys((*cleaned.resolved_hrefs, *xhr_urls)))
+    merged = CleanedDomResult(
+        cleaned_html=cleaned.cleaned_html,
+        plain_text=merged_plain,
+        resolved_hrefs=merged_hrefs,
+        attribute_values=cleaned.attribute_values,
+        truncated=cleaned.truncated,
+        original_chars=cleaned.original_chars,
+    )
+    return merged, xhr_text
 
 
 def _load_clean_and_fingerprint(reader: SnapshotReader) -> _CleanedSnapshot:
     """Blocking DOM load/clean/fingerprint; always invoked through ``asyncio.to_thread``."""
     cleaned = load_and_clean_primary_document(reader, max_chars=MAX_INITIAL_DOM_CHARS)
+    merged, xhr_context = _merge_xhr_into_cleaned(cleaned, reader)
     return _CleanedSnapshot(
-        cleaned_dom=cleaned,
-        dom_fingerprint=compute_dom_fingerprint(cleaned.plain_text),
+        cleaned_dom=merged,
+        dom_fingerprint=compute_dom_fingerprint(merged.plain_text),
+        xhr_context=xhr_context,
     )
 
 
@@ -278,16 +313,22 @@ def _build_user_message(
     extracted_count: int,
     cleaned_dom: CleanedDomResult,
     secrets: Sequence[str],
+    xhr_context: str | None = None,
 ) -> str:
     safe_url = escape_untrusted_delimiters(redact_secrets(base_url, secrets))
     safe_schema = escape_untrusted_delimiters(redact_secrets(_schema_summary(schema), secrets))
     framed_dom = wrap_untrusted_snapshot(redact_secrets(cleaned_dom.cleaned_html, secrets))
+    xhr_section = ""
+    if xhr_context:
+        framed_xhr = wrap_untrusted_snapshot(redact_secrets(xhr_context[:6_000], secrets))
+        xhr_section = f"\n\nCaptured XHR/JSON responses:\n{framed_xhr}"
     return (
         f"Base URL: {safe_url}\n"
         f"RecordSchema fields: {safe_schema}\n"
         f"The extractor returned {extracted_count} record(s) from this snapshot.\n"
-        "Assess the cleaned HTML below and return the JSON verdict.\n\n"
+        "Assess the cleaned content below and return the JSON verdict.\n\n"
         f"{framed_dom}"
+        f"{xhr_section}"
     )
 
 
@@ -299,6 +340,7 @@ class HealthCanary:
         llm: Any | None,
         db: Database,
         *,
+        sandbox_runner: SandboxRunner | None = None,
         secrets: Sequence[str] = (),
         now: Callable[[], datetime] | None = None,
         max_llm_calls_per_day: int = HEALTH_CANARY_MAX_LLM_CALLS_PER_DAY,
@@ -316,6 +358,7 @@ class HealthCanary:
         # Never touch attributes of ``llm`` here: ``ForbiddenLLM`` raises on any access (C8).
         self._llm: Any | None = llm
         self._db = db
+        self._sandbox_runner: SandboxRunner | None = sandbox_runner
         self._secrets: tuple[str, ...] = tuple(secrets)
         self._now: Callable[[], datetime] = now if now is not None else lambda: datetime.now(UTC)
         self._max_llm_calls_per_day = _require_int_at_least(
@@ -353,7 +396,43 @@ class HealthCanary:
             )
         now = validate_utc_datetime(self._now())
 
-        snapshot = await asyncio.to_thread(_load_clean_and_fingerprint, reader)
+        primary_doc = reader.bundle.documents[0]
+        if is_pdf_document(primary_doc):
+            if self._sandbox_runner is None:
+                return HealthCanaryResult(
+                    outcome="inconclusive",
+                    dom_fingerprint=primary_doc.sha256.lower(),
+                    extracted_count=extracted,
+                    detail="PDF health canary requires sandbox_runner (unavailable)",
+                )
+            try:
+                pdf_cleaned = await inspect_pdf_via_sandbox(
+                    self._sandbox_runner,
+                    reader,
+                    doc_index=0,
+                    max_chars=MAX_INITIAL_DOM_CHARS,
+                    timeout_s=min(DEFAULT_PDF_PREVIEW_TIMEOUT_S, self._call_deadline_s),
+                )
+            except PdfSandboxUnavailableError as exc:
+                return HealthCanaryResult(
+                    outcome="inconclusive",
+                    dom_fingerprint=primary_doc.sha256.lower(),
+                    extracted_count=extracted,
+                    detail=self._clean_detail(f"PDF preview sandbox unavailable: {exc.detail}"),
+                )
+            except PdfPreviewError as exc:
+                return HealthCanaryResult(
+                    outcome="inconclusive",
+                    dom_fingerprint=primary_doc.sha256.lower(),
+                    extracted_count=extracted,
+                    detail=self._clean_detail(f"PDF preview failed ({exc.status}): {exc.detail}"),
+                )
+            snapshot = _CleanedSnapshot(
+                cleaned_dom=pdf_cleaned,
+                dom_fingerprint=compute_dom_fingerprint(pdf_cleaned.plain_text),
+            )
+        else:
+            snapshot = await asyncio.to_thread(_load_clean_and_fingerprint, reader)
         fingerprint = snapshot.dom_fingerprint
 
         cached = await self._db.run(
@@ -480,6 +559,7 @@ class HealthCanary:
                     extracted_count=extracted,
                     cleaned_dom=snapshot.cleaned_dom,
                     secrets=self._secrets,
+                    xhr_context=snapshot.xhr_context,
                 ),
             },
         ]
