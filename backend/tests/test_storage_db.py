@@ -85,10 +85,11 @@ async def test_database_enables_wal_foreign_keys_and_runs_on_single_writer_threa
             "0005_radar_analyst_scheduler.sql",
             "0006_repair_attempts.sql",
             "0007_m5_xray_secrets_audit.sql",
+            "0008_m6a_mcp_servers.sql",
         ]
         assert db_path.exists()
         assert await db.journal_mode() == "wal"
-        assert await db.schema_version() == "0007_m5_xray_secrets_audit.sql"
+        assert await db.schema_version() == "0008_m6a_mcp_servers.sql"
 
         def read_pragmas(conn: sqlite3.Connection) -> tuple[int, int]:
             fk_row = conn.execute("PRAGMA foreign_keys;").fetchone()
@@ -198,8 +199,9 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "0005_radar_analyst_scheduler.sql",
             "0006_repair_attempts.sql",
             "0007_m5_xray_secrets_audit.sql",
+            "0008_m6a_mcp_servers.sql",
         ]
-        assert await db.schema_version() == "0007_m5_xray_secrets_audit.sql"
+        assert await db.schema_version() == "0008_m6a_mcp_servers.sql"
 
         def inspect_initial_state(
             conn: sqlite3.Connection,
@@ -223,7 +225,7 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
 
         tables, metadata, migrations = await db.run(inspect_initial_state)
 
-        # M0..M5 core, LLM, graduation/explorer, radar/analyst, self-healing, xray/secrets tables.
+        # M0..M6a core, LLM, graduation/explorer, radar/analyst, self-healing, xray/secrets, MCP.
         assert tables == {
             "app_metadata",
             "schema_migrations",
@@ -247,10 +249,12 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "run_events",
             "audit_log",
             "app_settings",
+            "mcp_servers",
+            "mcp_tool_calls",
         }
         for deferred_table in (
             "skills",
-            "mcp_servers",
+            "pending_actions",
         ):
             assert deferred_table not in tables
 
@@ -263,6 +267,7 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "0005_radar_analyst_scheduler.sql",
             "0006_repair_attempts.sql",
             "0007_m5_xray_secrets_audit.sql",
+            "0008_m6a_mcp_servers.sql",
         ]
         for _, applied_at_raw in migrations:
             assert len(applied_at_raw) == 27

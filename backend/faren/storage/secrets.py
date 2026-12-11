@@ -40,8 +40,10 @@ FAREN_MASTER_KEY_ENV: str = "FAREN_MASTER_KEY"
 FAREN_MASTER_KEY_PATH_ENV: str = "FAREN_MASTER_KEY_PATH"
 DEFAULT_MASTER_KEY_PATH: Path = Path.home() / ".config" / "faren" / "master.key"
 
-SecretKind = Literal["header", "cookie"]
-_VALID_SECRET_KINDS: frozenset[str] = frozenset({"header", "cookie"})
+SecretKind = Literal["header", "cookie", "mcp_token"]
+_VALID_SECRET_KINDS: frozenset[str] = frozenset({"header", "cookie", "mcp_token"})
+TIER1_SECRET_KINDS: frozenset[str] = frozenset({"header", "cookie"})
+MCP_SECRET_KINDS: frozenset[str] = frozenset({"header", "mcp_token"})
 _SECRET_NAME_RE: re.Pattern[str] = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 _MAX_MASTER_KEY_FILE_BYTES: int = 4096
 _MAX_SECRET_VALUE_BYTES: int = 16_384
@@ -69,11 +71,20 @@ class SecretAlreadyExistsError(SecretError):
 
 
 class SecretInUseError(SecretError):
-    """Raised when deleting or narrowing a secret would break an active source's fetch plan."""
+    """Raised when deleting or narrowing a secret would break an active source or MCP server."""
 
-    def __init__(self, message: str, *, referencing_source_ids: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        referencing_source_ids: Sequence[str] = (),
+        referencing_mcp_server_ids: Sequence[str] = (),
+    ) -> None:
         super().__init__(message)
         self.referencing_source_ids: tuple[str, ...] = tuple(sorted(set(referencing_source_ids)))
+        self.referencing_mcp_server_ids: tuple[str, ...] = tuple(
+            sorted(set(referencing_mcp_server_ids))
+        )
 
 
 class SecretDecryptionError(SecretError):
@@ -92,6 +103,7 @@ class SecretMetadataRow(BaseModel):
     created_at: UtcDatetime
     updated_at: UtcDatetime
     referenced_by_source_ids: tuple[str, ...] = ()
+    referenced_by_mcp_server_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -317,12 +329,16 @@ def validate_secret_name(name: str) -> str:
 
 
 def validate_secret_kind(kind: str) -> SecretKind:
-    """Validate Tier 1 secret kind (``'header'`` or ``'cookie'`` in M5)."""
-    if kind not in _VALID_SECRET_KINDS:
-        raise SecretValidationError(
-            f"Unsupported secret kind {kind!r}; expected 'header' or 'cookie'"
-        )
-    return "header" if kind == "header" else "cookie"
+    """Validate secret kind (``'header'``, ``'cookie'``, or ``'mcp_token'``)."""
+    if kind == "header":
+        return "header"
+    if kind == "cookie":
+        return "cookie"
+    if kind == "mcp_token":
+        return "mcp_token"
+    raise SecretValidationError(
+        f"Unsupported secret kind {kind!r}; expected 'header', 'cookie', or 'mcp_token'"
+    )
 
 
 def validate_secret_value(value: str) -> str:
@@ -420,13 +436,24 @@ def normalize_allowed_domains(
 
 
 def is_header_compatible_with_kind(header_name: str, kind: SecretKind) -> bool:
-    """Return True iff ``header_name`` is permitted for a secret of ``kind`` (C2/S3)."""
+    """Return True iff ``header_name`` is permitted for a Tier 1 HTTP source secret of ``kind``."""
+    if kind not in TIER1_SECRET_KINDS:
+        return False
     if is_forbidden_secret_header_name(header_name):
         return False
     is_cookie = header_name.strip().lower() == "cookie"
     if kind == "cookie":
         return is_cookie
     return not is_cookie
+
+
+def is_mcp_auth_header_compatible_with_kind(header_name: str, kind: SecretKind) -> bool:
+    """Return True iff ``header_name`` is permitted for an MCP server auth secret of ``kind``."""
+    if kind not in MCP_SECRET_KINDS:
+        return False
+    if is_forbidden_secret_header_name(header_name):
+        return False
+    return header_name.strip().lower() != "cookie"
 
 
 def _parse_url_scheme_host_port(url: str) -> tuple[str, str, int]:
@@ -442,6 +469,12 @@ def _parse_url_scheme_host_port(url: str) -> tuple[str, str, int]:
         except SSRFBlockedError:
             canonical_host = raw_host.rstrip(".").lower()
     return scheme, canonical_host, port
+
+
+def extract_url_canonical_host(url: str) -> str:
+    """Return canonical lowercase hostname or canonical IP string for ``url``."""
+    _scheme, canonical_host, _port = _parse_url_scheme_host_port(url)
+    return canonical_host
 
 
 def validate_secret_header_bindings_for_plan(
@@ -501,9 +534,10 @@ def validate_secret_header_bindings_for_plan(
             errors.append(f"Referenced secret {secret_name!r} does not exist")
             continue
         raw_kind = str(row["kind"])
-        if raw_kind not in _VALID_SECRET_KINDS:
+        if raw_kind not in TIER1_SECRET_KINDS:
             errors.append(
-                f"Secret {secret_name!r} has unsupported kind {raw_kind!r} for Tier 1 HTTP auth"
+                f"Secret {secret_name!r} has kind={raw_kind!r} which is not permitted for "
+                "Tier 1 HTTP sources (expected 'header' or 'cookie')"
             )
             continue
         kind: SecretKind = "header" if raw_kind == "header" else "cookie"
@@ -551,10 +585,39 @@ def _load_active_source_specs_for_secret_refs(
     return result
 
 
+def _load_mcp_servers_for_secret_refs(
+    conn: sqlite3.Connection,
+) -> list[tuple[str, str, str, str]]:
+    """Return ``(server_id, endpoint_url, auth_secret_name, auth_header_name)`` rows."""
+    table_check = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mcp_servers'"
+    ).fetchone()
+    if table_check is None:
+        return []
+    rows = conn.execute(
+        """
+        SELECT server_id, endpoint_url, auth_secret_name, auth_header_name
+        FROM mcp_servers
+        WHERE auth_secret_name IS NOT NULL
+        ORDER BY server_id ASC
+        """
+    ).fetchall()
+    return [
+        (
+            str(row["server_id"]),
+            str(row["endpoint_url"]),
+            str(row["auth_secret_name"]),
+            str(row["auth_header_name"]),
+        )
+        for row in rows
+    ]
+
+
 def _row_to_metadata(
     row: sqlite3.Row,
     *,
     referenced_by_source_ids: Sequence[str] = (),
+    referenced_by_mcp_server_ids: Sequence[str] = (),
 ) -> SecretMetadataRow:
     raw_kind = validate_secret_kind(str(row["kind"]))
     raw_domains = json.loads(str(row["allowed_domains_json"]))
@@ -567,6 +630,7 @@ def _row_to_metadata(
         created_at=parse_sqlite_utc(str(row["created_at"])),
         updated_at=parse_sqlite_utc(str(row["updated_at"])),
         referenced_by_source_ids=tuple(sorted(set(referenced_by_source_ids))),
+        referenced_by_mcp_server_ids=tuple(sorted(set(referenced_by_mcp_server_ids))),
     )
 
 
@@ -676,10 +740,12 @@ class SecretStore:
             else tuple(str(item) for item in json.loads(str(existing["allowed_domains_json"])))
         )
 
-        # Transactional reference integrity check (M5 C2): ensure rotating kind or narrowing
-        # allowed_domains does not break any active source referencing this secret.
-        referencing_ids: list[str] = []
-        violating_ids: list[str] = []
+        # Transactional reference integrity check (M5 C2 + M6a C1/M2): ensure rotating kind or
+        # narrowing allowed_domains does not break any active source or MCP server.
+        referencing_source_ids: list[str] = []
+        violating_source_ids: list[str] = []
+        referencing_mcp_ids: list[str] = []
+        violating_mcp_ids: list[str] = []
         violation_details: list[str] = []
         allowed_set = frozenset(effective_domains)
 
@@ -691,7 +757,7 @@ class SecretStore:
             ]
             if not matched_headers:
                 continue
-            referencing_ids.append(source_id)
+            referencing_source_ids.append(source_id)
             source_violated = False
             for header in matched_headers:
                 if not is_header_compatible_with_kind(header, effective_kind):
@@ -712,12 +778,39 @@ class SecretStore:
                         "new allowed_domains"
                     )
             if source_violated:
-                violating_ids.append(source_id)
+                violating_source_ids.append(source_id)
 
-        if violating_ids:
+        for (
+            server_id,
+            endpoint_url,
+            ref_name,
+            auth_header_name,
+        ) in _load_mcp_servers_for_secret_refs(conn):
+            if ref_name != clean_name:
+                continue
+            referencing_mcp_ids.append(server_id)
+            mcp_violated = False
+            if not is_mcp_auth_header_compatible_with_kind(auth_header_name, effective_kind):
+                mcp_violated = True
+                violation_details.append(
+                    f"mcp server {server_id} uses header {auth_header_name!r} incompatible with "
+                    f"kind={effective_kind!r}"
+                )
+            endpoint_host = extract_url_canonical_host(endpoint_url)
+            if endpoint_host not in allowed_set:
+                mcp_violated = True
+                violation_details.append(
+                    f"mcp server {server_id} targets host {endpoint_host!r} outside "
+                    "new allowed_domains"
+                )
+            if mcp_violated:
+                violating_mcp_ids.append(server_id)
+
+        if violating_source_ids or violating_mcp_ids:
             raise SecretInUseError(
                 f"Cannot update secret {clean_name!r}: {'; '.join(violation_details)}",
-                referencing_source_ids=violating_ids,
+                referencing_source_ids=violating_source_ids,
+                referencing_mcp_server_ids=violating_mcp_ids,
             )
 
         rotated_plaintext: str | None = None
@@ -745,12 +838,13 @@ class SecretStore:
             allowed_domains=effective_domains,
             created_at=parse_sqlite_utc(str(existing["created_at"])),
             updated_at=ts,
-            referenced_by_source_ids=tuple(sorted(set(referencing_ids))),
+            referenced_by_source_ids=tuple(sorted(set(referencing_source_ids))),
+            referenced_by_mcp_server_ids=tuple(sorted(set(referencing_mcp_ids))),
         )
         return metadata, rotated_plaintext
 
     def delete(self, conn: sqlite3.Connection, *, name: str) -> SecretMetadataRow:
-        """Delete a secret iff zero active sources reference it (transactional 409 check)."""
+        """Delete a secret iff zero active sources and zero MCP servers reference it."""
         clean_name = validate_secret_name(name)
         existing = conn.execute(
             """
@@ -763,23 +857,37 @@ class SecretStore:
         if existing is None:
             raise SecretNotFoundError(f"Secret {clean_name!r} was not found")
 
-        referencing_ids = [
+        referencing_source_ids = [
             source_id
             for source_id, spec in _load_active_source_specs_for_secret_refs(conn)
             if clean_name in spec.fetch_plan.secret_header_refs.values()
         ]
-        if referencing_ids:
+        referencing_mcp_ids = [
+            server_id
+            for server_id, _url, ref_name, _hdr in _load_mcp_servers_for_secret_refs(conn)
+            if ref_name == clean_name
+        ]
+        if referencing_source_ids or referencing_mcp_ids:
+            parts: list[str] = []
+            if referencing_source_ids:
+                parts.append(f"active source(s) {', '.join(referencing_source_ids)}")
+            if referencing_mcp_ids:
+                parts.append(f"MCP server(s) {', '.join(referencing_mcp_ids)}")
             raise SecretInUseError(
-                f"Cannot delete secret {clean_name!r}: still referenced by active source(s) "
-                f"{', '.join(referencing_ids)}",
-                referencing_source_ids=referencing_ids,
+                f"Cannot delete secret {clean_name!r}: still referenced by {' and '.join(parts)}",
+                referencing_source_ids=referencing_source_ids,
+                referencing_mcp_server_ids=referencing_mcp_ids,
             )
 
         conn.execute("DELETE FROM secrets WHERE name = ?", (clean_name,))
-        return _row_to_metadata(existing, referenced_by_source_ids=())
+        return _row_to_metadata(
+            existing,
+            referenced_by_source_ids=(),
+            referenced_by_mcp_server_ids=(),
+        )
 
     def get_metadata(self, conn: sqlite3.Connection, *, name: str) -> SecretMetadataRow | None:
-        """Return write-only metadata for ``name`` including active referencing source IDs."""
+        """Return write-only metadata for ``name`` including source & MCP server refs."""
         clean_name = validate_secret_name(name)
         row = conn.execute(
             """
@@ -791,15 +899,24 @@ class SecretStore:
         ).fetchone()
         if row is None:
             return None
-        refs = [
+        source_refs = [
             source_id
             for source_id, spec in _load_active_source_specs_for_secret_refs(conn)
             if clean_name in spec.fetch_plan.secret_header_refs.values()
         ]
-        return _row_to_metadata(row, referenced_by_source_ids=refs)
+        mcp_refs = [
+            server_id
+            for server_id, _url, ref_name, _hdr in _load_mcp_servers_for_secret_refs(conn)
+            if ref_name == clean_name
+        ]
+        return _row_to_metadata(
+            row,
+            referenced_by_source_ids=source_refs,
+            referenced_by_mcp_server_ids=mcp_refs,
+        )
 
     def list_metadata(self, conn: sqlite3.Connection) -> list[SecretMetadataRow]:
-        """Return metadata for all secrets ordered by ``name ASC`` with referencing source IDs."""
+        """Return metadata for all secrets ordered by ``name ASC`` with source & MCP refs."""
         rows = conn.execute(
             """
             SELECT secret_id, name, kind, allowed_domains_json, created_at, updated_at
@@ -807,12 +924,19 @@ class SecretStore:
             ORDER BY name ASC
             """
         ).fetchall()
-        refs_by_secret: dict[str, list[str]] = {}
+        source_refs_by_secret: dict[str, list[str]] = {}
         for source_id, spec in _load_active_source_specs_for_secret_refs(conn):
             for secret_name in set(spec.fetch_plan.secret_header_refs.values()):
-                refs_by_secret.setdefault(secret_name, []).append(source_id)
+                source_refs_by_secret.setdefault(secret_name, []).append(source_id)
+        mcp_refs_by_secret: dict[str, list[str]] = {}
+        for server_id, _url, secret_name, _hdr in _load_mcp_servers_for_secret_refs(conn):
+            mcp_refs_by_secret.setdefault(secret_name, []).append(server_id)
         return [
-            _row_to_metadata(row, referenced_by_source_ids=refs_by_secret.get(str(row["name"]), ()))
+            _row_to_metadata(
+                row,
+                referenced_by_source_ids=source_refs_by_secret.get(str(row["name"]), ()),
+                referenced_by_mcp_server_ids=mcp_refs_by_secret.get(str(row["name"]), ()),
+            )
             for row in rows
         ]
 
@@ -863,6 +987,8 @@ __all__ = [
     "DEFAULT_MASTER_KEY_PATH",
     "FAREN_MASTER_KEY_ENV",
     "FAREN_MASTER_KEY_PATH_ENV",
+    "MCP_SECRET_KINDS",
+    "TIER1_SECRET_KINDS",
     "DatabaseSecretResolver",
     "ResolvedSecretValue",
     "SecretAlreadyExistsError",
@@ -877,7 +1003,9 @@ __all__ = [
     "SecretStore",
     "SecretValidationError",
     "extract_allowed_loopback_ips",
+    "extract_url_canonical_host",
     "is_header_compatible_with_kind",
+    "is_mcp_auth_header_compatible_with_kind",
     "load_or_create_master_key",
     "normalize_allowed_domain",
     "normalize_allowed_domains",

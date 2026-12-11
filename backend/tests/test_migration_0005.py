@@ -283,6 +283,7 @@ def test_migration_0005_fresh_db_schema_indexes_and_constraints(tmp_path: Path) 
             "0005_radar_analyst_scheduler.sql",
             "0006_repair_attempts.sql",
             "0007_m5_xray_secrets_audit.sql",
+            "0008_m6a_mcp_servers.sql",
         }
         assert run_migrations(conn, migrations_dir=DEFAULT_MIGRATIONS_DIR) == []
         assert _read_fk_pragma(conn) == 1
