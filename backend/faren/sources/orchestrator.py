@@ -9,7 +9,6 @@ import logging
 import re
 import sqlite3
 import statistics
-import weakref
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
@@ -24,6 +23,12 @@ from faren.agent.canary import (
     DEFAULT_CANARY_CALL_DEADLINE_S,
     CanaryVerificationResult,
     CanaryVerifier,
+)
+from faren.agent.health_canary import HealthCanaryResult
+from faren.agent.repairer import (
+    MAX_DAILY_REPAIR_ATTEMPTS,
+    MAX_REPAIR_ATTEMPTS_PER_INCIDENT,
+    RepairerService,
 )
 from faren.events import (
     EventPublisher,
@@ -53,7 +58,7 @@ from faren.radar.models import (
     compute_next_run_at,
 )
 from faren.records.diff import DiffOutcome, compute_record_diff
-from faren.records.models import Record, RecordSchema, validate_record_batch
+from faren.records.models import Expectations, Record, RecordSchema, validate_record_batch
 from faren.records.quarantine import AnomalyKind, evaluate_run_anomaly
 from faren.sandbox.base import SandboxRequest, SandboxRunner, SandboxStatus, SnapshotReader
 from faren.sources.health import (
@@ -62,6 +67,7 @@ from faren.sources.health import (
     M1RunOutcome,
     compute_next_health,
 )
+from faren.sources.locks import SourceLockRegistry
 from faren.sources.models import FetchPlan, SnapshotBundle, SourceSpec
 from faren.sources.probation import (
     ReplayVerificationResult,
@@ -74,10 +80,13 @@ from faren.storage.repositories import (
     ChangeEventRepository,
     ExploreSessionRepository,
     FeedbackRepository,
+    HealthCanaryCheckRepository,
     ProbationOutcome,
     ProbationVerificationRepository,
     ProbationVerificationRow,
     RecordRepository,
+    RepairAttemptRepository,
+    RepairTriggerReason,
     RunRepository,
     RunRow,
     SnapshotRepository,
@@ -125,6 +134,67 @@ class RunAlreadyInProgressError(Exception):
     def __init__(self, source_id: str, message: str | None = None) -> None:
         self.source_id = source_id
         super().__init__(message or f"Run already in progress for source {source_id!r}")
+
+
+class SourceRepairInProgressError(RuntimeError):
+    """Raised when a run/replay/rebaseline/repair hits a source in confirmed_drift/repairing."""
+
+    def __init__(
+        self,
+        source_id: str,
+        *,
+        health_state: HealthState = "repairing",
+        message: str | None = None,
+    ) -> None:
+        self.source_id = source_id
+        self.health_state = health_state
+        super().__init__(
+            message
+            or (
+                f"Source {source_id!r} is in {health_state!r} state while automatic repair "
+                "is queued or in progress"
+            )
+        )
+
+
+class RepairNotConfiguredError(RuntimeError):
+    """Raised when manual repair is requested without configured LLM / self-healing (503)."""
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(message or "Automatic repair is disabled because no LLM is configured")
+
+
+class RepairBuiltinUnsupportedError(ValueError):
+    """Raised when manual repair is requested for a BuiltinExtractorRef source (400)."""
+
+    def __init__(self, source_id: str, message: str | None = None) -> None:
+        self.source_id = source_id
+        super().__init__(
+            message or f"Source {source_id!r} uses a built-in extractor and cannot be auto-repaired"
+        )
+
+
+class RepairConflictError(RuntimeError):
+    """Raised when manual repair cannot start due to source state, missing snapshot, or cap."""
+
+    def __init__(self, source_id: str, message: str | None = None) -> None:
+        self.source_id = source_id
+        super().__init__(
+            message or f"Source {source_id!r} cannot start automatic repair in its current state"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ManualRepairStartResult:
+    """Synchronous acceptance result returned for ``POST /api/sources/{id}/repair`` (202)."""
+
+    source_id: str
+    health_state: HealthState
+    from_spec_version: int
+    broken_bundle_id: str
+    repair_attempts_today: int
+    max_daily_repair_attempts: int
+    queued_at: datetime
 
 
 class RebaselineFetchError(RuntimeError):
@@ -249,6 +319,25 @@ class CanaryVerifierProtocol(Protocol):
         ...
 
 
+@runtime_checkable
+class HealthCanaryProtocol(Protocol):
+    """Grounded Health Canary boundary satisfied by ``HealthCanary`` and test doubles."""
+
+    async def evaluate(
+        self,
+        *,
+        source_id: str,
+        spec_version: int,
+        reader: SnapshotReader,
+        schema: RecordSchema,
+        expectations: Expectations,
+        extracted_count: int,
+        budget_key: str | None = None,
+    ) -> HealthCanaryResult:
+        """Triage a low/zero-record anomaly on a baseline-established code extractor."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class _ProbationPrecheck:
     current_source: SourceRow
@@ -278,6 +367,7 @@ class _ExtractErrorCommit:
     updated_source: SourceRow
     final_run: RunRow
     transition: HealthTransition
+    should_enqueue_repair: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,6 +384,9 @@ class _Stage5Commit:
     previous_graduation_state: GraduationState
     graduation_reason: str | None
     pending_brief_id: str | None = None
+    should_enqueue_repair: bool = False
+    repair_trigger_reason: RepairTriggerReason | None = None
+    repair_error_detail: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -652,6 +745,9 @@ class SourceRunOrchestrator:
         llm: Any = None,
         canary_verifier: CanaryVerifierProtocol | None = None,
         analyst_service: AnalystService | None = None,
+        health_canary: HealthCanaryProtocol | None = None,
+        repair_service: RepairerService | None = None,
+        lock_registry: SourceLockRegistry | None = None,
         secrets: Sequence[str] = (),
         clock: Callable[[], datetime] | None = None,
         suspect_escalation_threshold: int = DEFAULT_SUSPECT_ESCALATION_THRESHOLD,
@@ -688,6 +784,8 @@ class SourceRunOrchestrator:
         self._llm = llm
         self._canary_verifier = canary_verifier
         self._analyst_service = analyst_service
+        self._health_canary = health_canary
+        self._repair_service = repair_service
         self._secrets: tuple[str, ...] = _collect_llm_secrets(llm, secrets)
         self._custom_clock = clock is not None
         self._clock: Callable[[], datetime] = (
@@ -695,10 +793,10 @@ class SourceRunOrchestrator:
         )
         self._suspect_escalation_threshold = suspect_escalation_threshold
         self._max_daily_inconclusive_canary_retries = max_daily_inconclusive_canary_retries
-        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+        self._lock_registry = lock_registry if lock_registry is not None else SourceLockRegistry()
 
     def get_source_lock(self, source_id: str) -> asyncio.Lock:
-        """Return the shared per-source ``asyncio.Lock`` (reused by ExploreService per C9).
+        """Return the shared per-source ``asyncio.Lock`` (reused by Explore/Repair per C9/p5).
 
         Concurrency invariant:
         Callers sharing this lock MUST perform a non-blocking ``if lock.locked():`` check
@@ -706,11 +804,7 @@ class SourceRunOrchestrator:
         and acquire) so ``lock._waiters`` stays empty and overlapping runs, replays, or
         explores fail fast with a conflict error instead of queuing behind an in-flight task.
         """
-        lock = self._locks.get(source_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._locks[source_id] = lock
-        return lock
+        return self._lock_registry.get(source_id)
 
     def _now(self) -> datetime:
         return validate_utc_datetime(self._clock())
@@ -1143,6 +1237,7 @@ class SourceRunOrchestrator:
                         "baseline_established": True,
                         "health_state": "healthy",
                         "consecutive_suspect_runs": 0,
+                        "repair_attempts_for_incident": 0,
                         "consecutive_fetch_errors": next_fetch_errors,
                         "last_run_at": finished_at,
                         "last_healthy_at": finished_at,
@@ -1269,6 +1364,11 @@ class SourceRunOrchestrator:
             source_row = SourceRepository.get(conn, source_id)
             if source_row is None:
                 raise SourceNotFoundError(source_id)
+            if source_row.health_state in ("confirmed_drift", "repairing"):
+                raise SourceRepairInProgressError(
+                    source_row.source_id,
+                    health_state=source_row.health_state,
+                )
             if source_row.graduation_state != "probation":
                 raise SourceNotReadyError(
                     source_row.source_id,
@@ -1362,6 +1462,11 @@ class SourceRunOrchestrator:
                 current_source = SourceRepository.get(conn, source.source_id)
                 if current_source is None:
                     raise SourceNotFoundError(source.source_id)
+                if current_source.health_state in ("confirmed_drift", "repairing"):
+                    raise SourceRepairInProgressError(
+                        current_source.source_id,
+                        health_state=current_source.health_state,
+                    )
                 if (
                     current_source.graduation_state != "probation"
                     or current_source.active_spec_version != spec.version
@@ -1498,6 +1603,11 @@ class SourceRunOrchestrator:
             latest_source = SourceRepository.get(conn, source.source_id)
             if latest_source is None:
                 raise SourceNotFoundError(source.source_id)
+            if latest_source.health_state in ("confirmed_drift", "repairing"):
+                raise SourceRepairInProgressError(
+                    latest_source.source_id,
+                    health_state=latest_source.health_state,
+                )
             if (
                 latest_source.graduation_state != "probation"
                 or latest_source.active_spec_version != spec.version
@@ -1624,6 +1734,312 @@ class SourceRunOrchestrator:
             llm_calls=canary_check.llm_calls,
             total_tokens=canary_check.total_tokens,
             detail=canary_check.detail or "",
+        )
+
+    async def trigger_manual_repair(self, source_id: str) -> ManualRepairStartResult:
+        """Start a fresh manual self-healing incident (C4, p3) returning 202 acceptance."""
+        if self._repair_service is None:
+            raise RepairNotConfiguredError()
+
+        lock = self.get_source_lock(source_id)
+        if lock.locked():
+            raise RunAlreadyInProgressError(source_id)
+
+        async with lock:
+            queued_at = self._now()
+            utc_day = queued_at.strftime("%Y-%m-%d")
+
+            def _prepare_manual_repair(
+                conn: sqlite3.Connection,
+            ) -> tuple[SourceRow, HealthState, int, str, int, str | None, int, str]:
+                source = SourceRepository.get(conn, source_id)
+                if source is None:
+                    raise SourceNotFoundError(source_id)
+                if source.graduation_state == "exploring" or source.active_spec_version is None:
+                    raise RepairConflictError(
+                        source_id,
+                        f"Source {source_id!r} cannot be repaired while exploring or without an "
+                        "active SourceSpec",
+                    )
+                spec = SourceSpecRepository.get(conn, source.source_id, source.active_spec_version)
+                if spec is None:
+                    raise SourceNotFoundError(
+                        source_id,
+                        f"Active SourceSpec (version {source.active_spec_version}) not found",
+                    )
+                if spec.extractor.kind != "code":
+                    raise RepairBuiltinUnsupportedError(source_id)
+                if source.health_state in ("confirmed_drift", "repairing"):
+                    raise SourceRepairInProgressError(
+                        source.source_id,
+                        health_state=source.health_state,
+                    )
+                if source.health_state not in ("needs_attention", "suspect"):
+                    raise RepairConflictError(
+                        source_id,
+                        f"Source {source_id!r} is in {source.health_state!r} state and does not "
+                        "need repair",
+                    )
+                if RepairAttemptRepository.get_running_for_source(conn, source.source_id):
+                    raise SourceRepairInProgressError(
+                        source.source_id,
+                        health_state="repairing",
+                    )
+
+                used_today = RepairAttemptRepository.count_for_day(
+                    conn, source_id=source.source_id, day_utc=utc_day
+                )
+                if used_today >= MAX_DAILY_REPAIR_ATTEMPTS:
+                    raise RepairConflictError(
+                        source_id,
+                        f"Daily repair limit reached ({used_today}/{MAX_DAILY_REPAIR_ATTEMPTS}) "
+                        f"for source {source_id!r}",
+                    )
+
+                snapshots = SnapshotRepository.list_for_source(conn, source.source_id)
+                if not snapshots:
+                    raise RepairConflictError(
+                        source_id,
+                        f"No stored snapshot available to repair source {source_id!r}",
+                    )
+                broken_bundle_id = snapshots[0].bundle_id
+
+                latest_run = RunRepository.latest_for_source(conn, source.source_id)
+                latest_run_id = latest_run.run_id if latest_run is not None else None
+                broken_count = latest_run.records_extracted if latest_run is not None else 0
+                broken_detail = (
+                    latest_run.error_message
+                    if latest_run is not None and latest_run.error_message
+                    else "Manual repair requested"
+                )
+
+                prev_health = source.health_state
+                # C4 + p3: reset per-incident counter and queue via unified confirmed_drift state.
+                updated_source = source.model_copy(
+                    update={
+                        "health_state": "confirmed_drift",
+                        "repair_attempts_for_incident": 0,
+                        "updated_at": max(queued_at, source.created_at, source.updated_at),
+                    }
+                )
+                SourceRepository.update(conn, updated_source)
+                return (
+                    updated_source,
+                    prev_health,
+                    spec.version,
+                    broken_bundle_id,
+                    used_today,
+                    latest_run_id,
+                    broken_count,
+                    broken_detail,
+                )
+
+            (
+                updated_source,
+                prev_health,
+                from_spec_version,
+                broken_bundle_id,
+                used_today,
+                latest_run_id,
+                broken_count,
+                broken_detail,
+            ) = await self._db.run(_prepare_manual_repair)
+
+            enqueued = self._repair_service.enqueue_repair(
+                source_id=updated_source.source_id,
+                from_spec_version=from_spec_version,
+                broken_bundle_id=broken_bundle_id,
+                trigger_reason="manual",
+                run_id=latest_run_id,
+                broken_extracted_count=broken_count,
+                broken_error_detail=broken_detail,
+                last_healthy_bundle_id=updated_source.last_healthy_bundle_id,
+            )
+            if not enqueued:
+
+                def _revert(conn: sqlite3.Connection) -> None:
+                    cur = SourceRepository.get(conn, updated_source.source_id)
+                    if cur is not None and cur.health_state == "confirmed_drift":
+                        SourceRepository.update(
+                            conn,
+                            cur.model_copy(
+                                update={
+                                    "health_state": prev_health,
+                                    "updated_at": max(self._now(), cur.created_at, cur.updated_at),
+                                }
+                            ),
+                        )
+
+                await self._db.run(_revert)
+                raise RepairConflictError(
+                    source_id,
+                    f"Repair service could not queue repair for source {source_id!r}",
+                )
+
+            self._safe_publish(
+                make_health_changed_event(
+                    updated_source.source_id,
+                    None,
+                    previous_state=prev_health,
+                    new_state="confirmed_drift",
+                    reason="manual_repair_queued",
+                    consecutive_suspect_runs=updated_source.consecutive_suspect_runs,
+                    radar_id=updated_source.radar_id,
+                    now=queued_at,
+                )
+            )
+            return ManualRepairStartResult(
+                source_id=updated_source.source_id,
+                health_state="confirmed_drift",
+                from_spec_version=from_spec_version,
+                broken_bundle_id=broken_bundle_id,
+                repair_attempts_today=used_today,
+                max_daily_repair_attempts=MAX_DAILY_REPAIR_ATTEMPTS,
+                queued_at=queued_at,
+            )
+
+    async def _settle_declined_auto_repair(
+        self,
+        *,
+        source_id: str,
+        run_id: str,
+        trigger_reason: RepairTriggerReason,
+        previous_transition: HealthTransition,
+        final_run: RunRow,
+        finished_at: datetime,
+    ) -> tuple[SourceRow | None, RunRow, HealthTransition]:
+        """Fallback when automatic enqueue_repair returns False (e.g. shutting down; I1/W2)."""
+
+        def _tx(conn: sqlite3.Connection) -> tuple[SourceRow | None, RunRow]:
+            cur = SourceRepository.get(conn, source_id)
+            if cur is None or cur.health_state != "confirmed_drift":
+                return cur, final_run
+            updated_source = cur.model_copy(
+                update={
+                    "health_state": "needs_attention",
+                    "updated_at": max(finished_at, cur.created_at, cur.updated_at),
+                }
+            )
+            SourceRepository.update(conn, updated_source)
+            updated_metrics = (
+                final_run.health_metrics.model_copy(update={"health_state": "needs_attention"})
+                if final_run.health_metrics is not None
+                else None
+            )
+            updated_run = final_run.model_copy(
+                update={
+                    "status": "needs_attention",
+                    "health_metrics": updated_metrics,
+                }
+            )
+            RunRepository.update(conn, updated_run)
+            incident = ChangeEvent(
+                event_id=self._new_id(finished_at),
+                source_id=source_id,
+                run_id=run_id,
+                record_key=None,
+                kind="incident",
+                changed_fields=[],
+                before=None,
+                after={
+                    "reason": "repair_budget_exhausted",
+                    "trigger_reason": trigger_reason,
+                    "detail": "repair_enqueue_declined",
+                },
+                quarantined=True,
+                created_at=finished_at,
+            )
+            ChangeEventRepository.insert_many(conn, [incident])
+            return updated_source, updated_run
+
+        updated_source, updated_run = await self._db.run(_tx)
+        if updated_source is None or updated_source.health_state != "needs_attention":
+            return updated_source, updated_run, previous_transition
+        settled_transition = HealthTransition(
+            previous_state=previous_transition.previous_state,
+            next_state="needs_attention",
+            next_consecutive_suspect=previous_transition.next_consecutive_suspect,
+            is_stale=True,
+            state_changed=(previous_transition.previous_state != "needs_attention"),
+            emit_escalation_event=True,
+            reason="repair_enqueue_declined",
+        )
+        return updated_source, updated_run, settled_transition
+
+    async def _evaluate_health_canary_outside_tx(
+        self,
+        *,
+        source: SourceRow,
+        spec: SourceSpec,
+        run_id: str,
+        bundle: SnapshotBundle,
+        validated_records: Sequence[tuple[str, dict[str, Any]]],
+        preview_now: datetime,
+    ) -> HealthCanaryResult | None:
+        """Run Stage 4.5b Health Canary outside ``db.run`` when low/zero-record anomaly hits."""
+        if self._health_canary is None or spec.extractor.kind != "code":
+            return None
+
+        def _load_preview(
+            conn: sqlite3.Connection,
+        ) -> tuple[SourceRow | None, list[Record], list[int]]:
+            cur = SourceRepository.get(conn, source.source_id)
+            if cur is None:
+                return None, [], []
+            prev_recs = RecordRepository.list_all(conn, cur.source_id, status="all")
+            recent = RunRepository.recent_healthy_record_counts(
+                conn, cur.source_id, limit=_ROLLING_MEDIAN_WINDOW
+            )
+            return cur, prev_recs, recent
+
+        current_source, previous_records, recent_counts = await self._db.run(_load_preview)
+        if (
+            current_source is None
+            or not current_source.baseline_established
+            or current_source.active_spec_version != spec.version
+        ):
+            return None
+
+        rolling_median = float(statistics.median(recent_counts)) if recent_counts else None
+        preview_diff = compute_record_diff(
+            previous_records,
+            validated_records,
+            schema=spec.record_schema,
+            source_id=current_source.source_id,
+            run_id=run_id,
+            now=preview_now,
+            baseline_established=current_source.baseline_established,
+            alert_on_gone=current_source.notify_on_gone,
+        )
+        preview_decision = evaluate_run_anomaly(
+            previous_records,
+            validated_records,
+            preview_diff,
+            schema=spec.record_schema,
+            record_key=spec.record_key,
+            expectations=spec.expectations,
+            baseline_established=current_source.baseline_established,
+            rolling_median_count=rolling_median,
+            source_id=current_source.source_id,
+            run_id=run_id,
+            now=preview_now,
+        )
+        if preview_decision.kind != "low_record_suspect":
+            return None
+
+        open_reader_fn = getattr(self._snapshot_store, "open_reader", None)
+        if not callable(open_reader_fn):
+            return None
+
+        reader: SnapshotReader = await asyncio.to_thread(open_reader_fn, bundle)
+        return await self._health_canary.evaluate(
+            source_id=current_source.source_id,
+            spec_version=spec.version,
+            reader=reader,
+            schema=spec.record_schema,
+            expectations=spec.expectations,
+            extracted_count=len(validated_records),
+            budget_key=f"source:{current_source.source_id}",
         )
 
     async def _evaluate_probation_outside_tx(
@@ -1778,6 +2194,11 @@ class SourceRunOrchestrator:
                 raise SourceNotFoundError(source_id)
             if source_row.graduation_state == "exploring":
                 raise SourceNotReadyError(source_row.source_id, graduation_state="exploring")
+            if source_row.health_state in ("confirmed_drift", "repairing"):
+                raise SourceRepairInProgressError(
+                    source_row.source_id,
+                    health_state=source_row.health_state,
+                )
             if source_row.active_spec_version is None:
                 raise SourceNotFoundError(
                     source_id,
@@ -1957,18 +2378,53 @@ class SourceRunOrchestrator:
                     rolling_median = (
                         float(statistics.median(recent_counts)) if recent_counts else None
                     )
-                    transition = compute_next_health(
-                        current_source.health_state,
-                        current_source.consecutive_suspect_runs,
-                        outcome="extract_error",
-                        suspect_escalation_threshold=self._suspect_escalation_threshold,
+                    should_enqueue_repair = False
+                    self_healing_eligible = (
+                        self._repair_service is not None and spec.extractor.kind == "code"
                     )
+                    if self_healing_eligible:
+                        used_today = RepairAttemptRepository.count_for_day(
+                            conn,
+                            source_id=current_source.source_id,
+                            day_utc=finished_at.strftime("%Y-%m-%d"),
+                        )
+                        if (
+                            current_source.repair_attempts_for_incident
+                            < MAX_REPAIR_ATTEMPTS_PER_INCIDENT
+                            and used_today < MAX_DAILY_REPAIR_ATTEMPTS
+                        ):
+                            transition = compute_next_health(
+                                current_source.health_state,
+                                current_source.consecutive_suspect_runs,
+                                outcome="confirmed_drift",
+                                suspect_escalation_threshold=self._suspect_escalation_threshold,
+                            )
+                            should_enqueue_repair = transition.next_state == "confirmed_drift"
+                        else:
+                            transition = compute_next_health(
+                                current_source.health_state,
+                                current_source.consecutive_suspect_runs,
+                                outcome="repair_exhausted",
+                                suspect_escalation_threshold=self._suspect_escalation_threshold,
+                            )
+                    else:
+                        transition = compute_next_health(
+                            current_source.health_state,
+                            current_source.consecutive_suspect_runs,
+                            outcome="extract_error",
+                            suspect_escalation_threshold=self._suspect_escalation_threshold,
+                        )
                     run_status: RunStatus = (
                         "needs_attention"
                         if transition.next_state == "needs_attention"
                         else "extract_error"
                     )
                     if transition.emit_escalation_event:
+                        escalation_reason = (
+                            "repair_budget_exhausted"
+                            if self_healing_eligible
+                            else "consecutive_suspect_escalation"
+                        )
                         escalation_event = ChangeEvent(
                             event_id=self._new_id(finished_at),
                             source_id=current_source.source_id,
@@ -1978,7 +2434,8 @@ class SourceRunOrchestrator:
                             changed_fields=[],
                             before=None,
                             after={
-                                "reason": "consecutive_suspect_escalation",
+                                "reason": escalation_reason,
+                                "trigger_reason": "extract_error",
                                 "consecutive_suspect_runs": transition.next_consecutive_suspect,
                                 "detail": extract_error_detail,
                             },
@@ -2038,13 +2495,47 @@ class SourceRunOrchestrator:
                         updated_source=updated_source,
                         final_run=final_run,
                         transition=transition,
+                        should_enqueue_repair=should_enqueue_repair,
                     )
 
                 err_commit = await self._db.run(_commit_extract_error)
                 run_finalized = True
 
+                # Post-commit: pin & enqueue repair BEFORE pruning so broken_bundle stays intact.
+                err_updated_source = err_commit.updated_source
+                err_final_run = err_commit.final_run
+                err_transition = err_commit.transition
+                if err_commit.should_enqueue_repair and self._repair_service is not None:
+                    enqueued = self._repair_service.enqueue_repair(
+                        source_id=source.source_id,
+                        from_spec_version=spec.version,
+                        broken_bundle_id=bundle.bundle_id,
+                        trigger_reason="extract_error",
+                        run_id=run_id,
+                        broken_extracted_count=extract_record_count,
+                        broken_error_detail=extract_error_detail,
+                        last_healthy_bundle_id=err_commit.updated_source.last_healthy_bundle_id,
+                    )
+                    if not enqueued and not self._repair_service.is_source_queued_or_repairing(
+                        source.source_id
+                    ):
+                        (
+                            settled_src,
+                            err_final_run,
+                            err_transition,
+                        ) = await self._settle_declined_auto_repair(
+                            source_id=source.source_id,
+                            run_id=run_id,
+                            trigger_reason="extract_error",
+                            previous_transition=err_commit.transition,
+                            final_run=err_commit.final_run,
+                            finished_at=finished_at,
+                        )
+                        if settled_src is not None:
+                            err_updated_source = settled_src
+
                 # Post-commit SSE: extract.completed, optional health.changed, run.finished
-                err_radar_id = err_commit.updated_source.radar_id
+                err_radar_id = err_updated_source.radar_id
                 self._safe_publish(
                     make_extract_completed_event(
                         source.source_id,
@@ -2056,20 +2547,20 @@ class SourceRunOrchestrator:
                         now=finished_at,
                     )
                 )
-                if err_commit.transition.state_changed:
+                if err_transition.state_changed:
                     self._safe_publish(
                         make_health_changed_event(
                             source.source_id,
                             run_id,
-                            previous_state=err_commit.transition.previous_state,
-                            new_state=err_commit.transition.next_state,
-                            reason=err_commit.transition.reason,
-                            consecutive_suspect_runs=err_commit.transition.next_consecutive_suspect,
+                            previous_state=err_transition.previous_state,
+                            new_state=err_transition.next_state,
+                            reason=err_transition.reason,
+                            consecutive_suspect_runs=err_transition.next_consecutive_suspect,
                             radar_id=err_radar_id,
                             now=finished_at,
                         )
                     )
-                err_run_result = err_commit.final_run.to_run_result()
+                err_run_result = err_final_run.to_run_result()
                 self._safe_publish(
                     make_run_finished_event(
                         source.source_id,
@@ -2077,8 +2568,8 @@ class SourceRunOrchestrator:
                         status=err_run_result.status,
                         records_extracted=0,
                         changes_detected=0,
-                        health_state=err_commit.transition.next_state,
-                        is_stale=err_commit.transition.is_stale,
+                        health_state=err_transition.next_state,
+                        is_stale=err_transition.is_stale,
                         duration_ms=duration_ms,
                         radar_id=err_radar_id,
                         now=finished_at,
@@ -2087,14 +2578,25 @@ class SourceRunOrchestrator:
                 await self._best_effort_prune(
                     source.source_id,
                     now=finished_at,
-                    last_healthy_bundle_id=err_commit.updated_source.last_healthy_bundle_id,
+                    last_healthy_bundle_id=err_updated_source.last_healthy_bundle_id,
                 )
                 return err_run_result, None
 
-            # Stage 4.5: Probation fingerprint lookup & independent Canary OUTSIDE db.run (C3, C4).
+            # Stage 4.5: Probation Canary OR Health Canary OUTSIDE db.run (<= 1 LLM call/run, m3).
             probation_result: _ProbationCheckResult | None = None
             if source.graduation_state == "probation":
                 probation_result = await self._evaluate_probation_outside_tx(
+                    source=source,
+                    spec=spec,
+                    run_id=run_id,
+                    bundle=bundle,
+                    validated_records=validated_records,
+                    preview_now=fetched_at,
+                )
+
+            health_canary_result: HealthCanaryResult | None = None
+            if probation_result is None and self._health_canary is not None:
+                health_canary_result = await self._evaluate_health_canary_outside_tx(
                     source=source,
                     spec=spec,
                     run_id=run_id,
@@ -2255,48 +2757,187 @@ class SourceRunOrchestrator:
                     run_id=run_id,
                     now=finished_at,
                 )
-                outcome = _map_anomaly_to_health_outcome(decision.kind)
-                transition = compute_next_health(
-                    current_source.health_state,
-                    current_source.consecutive_suspect_runs,
-                    outcome=outcome,
-                    suspect_escalation_threshold=self._suspect_escalation_threshold,
+
+                if health_canary_result is not None and health_canary_result.persist_check:
+                    HealthCanaryCheckRepository.insert(
+                        conn,
+                        health_canary_result.to_check_row(
+                            source_id=current_source.source_id,
+                            spec_version=spec.version,
+                            checked_at=finished_at,
+                            check_id=self._new_id(finished_at),
+                        ),
+                    )
+
+                effective_apply_diff = decision.apply_diff
+                effective_error_message: str | None = (
+                    decision.reason
+                    if decision.kind in ("key_drift", "low_record_suspect")
+                    else None
                 )
-                run_status = _map_stage5_run_status(decision.kind, transition.next_state)
+                should_enqueue_repair = False
+                repair_trigger_reason: RepairTriggerReason | None = None
+                repair_error_detail = ""
+                self_healing_eligible = (
+                    self._repair_service is not None and spec.extractor.kind == "code"
+                )
+                used_repairs_today: int | None = None
+
+                def _can_enqueue_repair() -> bool:
+                    nonlocal used_repairs_today
+                    if not self_healing_eligible:
+                        return False
+                    if used_repairs_today is None:
+                        used_repairs_today = RepairAttemptRepository.count_for_day(
+                            conn,
+                            source_id=current_source.source_id,
+                            day_utc=finished_at.strftime("%Y-%m-%d"),
+                        )
+                    return (
+                        current_source.repair_attempts_for_incident
+                        < MAX_REPAIR_ATTEMPTS_PER_INCIDENT
+                        and used_repairs_today < MAX_DAILY_REPAIR_ATTEMPTS
+                    )
 
                 events_to_persist: list[ChangeEvent]
-                if decision.kind == "key_drift":
-                    events_to_persist = (
-                        list(decision.events) if transition.emit_escalation_event else []
+                run_status: RunStatus
+                if (
+                    decision.kind == "low_record_suspect"
+                    and health_canary_result is not None
+                    and health_canary_result.outcome in ("empty_ok", "count_ok")
+                ):
+                    effective_apply_diff = True
+                    outcome: M1RunOutcome = health_canary_result.outcome
+                    transition = compute_next_health(
+                        current_source.health_state,
+                        current_source.consecutive_suspect_runs,
+                        outcome=outcome,
+                        suspect_escalation_threshold=self._suspect_escalation_threshold,
                     )
-                elif decision.kind == "low_record_suspect":
-                    if transition.emit_escalation_event:
-                        events_to_persist = [
-                            ChangeEvent(
-                                event_id=self._new_id(finished_at),
-                                source_id=current_source.source_id,
-                                run_id=run_id,
-                                record_key=None,
-                                kind="incident",
-                                changed_fields=[],
-                                before=None,
-                                after={
-                                    "reason": "consecutive_suspect_escalation",
-                                    "consecutive_suspect_runs": transition.next_consecutive_suspect,
-                                    "detail": decision.reason,
-                                },
-                                quarantined=True,
-                                created_at=finished_at,
-                            )
-                        ]
-                    else:
+                    run_status = "ok"
+                    events_to_persist = list(diff.change_events)
+                    effective_error_message = None
+                elif (
+                    decision.kind == "low_record_suspect"
+                    and health_canary_result is not None
+                    and health_canary_result.outcome == "confirmed_drift"
+                ):
+                    effective_apply_diff = False
+                    effective_error_message = health_canary_result.detail or decision.reason
+                    if _can_enqueue_repair():
+                        transition = compute_next_health(
+                            current_source.health_state,
+                            current_source.consecutive_suspect_runs,
+                            outcome="confirmed_drift",
+                            suspect_escalation_threshold=self._suspect_escalation_threshold,
+                        )
+                        run_status = "quarantined"
                         events_to_persist = []
+                        should_enqueue_repair = transition.next_state == "confirmed_drift"
+                        repair_trigger_reason = "empty_drift"
+                        repair_error_detail = effective_error_message
+                    else:
+                        transition = compute_next_health(
+                            current_source.health_state,
+                            current_source.consecutive_suspect_runs,
+                            outcome="repair_exhausted",
+                            suspect_escalation_threshold=self._suspect_escalation_threshold,
+                        )
+                        run_status = "needs_attention"
+                        events_to_persist = (
+                            [
+                                ChangeEvent(
+                                    event_id=self._new_id(finished_at),
+                                    source_id=current_source.source_id,
+                                    run_id=run_id,
+                                    record_key=None,
+                                    kind="incident",
+                                    changed_fields=[],
+                                    before=None,
+                                    after={
+                                        "reason": "repair_budget_exhausted",
+                                        "trigger_reason": "empty_drift",
+                                        "consecutive_suspect_runs": (
+                                            transition.next_consecutive_suspect
+                                        ),
+                                        "detail": effective_error_message,
+                                    },
+                                    quarantined=True,
+                                    created_at=finished_at,
+                                )
+                            ]
+                            if transition.emit_escalation_event
+                            else []
+                        )
+                elif decision.kind == "key_drift" and self_healing_eligible:
+                    effective_apply_diff = False
+                    if _can_enqueue_repair():
+                        transition = compute_next_health(
+                            current_source.health_state,
+                            current_source.consecutive_suspect_runs,
+                            outcome="confirmed_drift",
+                            suspect_escalation_threshold=self._suspect_escalation_threshold,
+                        )
+                        run_status = "quarantined"
+                        events_to_persist = []
+                        should_enqueue_repair = transition.next_state == "confirmed_drift"
+                        repair_trigger_reason = "key_drift"
+                        repair_error_detail = decision.reason
+                    else:
+                        transition = compute_next_health(
+                            current_source.health_state,
+                            current_source.consecutive_suspect_runs,
+                            outcome="key_drift",
+                            suspect_escalation_threshold=self._suspect_escalation_threshold,
+                        )
+                        run_status = _map_stage5_run_status(decision.kind, transition.next_state)
+                        events_to_persist = (
+                            list(decision.events) if transition.emit_escalation_event else []
+                        )
                 else:
-                    events_to_persist = list(decision.events)
+                    outcome = _map_anomaly_to_health_outcome(decision.kind)
+                    transition = compute_next_health(
+                        current_source.health_state,
+                        current_source.consecutive_suspect_runs,
+                        outcome=outcome,
+                        suspect_escalation_threshold=self._suspect_escalation_threshold,
+                    )
+                    run_status = _map_stage5_run_status(decision.kind, transition.next_state)
+
+                    if decision.kind == "key_drift":
+                        events_to_persist = (
+                            list(decision.events) if transition.emit_escalation_event else []
+                        )
+                    elif decision.kind == "low_record_suspect":
+                        if transition.emit_escalation_event:
+                            events_to_persist = [
+                                ChangeEvent(
+                                    event_id=self._new_id(finished_at),
+                                    source_id=current_source.source_id,
+                                    run_id=run_id,
+                                    record_key=None,
+                                    kind="incident",
+                                    changed_fields=[],
+                                    before=None,
+                                    after={
+                                        "reason": "consecutive_suspect_escalation",
+                                        "consecutive_suspect_runs": (
+                                            transition.next_consecutive_suspect
+                                        ),
+                                        "detail": decision.reason,
+                                    },
+                                    quarantined=True,
+                                    created_at=finished_at,
+                                )
+                            ]
+                        else:
+                            events_to_persist = []
+                    else:
+                        events_to_persist = list(decision.events)
 
                 changes_detected = sum(1 for evt in events_to_persist if not evt.quarantined)
 
-                if decision.apply_diff:
+                if effective_apply_diff:
                     RecordRepository.upsert_many(conn, current_source.source_id, diff.next_records)
                 if events_to_persist:
                     ChangeEventRepository.insert_many(conn, events_to_persist)
@@ -2304,16 +2945,18 @@ class SourceRunOrchestrator:
                 next_graduation_state: GraduationState = current_source.graduation_state
                 next_probation_verified_runs: int = current_source.probation_verified_runs
                 graduation_reason: str | None = None
-                run_llm_calls = probation_result.llm_calls if probation_result is not None else 0
+                run_llm_calls = (
+                    probation_result.llm_calls if probation_result is not None else 0
+                ) + (health_canary_result.llm_calls if health_canary_result is not None else 0)
                 run_total_tokens = (
                     probation_result.total_tokens if probation_result is not None else 0
-                )
+                ) + (health_canary_result.total_tokens if health_canary_result is not None else 0)
 
                 if (
                     probation_result is not None
                     and current_source.graduation_state == "probation"
                     and current_source.active_spec_version == spec.version
-                    and decision.apply_diff
+                    and effective_apply_diff
                 ):
                     should_insert_probation = not (
                         probation_result.outcome == "unchanged_skipped"
@@ -2390,9 +3033,14 @@ class SourceRunOrchestrator:
                         "probation_verified_runs": next_probation_verified_runs,
                         "health_state": transition.next_state,
                         "baseline_established": (
-                            True if decision.apply_diff else current_source.baseline_established
+                            True if effective_apply_diff else current_source.baseline_established
                         ),
                         "consecutive_suspect_runs": transition.next_consecutive_suspect,
+                        "repair_attempts_for_incident": (
+                            0
+                            if transition.next_state == "healthy"
+                            else current_source.repair_attempts_for_incident
+                        ),
                         "last_run_at": finished_at,
                         "last_healthy_at": (
                             finished_at
@@ -2416,15 +3064,15 @@ class SourceRunOrchestrator:
                     rolling_median=rolling_median,
                     key_overlap=diff.key_overlap,
                     required_fill_rate=required_fill_rate,
-                    dom_fingerprint=None,
+                    dom_fingerprint=(
+                        health_canary_result.dom_fingerprint
+                        if health_canary_result is not None
+                        else None
+                    ),
                     health_state=transition.next_state,
                     graduation_state=updated_source.graduation_state,
                 )
-                error_message = (
-                    decision.reason
-                    if decision.kind in ("key_drift", "low_record_suspect")
-                    else None
-                )
+                error_message = effective_error_message
                 final_run = RunRow(
                     run_id=run_id,
                     source_id=current_source.source_id,
@@ -2442,10 +3090,8 @@ class SourceRunOrchestrator:
                 )
                 RunRepository.update(conn, final_run)
 
-                # C3 / n2 / C8: Always persist pending brief inside Stage 5 tx when actionable
-                # confirmed events exist (even when defer_analyst_dispatch=True for Radar batches).
                 pending_brief_id: str | None = None
-                if self._analyst_service is not None and decision.apply_diff and events_to_persist:
+                if self._analyst_service is not None and effective_apply_diff and events_to_persist:
                     pending_brief = self._analyst_service.create_pending_brief_in_tx(
                         conn,
                         radar_id=updated_source.radar_id,
@@ -2465,19 +3111,62 @@ class SourceRunOrchestrator:
                     run_status=run_status,
                     changes_detected=changes_detected,
                     diff_bulk_summary=(decision.kind == "bulk_rotation"),
-                    diff_quarantined=not decision.apply_diff,
+                    diff_quarantined=not effective_apply_diff,
                     graduation_changed=graduation_changed,
                     previous_graduation_state=current_source.graduation_state,
                     graduation_reason=graduation_reason,
                     pending_brief_id=pending_brief_id,
+                    should_enqueue_repair=should_enqueue_repair,
+                    repair_trigger_reason=repair_trigger_reason,
+                    repair_error_detail=repair_error_detail,
                 )
 
             stage5 = await self._db.run(_commit_stage5)
             run_finalized = True
 
+            # Post-commit: pin & enqueue repair BEFORE pruning so broken_bundle stays intact (D3).
+            stage5_updated_source = stage5.updated_source
+            stage5_final_run = stage5.final_run
+            stage5_transition = stage5.transition
+            stage5_run_status = stage5.run_status
+            if (
+                stage5.should_enqueue_repair
+                and stage5.repair_trigger_reason is not None
+                and self._repair_service is not None
+            ):
+                enqueued = self._repair_service.enqueue_repair(
+                    source_id=source.source_id,
+                    from_spec_version=spec.version,
+                    broken_bundle_id=bundle.bundle_id,
+                    trigger_reason=stage5.repair_trigger_reason,
+                    run_id=run_id,
+                    broken_extracted_count=len(validated_records),
+                    broken_error_detail=stage5.repair_error_detail,
+                    last_healthy_bundle_id=stage5.updated_source.last_healthy_bundle_id,
+                )
+                if not enqueued and not self._repair_service.is_source_queued_or_repairing(
+                    source.source_id
+                ):
+                    (
+                        settled_src,
+                        stage5_final_run,
+                        stage5_transition,
+                    ) = await self._settle_declined_auto_repair(
+                        source_id=source.source_id,
+                        run_id=run_id,
+                        trigger_reason=stage5.repair_trigger_reason,
+                        previous_transition=stage5.transition,
+                        final_run=stage5.final_run,
+                        finished_at=finished_at,
+                    )
+                    if settled_src is not None:
+                        stage5_updated_source = settled_src
+                        if settled_src.health_state == "needs_attention":
+                            stage5_run_status = "needs_attention"
+
             # Post-commit SSE: extract.completed, diff.computed,
             # optional health.changed, optional graduation.changed, and run.finished.
-            stage5_radar_id = stage5.updated_source.radar_id
+            stage5_radar_id = stage5_updated_source.radar_id
             self._safe_publish(
                 make_extract_completed_event(
                     source.source_id,
@@ -2503,15 +3192,15 @@ class SourceRunOrchestrator:
                     now=finished_at,
                 )
             )
-            if stage5.transition.state_changed:
+            if stage5_transition.state_changed:
                 self._safe_publish(
                     make_health_changed_event(
                         source.source_id,
                         run_id,
-                        previous_state=stage5.transition.previous_state,
-                        new_state=stage5.transition.next_state,
-                        reason=stage5.transition.reason,
-                        consecutive_suspect_runs=stage5.transition.next_consecutive_suspect,
+                        previous_state=stage5_transition.previous_state,
+                        new_state=stage5_transition.next_state,
+                        reason=stage5_transition.reason,
+                        consecutive_suspect_runs=stage5_transition.next_consecutive_suspect,
                         radar_id=stage5_radar_id,
                         now=finished_at,
                     )
@@ -2521,9 +3210,9 @@ class SourceRunOrchestrator:
                     make_graduation_changed_event(
                         source.source_id,
                         previous_state=stage5.previous_graduation_state,
-                        new_state=stage5.updated_source.graduation_state,
-                        probation_verified_runs=stage5.updated_source.probation_verified_runs,
-                        probation_required_runs=stage5.updated_source.probation_required_runs,
+                        new_state=stage5_updated_source.graduation_state,
+                        probation_verified_runs=stage5_updated_source.probation_verified_runs,
+                        probation_required_runs=stage5_updated_source.probation_required_runs,
                         reason=stage5.graduation_reason or "probation_updated",
                         run_id=run_id,
                         radar_id=stage5_radar_id,
@@ -2534,11 +3223,11 @@ class SourceRunOrchestrator:
                 make_run_finished_event(
                     source.source_id,
                     run_id,
-                    status=stage5.run_status,
+                    status=stage5_run_status,
                     records_extracted=len(validated_records),
                     changes_detected=stage5.changes_detected,
-                    health_state=stage5.transition.next_state,
-                    is_stale=stage5.transition.is_stale,
+                    health_state=stage5_transition.next_state,
+                    is_stale=stage5_transition.is_stale,
                     duration_ms=duration_ms,
                     radar_id=stage5_radar_id,
                     now=finished_at,
@@ -2549,9 +3238,9 @@ class SourceRunOrchestrator:
             await self._best_effort_prune(
                 source.source_id,
                 now=finished_at,
-                last_healthy_bundle_id=stage5.updated_source.last_healthy_bundle_id,
+                last_healthy_bundle_id=stage5_updated_source.last_healthy_bundle_id,
             )
-            return stage5.final_run.to_run_result(), stage5.pending_brief_id
+            return stage5_final_run.to_run_result(), stage5.pending_brief_id
 
         except BaseException as exc:
             if not run_finalized:
@@ -2755,11 +3444,15 @@ class SourceRunOrchestrator:
         now: datetime,
         last_healthy_bundle_id: str | None,
     ) -> None:
+        ephemeral_pins_fn = getattr(self._snapshot_store, "ephemeral_pinned_bundle_ids", None)
+        ephemeral_pins: frozenset[str] = (
+            ephemeral_pins_fn() if callable(ephemeral_pins_fn) else frozenset()
+        )
         protected: frozenset[str] = (
             frozenset({last_healthy_bundle_id})
             if last_healthy_bundle_id is not None
             else frozenset()
-        )
+        ) | ephemeral_pins
         try:
 
             def _prune_db_tx(conn: sqlite3.Connection) -> tuple[list[str], frozenset[str]]:
@@ -2802,16 +3495,22 @@ __all__ = [
     "DEFAULT_MAX_DAILY_INCONCLUSIVE_CANARY_RETRIES",
     "CanaryVerifierProtocol",
     "FetcherProtocol",
+    "HealthCanaryProtocol",
+    "ManualRepairStartResult",
     "RebaselineConflictError",
     "RebaselineFetchError",
     "RebaselineResult",
     "RebaselineSandboxUnavailableError",
     "RebaselineValidationError",
+    "RepairBuiltinUnsupportedError",
+    "RepairConflictError",
+    "RepairNotConfiguredError",
     "ReplayVerificationResult",
     "RunAlreadyInProgressError",
     "SnapshotNotFoundError",
     "SnapshotStoreProtocol",
     "SourceNotFoundError",
     "SourceNotReadyError",
+    "SourceRepairInProgressError",
     "SourceRunOrchestrator",
 ]

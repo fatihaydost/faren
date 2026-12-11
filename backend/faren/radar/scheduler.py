@@ -37,14 +37,23 @@ def _default_now() -> datetime:
 
 @functools.cache
 def _clean_skip_exception_types() -> tuple[type[BaseException], ...]:
-    """Resolve exceptions that represent clean scheduling skips (C1.3).
+    """Resolve exceptions that represent clean scheduling skips (C1.3, C6).
 
     Imported lazily so ``faren.radar`` never pulls in the orchestrator at import time.
     """
-    from faren.sources.orchestrator import RunAlreadyInProgressError, SourceNotFoundError
+    from faren.sources.orchestrator import (
+        RunAlreadyInProgressError,
+        SourceNotFoundError,
+        SourceRepairInProgressError,
+    )
     from faren.sources.probation import SourceNotReadyError
 
-    return (RunAlreadyInProgressError, SourceNotReadyError, SourceNotFoundError)
+    return (
+        RunAlreadyInProgressError,
+        SourceNotReadyError,
+        SourceNotFoundError,
+        SourceRepairInProgressError,
+    )
 
 
 def _validate_positive_finite(value: object, name: str) -> float:

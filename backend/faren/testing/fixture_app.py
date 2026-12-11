@@ -30,6 +30,7 @@ FixtureMode = Literal[
     "v1b",
     "v2",
     "v3_layout",
+    "v3_redesign",
     "v3_empty",
     "v3_keydrift",
     "bulk_rotation",
@@ -46,6 +47,7 @@ HTML_FIXTURE_MODES: frozenset[str] = frozenset(
         "v1b",
         "v2",
         "v3_layout",
+        "v3_redesign",
         "v3_empty",
         "v3_keydrift",
         "bulk_rotation",
@@ -245,6 +247,7 @@ _ANNOUNCEMENTS_BY_MODE: dict[str, tuple[FixtureAnnouncement, ...]] = {
     "v1": _V1_ANNOUNCEMENTS,
     "v1b": _V1B_ANNOUNCEMENTS,
     "v2": _V2_ANNOUNCEMENTS,
+    "v3_redesign": _V1_ANNOUNCEMENTS,
     "v3_empty": (),
     "v3_keydrift": _V3_KEYDRIFT_ANNOUNCEMENTS,
     "bulk_rotation": _BULK_ROTATION_ANNOUNCEMENTS,
@@ -309,6 +312,22 @@ def _render_card_html(item: FixtureAnnouncement) -> str:
     )
 
 
+def _render_redesign_row_html(item: FixtureAnnouncement) -> str:
+    escaped_id = html.escape(item.id, quote=True)
+    escaped_title = html.escape(item.title, quote=False)
+    escaped_deadline = html.escape(item.deadline, quote=False)
+    escaped_views = html.escape(item.views_text, quote=False)
+    return (
+        f'          <tr class="grant-row" data-grant-code="{escaped_id}">\n'
+        f'            <td class="grant-title">'
+        f'<a href="/announcements/{escaped_id}">{escaped_title}</a></td>\n'
+        f'            <td class="grant-deadline">{escaped_deadline}</td>\n'
+        f'            <td class="grant-stipend">{item.stipend}</td>\n'
+        f'            <td class="grant-views">{escaped_views}</td>\n'
+        f"          </tr>"
+    )
+
+
 def render_fixture_html(mode: FixtureMode) -> str:
     """Render deterministic HTML for any HTML-producing fixture mode without sockets."""
     validated_mode = _validate_fixture_mode(mode)
@@ -316,6 +335,37 @@ def render_fixture_html(mode: FixtureMode) -> str:
         raise ValueError(
             f"Fixture mode {validated_mode!r} does not render HTML announcements; "
             f"expected one of: {', '.join(sorted(HTML_FIXTURE_MODES))}"
+        )
+
+    if validated_mode == "v3_redesign":
+        rendered_rows = "\n".join(
+            _render_redesign_row_html(item) for item in _ANNOUNCEMENTS_BY_MODE["v3_redesign"]
+        )
+        return (
+            "<!DOCTYPE html>\n"
+            '<html lang="en">\n'
+            "  <head>\n"
+            '    <meta charset="utf-8">\n'
+            "    <title>Scholarship Grant Directory</title>\n"
+            "  </head>\n"
+            "  <body>\n"
+            "    <main>\n"
+            "      <h1>Scholarship Grant Directory</h1>\n"
+            '      <section id="grant-directory">\n'
+            '        <table class="grant-table">\n'
+            "          <thead>\n"
+            "            <tr>"
+            "<th>Title</th><th>Deadline</th><th>Stipend</th><th>Views</th>"
+            "</tr>\n"
+            "          </thead>\n"
+            "          <tbody>\n"
+            f"{rendered_rows}\n"
+            "          </tbody>\n"
+            "        </table>\n"
+            "      </section>\n"
+            "    </main>\n"
+            "  </body>\n"
+            "</html>\n"
         )
 
     if validated_mode == "v3_layout":

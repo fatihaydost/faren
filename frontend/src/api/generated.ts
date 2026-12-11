@@ -400,6 +400,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources/{source_id}/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger Source Repair */
+        post: operations["trigger_source_repair_api_sources__source_id__repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sources/{source_id}/replay": {
         parameters: {
             query?: never;
@@ -1338,7 +1355,7 @@ export interface components {
         };
         /**
          * HealthChangedEvent
-         * @description Typed ``health.changed`` SSE event envelope.
+         * @description Typed ``health.changed`` SSE event envelope (run_id may be null for repair/manual events).
          */
         HealthChangedEvent: {
             /** Event Id */
@@ -1349,8 +1366,11 @@ export interface components {
              * @default null
              */
             radar_id: string | null;
-            /** Run Id */
-            run_id: string;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: string | null;
             /** Source Id */
             source_id: string;
             /**
@@ -1796,6 +1816,197 @@ export interface components {
             total_count: number;
         };
         /**
+         * RepairAttemptSummaryDTO
+         * @description Read-only repair attempt summary exposed on ``SourceDetailDTO`` (D6, p6; omits raw patch).
+         */
+        RepairAttemptSummaryDTO: {
+            /** Attempt Id */
+            attempt_id: string;
+            /** Attempt Number */
+            attempt_number: number;
+            /** Detail */
+            detail?: string | null;
+            /** Duration Ms */
+            duration_ms?: number | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /** From Spec Version */
+            from_spec_version: number;
+            /**
+             * Llm Calls
+             * @default 0
+             */
+            llm_calls: number;
+            /** Model */
+            model?: string | null;
+            /** Shadow Fill Rate */
+            shadow_fill_rate?: number | null;
+            /** Shadow Overlap Score */
+            shadow_overlap_score?: number | null;
+            /** Shadow Record Count */
+            shadow_record_count?: number | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "succeeded" | "failed" | "rejected_shadow" | "exhausted";
+            /** To Spec Version */
+            to_spec_version?: number | null;
+            /**
+             * Total Tokens
+             * @default 0
+             */
+            total_tokens: number;
+            /**
+             * Trigger Reason
+             * @enum {string}
+             */
+            trigger_reason: "extract_error" | "empty_drift" | "key_drift" | "manual";
+        };
+        /**
+         * RepairCompletedEvent
+         * @description Typed ``repair.completed`` SSE event envelope.
+         */
+        RepairCompletedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["RepairCompletedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: string | null;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "repair.completed";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * RepairCompletedPayload
+         * @description Typed payload for ``repair.completed`` SSE events (M4a-2, p6).
+         */
+        RepairCompletedPayload: {
+            /** Attempt Id */
+            attempt_id: string;
+            /** Attempt Number */
+            attempt_number: number;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
+            /** From Spec Version */
+            from_spec_version: number;
+            /**
+             * Llm Calls
+             * @default 0
+             */
+            llm_calls: number;
+            /**
+             * Shadow Fill Rate
+             * @default null
+             */
+            shadow_fill_rate: number | null;
+            /**
+             * Shadow Overlap Score
+             * @default null
+             */
+            shadow_overlap_score: number | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "succeeded" | "failed" | "rejected_shadow" | "exhausted";
+            /**
+             * To Spec Version
+             * @default null
+             */
+            to_spec_version: number | null;
+            /**
+             * Total Tokens
+             * @default 0
+             */
+            total_tokens: number;
+        };
+        /**
+         * RepairStartedEvent
+         * @description Typed ``repair.started`` SSE event envelope.
+         */
+        RepairStartedEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["RepairStartedPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: string | null;
+            /** Source Id */
+            source_id: string;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "repair.started";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * RepairStartedPayload
+         * @description Typed payload for ``repair.started`` SSE events (M4a-2).
+         */
+        RepairStartedPayload: {
+            /** Attempt Id */
+            attempt_id: string;
+            /** Attempt Number */
+            attempt_number: number;
+            /** From Spec Version */
+            from_spec_version: number;
+            /**
+             * Trigger Reason
+             * @enum {string}
+             */
+            trigger_reason: "extract_error" | "empty_drift" | "key_drift" | "manual";
+        };
+        /**
          * ReplayRequest
          * @description Request payload for ``POST /api/sources/{source_id}/replay``.
          */
@@ -1991,7 +2202,7 @@ export interface components {
             status: "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted" | "sandbox_unavailable";
         };
         /** SSEEvent */
-        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["ExploreUpdatedEvent"] | components["schemas"]["GraduationChangedEvent"] | components["schemas"]["AnalystCompletedEvent"] | components["schemas"]["RunFinishedEvent"];
+        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["ExploreUpdatedEvent"] | components["schemas"]["GraduationChangedEvent"] | components["schemas"]["RepairStartedEvent"] | components["schemas"]["RepairCompletedEvent"] | components["schemas"]["AnalystCompletedEvent"] | components["schemas"]["RunFinishedEvent"];
         /**
          * SourceDetailDTO
          * @description Detailed source projection returned by ``GET /api/sources/{source_id}``.
@@ -2035,6 +2246,7 @@ export interface components {
             /** Latest Explore State */
             latest_explore_state?: ("running" | "awaiting_approval" | "approved" | "rejected" | "failed") | null;
             latest_probation_failure?: components["schemas"]["ProbationVerificationDTO"] | null;
+            latest_repair_attempt?: components["schemas"]["RepairAttemptSummaryDTO"] | null;
             latest_run_summary?: components["schemas"]["LatestRunSummaryDTO"] | null;
             /** Name */
             name: string;
@@ -2063,6 +2275,11 @@ export interface components {
              */
             record_key: string[];
             record_schema?: components["schemas"]["RecordSchema"] | null;
+            /**
+             * Repair Attempts For Incident
+             * @default 0
+             */
+            repair_attempts_for_incident: number;
             /**
              * Schedule Enabled
              * @default false
@@ -2107,6 +2324,37 @@ export interface components {
             run_id: string;
             source: components["schemas"]["SourceDetailDTO"];
         };
+        /**
+         * SourceRepairStartResponse
+         * @description 202 Accepted response returned by ``POST /api/sources/{source_id}/repair``.
+         */
+        SourceRepairStartResponse: {
+            /** Broken Bundle Id */
+            broken_bundle_id: string;
+            /** From Spec Version */
+            from_spec_version: number;
+            /**
+             * Health State
+             * @enum {string}
+             */
+            health_state: "healthy" | "suspect" | "confirmed_drift" | "repairing" | "probation" | "needs_attention";
+            /** Max Daily Repair Attempts */
+            max_daily_repair_attempts: number;
+            /**
+             * Queued At
+             * Format: date-time
+             */
+            queued_at: string;
+            /** Repair Attempts Today */
+            repair_attempts_today: number;
+            /** Source Id */
+            source_id: string;
+        };
+        /**
+         * SourceRepairTriggerRequest
+         * @description Request payload for ``POST /api/sources/{source_id}/repair`` (accepts ``{}``).
+         */
+        SourceRepairTriggerRequest: Record<string, never>;
         /**
          * SourceScheduleUpdateRequest
          * @description Request payload for ``PATCH /api/sources/{source_id}/schedule``.
@@ -3387,6 +3635,69 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    trigger_source_repair_api_sources__source_id__repair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceRepairTriggerRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceRepairStartResponse"];
+                };
+            };
+            /** @description Builtin extractors cannot be automatically repaired. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Source or active SourceSpec not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Source is healthy, exploring, already repairing, busy, missing a snapshot, or has exhausted its daily repair limit. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Automatic repair is unavailable because no LLM is configured. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

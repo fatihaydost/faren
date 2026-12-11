@@ -1,0 +1,2742 @@
+{
+  "milestone": "M4a-2 Task S2-5B (rerun after Repairer prompt fix)",
+  "started_utc": "2026-12-11T06:49:51.490017+00:00",
+  "finished_utc": "2026-12-11T06:50:40.717893+00:00",
+  "verdict": {
+    "scenario_1_v3_redesign": "PASS",
+    "scenario_2_v3_empty": "PASS",
+    "scenario_3_v3_layout": "PASS",
+    "scenario_4_sandbox_unavailable": "PASS",
+    "scenario_5_llm_chain_exhausted": "PASS"
+  },
+  "environment": {
+    "faren_version": "0.1.0",
+    "schema_version": "0006_repair_attempts.sql",
+    "base_commit": "6a5478b",
+    "db_journal_mode": "wal",
+    "sandbox_image_id": "sha256:570a011a43a146d712015d746d3f04455dc24a01feb76229af3ab3eb88e22a73",
+    "sandbox_image_pin_source": "file",
+    "sandbox_network_disabled": true,
+    "paid_models_guard_active": true,
+    "llm_router": "default_free_router_config() subclass recording per-call AttemptRecord telemetry; no SqliteTokenBudgetStore/RPM limiter",
+    "analyst_llm": null,
+    "ports": "ephemeral; shown as 127.0.0.1:<port>"
+  },
+  "chains": {
+    "explorer": [
+      {
+        "model": "meta/muse-ember-1.1:free",
+        "extra_body": {
+          "reasoning": {
+            "effort": "low"
+          }
+        },
+        "response_format_mode": "json_object",
+        "max_tokens": 4096,
+        "timeout_s": 30.0
+      },
+      {
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "extra_body": {
+          "reasoning": {
+            "enabled": false
+          }
+        },
+        "response_format_mode": "json_object",
+        "max_tokens": 4096,
+        "timeout_s": 30.0
+      }
+    ],
+    "repairer": [
+      {
+        "model": "meta/muse-ember-1.1:free",
+        "extra_body": {
+          "reasoning": {
+            "effort": "low"
+          }
+        },
+        "response_format_mode": "json_object",
+        "max_tokens": 4096,
+        "timeout_s": 30.0
+      },
+      {
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "extra_body": {
+          "reasoning": {
+            "enabled": false
+          }
+        },
+        "response_format_mode": "json_object",
+        "max_tokens": 4096,
+        "timeout_s": 30.0
+      }
+    ],
+    "analyst": [
+      {
+        "model": "meta/muse-ember-1.1:free",
+        "extra_body": {
+          "reasoning": {
+            "effort": "low"
+          }
+        },
+        "response_format_mode": "json_object",
+        "max_tokens": 4096,
+        "timeout_s": 30.0
+      },
+      {
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "extra_body": {
+          "reasoning": {
+            "enabled": false
+          }
+        },
+        "response_format_mode": "json_object",
+        "max_tokens": 4096,
+        "timeout_s": 30.0
+      }
+    ],
+    "canary": [
+      {
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "extra_body": {
+          "reasoning": {
+            "enabled": false
+          }
+        },
+        "response_format_mode": "json_object",
+        "max_tokens": 4096,
+        "timeout_s": 30.0
+      },
+      {
+        "model": "meta/muse-ember-1.1:free",
+        "extra_body": {
+          "reasoning": {
+            "effort": "low"
+          }
+        },
+        "response_format_mode": "json_object",
+        "max_tokens": 4096,
+        "timeout_s": 30.0
+      }
+    ]
+  },
+  "summary": {
+    "live_router_calls": 11,
+    "live_network_attempts": 12,
+    "live_attempt_status_by_model": {
+      "meta/muse-ember-1.1:free|ok": 8,
+      "meta/muse-ember-1.1:free|validation_error": 1,
+      "nvidia/nemotron-3.5-super-vl:free|ok": 3
+    },
+    "live_reported_total_tokens": 22332,
+    "paid_models_used": 0,
+    "offline_router_calls_s5": 3
+  },
+  "scenario_1_v3_redesign": {
+    "baseline": {
+      "status": "ok",
+      "db_status": "ok",
+      "records_extracted": 6,
+      "changes_detected": 0,
+      "health_state": "healthy",
+      "is_stale": false,
+      "duration_ms": 643.8,
+      "llm_calls": 0,
+      "total_tokens": 0
+    },
+    "drift_run": {
+      "status": "quarantined",
+      "db_status": "quarantined",
+      "records_extracted": 0,
+      "changes_detected": 0,
+      "health_state": "confirmed_drift",
+      "is_stale": true,
+      "duration_ms": 2230.3,
+      "llm_calls": 1,
+      "total_tokens": 1255
+    },
+    "health_canary_checks": [
+      {
+        "outcome": "confirmed_drift",
+        "extracted_count": 0,
+        "estimated_count": 6,
+        "llm_calls": 1,
+        "total_tokens": 1255
+      }
+    ],
+    "drift_to_repair_terminal_ms": 5486.6,
+    "sse_trace": [
+      {
+        "type": "health.changed",
+        "from": "healthy",
+        "to": "confirmed_drift",
+        "reason": "confirmed_drift_from_healthy"
+      },
+      {
+        "type": "health.changed",
+        "from": "confirmed_drift",
+        "to": "repairing",
+        "reason": "repair_attempt_1_started"
+      },
+      {
+        "type": "repair.started",
+        "attempt_number": 1,
+        "trigger_reason": "empty_drift"
+      },
+      {
+        "type": "repair.completed",
+        "attempt_number": 1,
+        "status": "succeeded",
+        "to_spec_version": 2,
+        "shadow_overlap_score": 1.0,
+        "shadow_fill_rate": 1.0,
+        "llm_calls": 1,
+        "total_tokens": 2441
+      },
+      {
+        "type": "health.changed",
+        "from": "repairing",
+        "to": "probation",
+        "reason": "repair_v2"
+      }
+    ],
+    "repair_attempts": [
+      {
+        "trigger_reason": "empty_drift",
+        "attempt_number": 1,
+        "status": "succeeded",
+        "from_spec_version": 1,
+        "to_spec_version": 2,
+        "shadow_overlap_score": 1.0,
+        "shadow_fill_rate": 1.0,
+        "shadow_record_count": 6,
+        "model": "meta/muse-ember-1.1:free",
+        "llm_calls": 1,
+        "total_tokens": 2441,
+        "duration_ms": 3249.0,
+        "detail": "repaired_v2"
+      }
+    ],
+    "after_repair": {
+      "active_spec_version": 2,
+      "graduation_state": "probation",
+      "health_state": "probation",
+      "is_stale": true,
+      "active_record_count": 6,
+      "consecutive_suspect_runs": 1,
+      "repair_attempts_for_incident": 1,
+      "last_run_status": "quarantined"
+    },
+    "v2_spec": {
+      "author": "repair",
+      "summary": "Update selectors from announcement cards to grant table rows",
+      "record_key": [
+        "id"
+      ],
+      "schema_unchanged": true,
+      "extractor_source": "from bs4 import BeautifulSoup\nfrom urllib.parse import urljoin\n\n\ndef extract(reader, log):\n    doc = reader.bundle.documents[0]\n    soup = BeautifulSoup(reader.read_text(doc), \"lxml\")\n    rows = []\n    for card in soup.select(\"tr.grant-row\"):\n        code = card.get(\"data-grant-code\")\n        link = card.select_one(\"td.grant-title a\")\n        deadline = card.select_one(\"td.grant-deadline\")\n        stipend = card.select_one(\"td.grant-stipend\")\n        if not (code and link and deadline and stipend):\n            continue\n        rows.append({\n            \"id\": str(code),\n            \"title\": link.get_text(strip=True),\n            \"deadline\": deadline.get_text(strip=True),\n            \"stipend\": int(stipend.get_text(strip=True)),\n            \"url\": urljoin(doc.url, str(link.get(\"href\", \"\"))),\n        })\n    return rows\n"
+    },
+    "live_run": {
+      "status": "ok",
+      "db_status": "ok",
+      "records_extracted": 6,
+      "changes_detected": 0,
+      "health_state": "healthy",
+      "is_stale": false,
+      "duration_ms": 2935.6,
+      "llm_calls": 1,
+      "total_tokens": 1472
+    },
+    "after_live": {
+      "active_spec_version": 2,
+      "graduation_state": "probation",
+      "health_state": "healthy",
+      "is_stale": false,
+      "active_record_count": 6,
+      "consecutive_suspect_runs": 0,
+      "repair_attempts_for_incident": 0,
+      "last_run_status": "ok"
+    },
+    "records": {
+      "active_keys": [
+        "SCH-2026-01",
+        "SCH-2026-02",
+        "SCH-2026-03",
+        "SCH-2026-04",
+        "SCH-2026-05",
+        "SCH-2026-06"
+      ],
+      "gone_keys": [],
+      "change_event_kinds": {},
+      "incident_events": [],
+      "briefs": 0,
+      "alerts": 0
+    },
+    "steady_state_forbidden_llm": {
+      "status": "ok",
+      "db_status": "ok",
+      "records_extracted": 6,
+      "changes_detected": 0,
+      "health_state": "healthy",
+      "is_stale": false,
+      "duration_ms": 681.3,
+      "llm_calls": 0,
+      "total_tokens": 0
+    },
+    "after_steady": {
+      "active_spec_version": 2,
+      "graduation_state": "probation",
+      "health_state": "healthy",
+      "is_stale": false,
+      "active_record_count": 6,
+      "consecutive_suspect_runs": 0,
+      "repair_attempts_for_incident": 0,
+      "last_run_status": "ok"
+    },
+    "leftover_containers": 0,
+    "wall_ms": 10809.0
+  },
+  "scenario_2_v3_empty": {
+    "baseline": {
+      "status": "ok",
+      "db_status": "ok",
+      "records_extracted": 6,
+      "changes_detected": 0,
+      "health_state": "healthy",
+      "is_stale": false,
+      "duration_ms": 660.9,
+      "llm_calls": 0,
+      "total_tokens": 0
+    },
+    "empty_run": {
+      "status": "ok",
+      "db_status": "ok",
+      "records_extracted": 0,
+      "changes_detected": 6,
+      "health_state": "healthy",
+      "is_stale": false,
+      "duration_ms": 1452.9,
+      "llm_calls": 1,
+      "total_tokens": 509
+    },
+    "health_canary_checks": [
+      {
+        "outcome": "empty_ok",
+        "extracted_count": 0,
+        "estimated_count": 0,
+        "llm_calls": 1,
+        "total_tokens": 509
+      }
+    ],
+    "after_empty": {
+      "active_spec_version": 1,
+      "graduation_state": "scripted",
+      "health_state": "healthy",
+      "is_stale": false,
+      "active_record_count": 0,
+      "consecutive_suspect_runs": 0,
+      "repair_attempts_for_incident": 0,
+      "last_run_status": "ok"
+    },
+    "repeat_run": {
+      "status": "ok",
+      "db_status": "ok",
+      "records_extracted": 0,
+      "changes_detected": 0,
+      "health_state": "healthy",
+      "is_stale": false,
+      "duration_ms": 622.0,
+      "llm_calls": 0,
+      "total_tokens": 0
+    },
+    "health_canary_checks_after_repeat": 1,
+    "repair_attempts": [],
+    "records": {
+      "active_keys": [],
+      "gone_keys": [
+        "SCH-2026-01",
+        "SCH-2026-02",
+        "SCH-2026-03",
+        "SCH-2026-04",
+        "SCH-2026-05",
+        "SCH-2026-06"
+      ],
+      "change_event_kinds": {
+        "gone": 6
+      },
+      "incident_events": [],
+      "briefs": 1,
+      "alerts": 1
+    },
+    "wall_ms": 3521.4
+  },
+  "scenario_3_v3_layout": {
+    "baseline": {
+      "status": "ok",
+      "db_status": "ok",
+      "records_extracted": 6,
+      "changes_detected": 0,
+      "health_state": "healthy",
+      "is_stale": false,
+      "duration_ms": 641.2,
+      "llm_calls": 0,
+      "total_tokens": 0
+    },
+    "broken_run": {
+      "status": "extract_error",
+      "db_status": "extract_error",
+      "records_extracted": 0,
+      "changes_detected": 0,
+      "health_state": "confirmed_drift",
+      "is_stale": true,
+      "duration_ms": 587.4,
+      "llm_calls": 0,
+      "total_tokens": 0
+    },
+    "broken_to_repair_terminal_ms": 27651.3,
+    "sse_trace": [
+      {
+        "type": "health.changed",
+        "from": "healthy",
+        "to": "confirmed_drift",
+        "reason": "confirmed_drift_from_healthy"
+      },
+      {
+        "type": "health.changed",
+        "from": "confirmed_drift",
+        "to": "repairing",
+        "reason": "repair_attempt_1_started"
+      },
+      {
+        "type": "repair.started",
+        "attempt_number": 1,
+        "trigger_reason": "extract_error"
+      },
+      {
+        "type": "repair.completed",
+        "attempt_number": 1,
+        "status": "failed",
+        "to_spec_version": null,
+        "shadow_overlap_score": null,
+        "shadow_fill_rate": null,
+        "llm_calls": 3,
+        "total_tokens": 4751
+      },
+      {
+        "type": "repair.started",
+        "attempt_number": 2,
+        "trigger_reason": "extract_error"
+      },
+      {
+        "type": "repair.completed",
+        "attempt_number": 2,
+        "status": "exhausted",
+        "to_spec_version": null,
+        "shadow_overlap_score": null,
+        "shadow_fill_rate": 0.0,
+        "llm_calls": 5,
+        "total_tokens": 13851
+      },
+      {
+        "type": "health.changed",
+        "from": "repairing",
+        "to": "needs_attention",
+        "reason": "repair_exhausted"
+      }
+    ],
+    "repair_attempts": [
+      {
+        "trigger_reason": "extract_error",
+        "attempt_number": 1,
+        "status": "failed",
+        "from_spec_version": 1,
+        "to_spec_version": null,
+        "shadow_overlap_score": null,
+        "shadow_fill_rate": null,
+        "shadow_record_count": null,
+        "model": "meta/muse-ember-1.1:free",
+        "llm_calls": 3,
+        "total_tokens": 4751,
+        "duration_ms": 7167.3,
+        "detail": "give_up: Snapshot contains only a 'Portal Redesign In Progress' placeholder with no announcement cards or records; no #announcements-list or alternative listing exists in the sole document."
+      },
+      {
+        "trigger_reason": "extract_error",
+        "attempt_number": 2,
+        "status": "exhausted",
+        "from_spec_version": 1,
+        "to_spec_version": null,
+        "shadow_overlap_score": null,
+        "shadow_fill_rate": 0.0,
+        "shadow_record_count": 0,
+        "model": "meta/muse-ember-1.1:free",
+        "llm_calls": 5,
+        "total_tokens": 13851,
+        "duration_ms": 19889.1,
+        "detail": "give_up: Snapshot contains only a Portal Redesign In Progress placeholder with no announcement cards, links, deadlines, or stipends; no records can be extracted without fabricating data."
+      }
+    ],
+    "after_repair": {
+      "active_spec_version": 1,
+      "graduation_state": "scripted",
+      "health_state": "needs_attention",
+      "is_stale": true,
+      "active_record_count": 6,
+      "consecutive_suspect_runs": 1,
+      "repair_attempts_for_incident": 2,
+      "last_run_status": "extract_error"
+    },
+    "n6_run": {
+      "status": "needs_attention",
+      "db_status": "needs_attention",
+      "records_extracted": 0,
+      "changes_detected": 0,
+      "health_state": "needs_attention",
+      "is_stale": true,
+      "duration_ms": 567.1,
+      "llm_calls": 0,
+      "total_tokens": 0
+    },
+    "n6_repair_started_events": 0,
+    "repair_attempts_after_n6": 2,
+    "after_n6": {
+      "active_spec_version": 1,
+      "graduation_state": "scripted",
+      "health_state": "needs_attention",
+      "is_stale": true,
+      "active_record_count": 6,
+      "consecutive_suspect_runs": 2,
+      "repair_attempts_for_incident": 2,
+      "last_run_status": "needs_attention"
+    },
+    "records": {
+      "active_keys": [
+        "SCH-2026-01",
+        "SCH-2026-02",
+        "SCH-2026-03",
+        "SCH-2026-04",
+        "SCH-2026-05",
+        "SCH-2026-06"
+      ],
+      "gone_keys": [],
+      "change_event_kinds": {
+        "incident": 1
+      },
+      "incident_events": [
+        {
+          "quarantined": true,
+          "reason": "repair_exhausted"
+        }
+      ],
+      "briefs": 0,
+      "alerts": 0
+    },
+    "wall_ms": 29530.8
+  },
+  "scenario_4_sandbox_unavailable": {
+    "baseline": {
+      "status": "ok",
+      "db_status": "ok",
+      "records_extracted": 6,
+      "changes_detected": 0,
+      "health_state": "healthy",
+      "is_stale": false,
+      "duration_ms": 615.2,
+      "llm_calls": 0,
+      "total_tokens": 0
+    },
+    "docker_runner_type": "DockerSandboxRunner",
+    "sandbox_down_run": {
+      "status": "sandbox_unavailable",
+      "db_status": "sandbox_unavailable",
+      "records_extracted": 0,
+      "changes_detected": 0,
+      "health_state": "healthy",
+      "is_stale": false,
+      "duration_ms": 10.5,
+      "llm_calls": 0,
+      "total_tokens": 0
+    },
+    "error_message": "sandbox_unavailable: Docker CLI binary 'faren-missing-docker-cli' not found",
+    "after": {
+      "active_spec_version": 1,
+      "graduation_state": "scripted",
+      "health_state": "healthy",
+      "is_stale": false,
+      "active_record_count": 6,
+      "consecutive_suspect_runs": 0,
+      "repair_attempts_for_incident": 0,
+      "last_run_status": "sandbox_unavailable"
+    },
+    "health_canary_checks": [],
+    "repair_attempts": [],
+    "records": {
+      "active_keys": [
+        "SCH-2026-01",
+        "SCH-2026-02",
+        "SCH-2026-03",
+        "SCH-2026-04",
+        "SCH-2026-05",
+        "SCH-2026-06"
+      ],
+      "gone_keys": [],
+      "change_event_kinds": {},
+      "incident_events": [],
+      "briefs": 0,
+      "alerts": 0
+    },
+    "wall_ms": 1722.5
+  },
+  "scenario_5_llm_chain_exhausted": {
+    "baseline": [
+      {
+        "status": "ok",
+        "db_status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 656.0,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      {
+        "status": "ok",
+        "db_status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 677.1,
+        "llm_calls": 0,
+        "total_tokens": 0
+      }
+    ],
+    "canary_run": {
+      "status": "quarantined",
+      "db_status": "quarantined",
+      "records_extracted": 0,
+      "changes_detected": 0,
+      "health_state": "suspect",
+      "is_stale": true,
+      "duration_ms": 652.6,
+      "llm_calls": 1,
+      "total_tokens": 886
+    },
+    "canary_after": {
+      "active_spec_version": 1,
+      "graduation_state": "scripted",
+      "health_state": "suspect",
+      "is_stale": true,
+      "active_record_count": 6,
+      "consecutive_suspect_runs": 1,
+      "repair_attempts_for_incident": 0,
+      "last_run_status": "quarantined"
+    },
+    "canary_checks": [
+      {
+        "outcome": "inconclusive",
+        "extracted_count": 0,
+        "estimated_count": null,
+        "llm_calls": 1,
+        "total_tokens": 886
+      }
+    ],
+    "canary_records": {
+      "active_keys": [
+        "SCH-2026-01",
+        "SCH-2026-02",
+        "SCH-2026-03",
+        "SCH-2026-04",
+        "SCH-2026-05",
+        "SCH-2026-06"
+      ],
+      "gone_keys": [],
+      "change_event_kinds": {},
+      "incident_events": [],
+      "briefs": 0,
+      "alerts": 0
+    },
+    "repair_run": {
+      "status": "extract_error",
+      "db_status": "extract_error",
+      "records_extracted": 0,
+      "changes_detected": 0,
+      "health_state": "confirmed_drift",
+      "is_stale": true,
+      "duration_ms": 597.9,
+      "llm_calls": 0,
+      "total_tokens": 0
+    },
+    "repair_sse_trace": [
+      {
+        "type": "health.changed",
+        "from": "healthy",
+        "to": "confirmed_drift",
+        "reason": "confirmed_drift_from_healthy"
+      },
+      {
+        "type": "health.changed",
+        "from": "confirmed_drift",
+        "to": "repairing",
+        "reason": "repair_attempt_1_started"
+      },
+      {
+        "type": "repair.started",
+        "attempt_number": 1,
+        "trigger_reason": "extract_error"
+      },
+      {
+        "type": "repair.completed",
+        "attempt_number": 1,
+        "status": "failed",
+        "to_spec_version": null,
+        "shadow_overlap_score": null,
+        "shadow_fill_rate": null,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      {
+        "type": "repair.started",
+        "attempt_number": 2,
+        "trigger_reason": "extract_error"
+      },
+      {
+        "type": "repair.completed",
+        "attempt_number": 2,
+        "status": "exhausted",
+        "to_spec_version": null,
+        "shadow_overlap_score": null,
+        "shadow_fill_rate": null,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      {
+        "type": "health.changed",
+        "from": "repairing",
+        "to": "needs_attention",
+        "reason": "repair_exhausted"
+      }
+    ],
+    "repair_attempts": [
+      {
+        "trigger_reason": "extract_error",
+        "attempt_number": 1,
+        "status": "failed",
+        "from_spec_version": 1,
+        "to_spec_version": null,
+        "shadow_overlap_score": null,
+        "shadow_fill_rate": null,
+        "shadow_record_count": null,
+        "model": null,
+        "llm_calls": 0,
+        "total_tokens": 0,
+        "duration_ms": 2.2,
+        "detail": "llm_error: LLM chain exhausted for role 'repairer' after 2 attempt(s): Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)"
+      },
+      {
+        "trigger_reason": "extract_error",
+        "attempt_number": 2,
+        "status": "exhausted",
+        "from_spec_version": 1,
+        "to_spec_version": null,
+        "shadow_overlap_score": null,
+        "shadow_fill_rate": null,
+        "shadow_record_count": null,
+        "model": null,
+        "llm_calls": 0,
+        "total_tokens": 0,
+        "duration_ms": 1.9,
+        "detail": "llm_error: LLM chain exhausted for role 'repairer' after 2 attempt(s): Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)"
+      }
+    ],
+    "repair_after": {
+      "active_spec_version": 1,
+      "graduation_state": "scripted",
+      "health_state": "needs_attention",
+      "is_stale": true,
+      "active_record_count": 6,
+      "consecutive_suspect_runs": 1,
+      "repair_attempts_for_incident": 2,
+      "last_run_status": "extract_error"
+    },
+    "repair_records": {
+      "active_keys": [
+        "SCH-2026-01",
+        "SCH-2026-02",
+        "SCH-2026-03",
+        "SCH-2026-04",
+        "SCH-2026-05",
+        "SCH-2026-06"
+      ],
+      "gone_keys": [],
+      "change_event_kinds": {
+        "incident": 1
+      },
+      "incident_events": [
+        {
+          "quarantined": true,
+          "reason": "repair_exhausted"
+        }
+      ],
+      "briefs": 0,
+      "alerts": 0
+    },
+    "wall_ms": 3618.2
+  },
+  "llm_calls": [
+    {
+      "phase": "s1_drift_health_canary",
+      "role": "canary",
+      "outcome": "ok",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "wall_ms": 1599.0,
+      "router_total_tokens": 1255,
+      "attempts": [
+        {
+          "target": "openrouter-nemotron-super-vl-free",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "attempt_number": 1,
+          "status": "ok",
+          "latency_ms": 1596.7,
+          "prompt_tokens": 1165,
+          "completion_tokens": 90,
+          "reasoning_tokens": 0,
+          "total_tokens": 1255,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "HealthCanaryVerdict",
+        "items_present": true,
+        "estimated_item_count": 6,
+        "sample_evidence": [
+          "Graduate Robotics Fellowship",
+          "Clean Energy Research Grant",
+          "Computational Biology Scholarship",
+          "Distributed Systems Doctoral Award",
+          "Applied Mathematics Stipend"
+        ],
+        "reason": "The page contains a grant directory table with six rows, each providing a title, deadline, stipend, and URL matching the schema."
+      },
+      "seq": 1
+    },
+    {
+      "phase": "s1_repair",
+      "role": "repairer",
+      "outcome": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "wall_ms": 1876.0,
+      "router_total_tokens": 2197,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 1,
+          "status": "ok",
+          "latency_ms": 1874.3,
+          "prompt_tokens": 1744,
+          "completion_tokens": 453,
+          "reasoning_tokens": 244,
+          "total_tokens": 2197,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "RepairActionEnvelope",
+        "action": "propose_patch",
+        "summary": "Update selectors from announcement cards to grant table rows",
+        "ops": [
+          "patch_extractor_blocks"
+        ],
+        "patch": {
+          "summary": "Update selectors from announcement cards to grant table rows",
+          "operations": [
+            {
+              "op": "patch_extractor_blocks",
+              "blocks": [
+                {
+                  "search": "for card in soup.select(\"article.announcement-card\"): code = card.get(\"data-id\") link = card.select_one(\"a.announcement-link\") deadline = card.select_one(\"span.announcement-deadline\") stipend = card.select_one(\"span.announcement-stipend\")",
+                  "replace": "for card in soup.select(\"tr.grant-row\"): code = card.get(\"data-grant-code\") link = card.select_one(\"td.grant-title a\") deadline = card.select_one(\"td.grant-deadline\") stipend = card.select_one(\"td.grant-stipend\")"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "seq": 2
+    },
+    {
+      "phase": "s1_live_probation",
+      "role": "canary",
+      "outcome": "ok",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "wall_ms": 2254.8,
+      "router_total_tokens": 1472,
+      "attempts": [
+        {
+          "target": "openrouter-nemotron-super-vl-free",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "attempt_number": 1,
+          "status": "ok",
+          "latency_ms": 2253.2,
+          "prompt_tokens": 1115,
+          "completion_tokens": 357,
+          "reasoning_tokens": 0,
+          "total_tokens": 1472,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "CanaryExtractionResponse",
+        "record_count": 5
+      },
+      "seq": 3
+    },
+    {
+      "phase": "s2_empty_health_canary",
+      "role": "canary",
+      "outcome": "ok",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "wall_ms": 815.1,
+      "router_total_tokens": 509,
+      "attempts": [
+        {
+          "target": "openrouter-nemotron-super-vl-free",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "attempt_number": 1,
+          "status": "ok",
+          "latency_ms": 812.9,
+          "prompt_tokens": 468,
+          "completion_tokens": 41,
+          "reasoning_tokens": 0,
+          "total_tokens": 509,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "HealthCanaryVerdict",
+        "items_present": false,
+        "estimated_item_count": 0,
+        "sample_evidence": [],
+        "reason": "The announcements list section is empty and contains no item records."
+      },
+      "seq": 4
+    },
+    {
+      "phase": "s3_repair",
+      "role": "repairer",
+      "outcome": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "wall_ms": 3181.4,
+      "router_total_tokens": 1306,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 1,
+          "status": "ok",
+          "latency_ms": 3179.7,
+          "prompt_tokens": 1162,
+          "completion_tokens": 144,
+          "reasoning_tokens": 111,
+          "total_tokens": 1306,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "RepairActionEnvelope",
+        "action": "inspect",
+        "selector": null
+      },
+      "seq": 5
+    },
+    {
+      "phase": "s3_repair",
+      "role": "repairer",
+      "outcome": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "wall_ms": 1938.4,
+      "router_total_tokens": 1546,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 1,
+          "status": "ok",
+          "latency_ms": 1938.2,
+          "prompt_tokens": 1271,
+          "completion_tokens": 275,
+          "reasoning_tokens": 222,
+          "total_tokens": 1546,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "RepairActionEnvelope",
+        "action": "inspect",
+        "selector": null
+      },
+      "seq": 6
+    },
+    {
+      "phase": "s3_repair",
+      "role": "repairer",
+      "outcome": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "wall_ms": 2044.4,
+      "router_total_tokens": 1468,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 1,
+          "status": "ok",
+          "latency_ms": 2044.2,
+          "prompt_tokens": 1319,
+          "completion_tokens": 149,
+          "reasoning_tokens": 98,
+          "total_tokens": 1468,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "RepairActionEnvelope",
+        "action": "give_up",
+        "reason": "Snapshot contains only a 'Portal Redesign In Progress' placeholder with no announcement cards or records; no #announcements-list or alternative listing exists in the sole document."
+      },
+      "seq": 7
+    },
+    {
+      "phase": "s3_repair",
+      "role": "repairer",
+      "outcome": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "wall_ms": 1798.4,
+      "router_total_tokens": 1310,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 1,
+          "status": "ok",
+          "latency_ms": 1798.2,
+          "prompt_tokens": 1185,
+          "completion_tokens": 125,
+          "reasoning_tokens": 66,
+          "total_tokens": 1310,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "RepairActionEnvelope",
+        "action": "inspect",
+        "selector": null
+      },
+      "seq": 8
+    },
+    {
+      "phase": "s3_repair",
+      "role": "repairer",
+      "outcome": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "wall_ms": 2813.8,
+      "router_total_tokens": 1420,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 1,
+          "status": "ok",
+          "latency_ms": 2813.6,
+          "prompt_tokens": 1294,
+          "completion_tokens": 126,
+          "reasoning_tokens": 73,
+          "total_tokens": 1420,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "RepairActionEnvelope",
+        "action": "inspect",
+        "selector": null
+      },
+      "seq": 9
+    },
+    {
+      "phase": "s3_repair",
+      "role": "repairer",
+      "outcome": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "wall_ms": 13310.7,
+      "router_total_tokens": 7255,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 1,
+          "status": "validation_error",
+          "latency_ms": 10203.3,
+          "prompt_tokens": 1342,
+          "completion_tokens": 2156,
+          "reasoning_tokens": 1004,
+          "total_tokens": 3498,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": "ValidationError",
+          "error_message": "2 validation errors for RepairActionEnvelope action.propose_patch.patch.operations.0.replace_extractor_code.code Field required [type=missing, input_value={'op': 'replace_extractor...t\")\\n return rows\\n'}, input_type=dict]"
+        },
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 2,
+          "status": "ok",
+          "latency_ms": 3106.3,
+          "prompt_tokens": 2631,
+          "completion_tokens": 1126,
+          "reasoning_tokens": 31,
+          "total_tokens": 3757,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "RepairActionEnvelope",
+        "action": "propose_patch",
+        "summary": "Replace brittle container-specific extractor with generic card/link-based extraction handling relocated DOM, returning empty instead of raising when absent",
+        "ops": [
+          "replace_extractor_code"
+        ],
+        "patch": {
+          "summary": "Replace brittle container-specific extractor with generic card/link-based extraction handling relocated DOM, returning empty instead of raising when absent",
+          "operations": [
+            {
+              "op": "replace_extractor_code",
+              "code": "from bs4 import BeautifulSoup\nfrom urllib.parse import urljoin, urlparse\nimport re\n\n_DATE_RE = re.compile(r\"(\\d{4}-\\d{2}-\\d{2})\")\n_STIPEND_RE = re.compile(r\"(?:stipend|amount|award|salary)[^\\d$]*\\$?\\s*([\\d][\\d,]*)\", re.I)\n_MONEY_RE = re.compile(r\"\\$\\s*([\\d][\\d,]*)\")\n_NUM_RE = re.compile(r\"([\\d][\\d,]*)\")\n\ndef _digits(text):\n    m = _NUM_RE.search(text or \"\")\n    return int(m.group(1).replace(\",\", \"\")) if m else None\n\ndef _find_date(node):\n    for el in node.select('[class*=\"deadline\"], [class*=\"date\"], time'):\n        dt = el.get(\"datetime\") or el.get_text(\" \", strip=True)\n        m = _DATE_RE.search(dt or \"\")\n        if m:\n            return m.group(1)\n    m = _DATE_RE.search(node.get_text(\" \", strip=True))\n    return m.group(1) if m else None\n\ndef _find_stipend(node):\n    for el in node.select('[class*=\"stipend\"], [class*=\"amount\"], [class*=\"award\"]'):\n        v = _digits(el.get_text(\" \", strip=True))\n        if v is not None:\n            return v\n    text = node.get_text(\" \", strip=True)\n    m = _STIPEND_RE.search(text) or _MONEY_RE.search(text)\n    return int(m.group(1).replace(\",\", \"\")) if m else None\n\ndef _find_id(node, link, href):\n    for el in [node, link] + list(node.select(\"[data-id], [data-code], [id]\")):\n        for attr in (\"data-id\", \"data-code\", \"data-key\"):\n            v = el.get(attr) if hasattr(el, \"get\") else None\n            if v:\n                return str(v).strip()\n    v = node.get(\"id\")\n    if v and len(str(v)) > 2:\n        return str(v).strip()\n    path = urlparse(href).path.strip(\"/\")\n    if path:\n        return path.split(\"/\")[-1]\n    return None\n\ndef extract(reader, log):\n    rows = []\n    seen = set()\n    for doc in reader.bundle.documents:\n        try:\n            text = reader.read_text(doc)\n        except Exception as e:\n            log(\"warn\", f\"skip unreadable document: {e}\")\n            continue\n        soup = BeautifulSoup(text, \"lxml\")\n        anchors = soup.find_all(\"a\", href=True)\n        for link in anchors:\n            href = str(link.get(\"href\", \"\")).strip()\n            if not href or href.startswith((\"#\", \"javascript:\", \"mailto:\")):\n                continue\n            title = link.get_text(\" \", strip=True)\n            card = None\n            deadline = None\n            stipend = None\n            depth = 0\n            for anc in link.parents:\n                if anc.name in (\"body\", \"html\", \"main\", None):\n                    break\n                depth += 1\n                if depth > 8:\n                    break\n                d = _find_date(anc)\n                s = _find_stipend(anc)\n                if d and s is not None:\n                    card, deadline, stipend = anc, d, s\n                    break\n            if card is None:\n                continue\n            if not title:\n                h = card.select_one(\"h1,h2,h3,h4,h5,h6\")\n                title = h.get_text(\" \", strip=True) if h else \"\"\n            if not title:\n                continue\n            url = urljoin(doc.url, href)\n            rid = _find_id(card, link, href)\n            if not rid:\n                continue\n            key = (rid, url, title)\n            if key in seen:\n                continue\n            seen.add(key)\n            rows.append({\"id\": str(rid), \"title\": title, \"deadline\": deadline, \"stipend\": int(stipend), \"url\": url})\n    if not rows:\n        log(\"warn\", \"no announcement records found in snapshot\")\n    return rows\n"
+            }
+          ]
+        }
+      },
+      "seq": 10
+    },
+    {
+      "phase": "s3_repair",
+      "role": "repairer",
+      "outcome": "ok",
+      "model": "meta/muse-ember-1.1:free",
+      "wall_ms": 1429.4,
+      "router_total_tokens": 2594,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 1,
+          "status": "ok",
+          "latency_ms": 1429.2,
+          "prompt_tokens": 2445,
+          "completion_tokens": 149,
+          "reasoning_tokens": 98,
+          "total_tokens": 2594,
+          "finish_reason": "stop",
+          "http_status": 200,
+          "error_type": null,
+          "error_message": null
+        }
+      ],
+      "parsed": {
+        "type": "RepairActionEnvelope",
+        "action": "give_up",
+        "reason": "Snapshot contains only a Portal Redesign In Progress placeholder with no announcement cards, links, deadlines, or stipends; no records can be extracted without fabricating data."
+      },
+      "seq": 11
+    },
+    {
+      "phase": "s5a_health_canary_chain_exhausted",
+      "role": "canary",
+      "outcome": "LLMChainExhaustedError",
+      "error": "LLM chain exhausted for role 'canary' after 4 attempt(s): LLM transport connection error: Connection error.",
+      "wall_ms": 8.5,
+      "attempts": [
+        {
+          "target": "openrouter-nemotron-super-vl-free-offline",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "attempt_number": 1,
+          "status": "connection_error",
+          "latency_ms": 5.3,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "reasoning_tokens": 0,
+          "total_tokens": 0,
+          "finish_reason": null,
+          "http_status": null,
+          "error_type": "TransportConnectionError",
+          "error_message": "LLM transport connection error: Connection error."
+        },
+        {
+          "target": "openrouter-muse-ember-free-offline",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 2,
+          "status": "connection_error",
+          "latency_ms": 1.1,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "reasoning_tokens": 0,
+          "total_tokens": 0,
+          "finish_reason": null,
+          "http_status": null,
+          "error_type": "TransportConnectionError",
+          "error_message": "LLM transport connection error: Connection error."
+        },
+        {
+          "target": "openrouter-nemotron-super-vl-free-offline",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "attempt_number": 3,
+          "status": "connection_error",
+          "latency_ms": 0.9,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "reasoning_tokens": 0,
+          "total_tokens": 0,
+          "finish_reason": null,
+          "http_status": null,
+          "error_type": "TransportConnectionError",
+          "error_message": "LLM transport connection error: Connection error."
+        },
+        {
+          "target": "openrouter-muse-ember-free-offline",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 4,
+          "status": "connection_error",
+          "latency_ms": 0.9,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "reasoning_tokens": 0,
+          "total_tokens": 0,
+          "finish_reason": null,
+          "http_status": null,
+          "error_type": "TransportConnectionError",
+          "error_message": "LLM transport connection error: Connection error."
+        }
+      ],
+      "seq": 12
+    },
+    {
+      "phase": "s5b_repairer_chain_exhausted",
+      "role": "repairer",
+      "outcome": "LLMChainExhaustedError",
+      "error": "LLM chain exhausted for role 'repairer' after 2 attempt(s): Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)",
+      "wall_ms": 0.2,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free-offline",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 1,
+          "status": "circuit_open",
+          "latency_ms": 0.0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "reasoning_tokens": 0,
+          "total_tokens": 0,
+          "finish_reason": null,
+          "http_status": null,
+          "error_type": "CircuitOpenError",
+          "error_message": "Circuit breaker open for target 'openrouter-muse-ember-free-offline' (59.1s remaining)"
+        },
+        {
+          "target": "openrouter-nemotron-super-vl-free-offline",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "attempt_number": 2,
+          "status": "circuit_open",
+          "latency_ms": 0.0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "reasoning_tokens": 0,
+          "total_tokens": 0,
+          "finish_reason": null,
+          "http_status": null,
+          "error_type": "CircuitOpenError",
+          "error_message": "Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)"
+        }
+      ],
+      "seq": 13
+    },
+    {
+      "phase": "s5b_repairer_chain_exhausted",
+      "role": "repairer",
+      "outcome": "LLMChainExhaustedError",
+      "error": "LLM chain exhausted for role 'repairer' after 2 attempt(s): Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)",
+      "wall_ms": 0.2,
+      "attempts": [
+        {
+          "target": "openrouter-muse-ember-free-offline",
+          "model": "meta/muse-ember-1.1:free",
+          "attempt_number": 1,
+          "status": "circuit_open",
+          "latency_ms": 0.0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "reasoning_tokens": 0,
+          "total_tokens": 0,
+          "finish_reason": null,
+          "http_status": null,
+          "error_type": "CircuitOpenError",
+          "error_message": "Circuit breaker open for target 'openrouter-muse-ember-free-offline' (59.1s remaining)"
+        },
+        {
+          "target": "openrouter-nemotron-super-vl-free-offline",
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "attempt_number": 2,
+          "status": "circuit_open",
+          "latency_ms": 0.0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "reasoning_tokens": 0,
+          "total_tokens": 0,
+          "finish_reason": null,
+          "http_status": null,
+          "error_type": "CircuitOpenError",
+          "error_message": "Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)"
+        }
+      ],
+      "seq": 14
+    }
+  ],
+  "initial_run_at_bcd76cc": {
+    "milestone": "M4a-2 Task S2-5B (initial run, superseded)",
+    "started_utc": "2026-12-11T06:43:53.257842+00:00",
+    "finished_utc": "2026-12-11T06:45:44.526202+00:00",
+    "verdict": {
+      "scenario_1_v3_redesign": "FAIL (repair exhausted; Repairer output never matched RepairActionEnvelope)",
+      "scenario_2_v3_empty": "PASS",
+      "scenario_3_v3_layout": "PASS",
+      "scenario_4_sandbox_unavailable": "PASS",
+      "scenario_5_llm_chain_exhausted": "PASS"
+    },
+    "environment": {
+      "faren_version": "0.1.0",
+      "schema_version": "0006_repair_attempts.sql",
+      "base_commit": "bcd76cc",
+      "db_journal_mode": "wal",
+      "sandbox_image_id": "sha256:570a011a43a146d712015d746d3f04455dc24a01feb76229af3ab3eb88e22a73",
+      "sandbox_image_pin_source": "file",
+      "sandbox_network_disabled": true,
+      "paid_models_guard_active": true,
+      "llm_router": "default_free_router_config() subclass recording per-call AttemptRecord telemetry; no SqliteTokenBudgetStore/RPM limiter",
+      "analyst_llm": null,
+      "ports": "ephemeral; shown as 127.0.0.1:<port>"
+    },
+    "chains": {
+      "explorer": [
+        {
+          "model": "meta/muse-ember-1.1:free",
+          "extra_body": {
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        },
+        {
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "extra_body": {
+            "reasoning": {
+              "enabled": false
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        }
+      ],
+      "repairer": [
+        {
+          "model": "meta/muse-ember-1.1:free",
+          "extra_body": {
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        },
+        {
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "extra_body": {
+            "reasoning": {
+              "enabled": false
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        }
+      ],
+      "analyst": [
+        {
+          "model": "meta/muse-ember-1.1:free",
+          "extra_body": {
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        },
+        {
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "extra_body": {
+            "reasoning": {
+              "enabled": false
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        }
+      ],
+      "canary": [
+        {
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "extra_body": {
+            "reasoning": {
+              "enabled": false
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        },
+        {
+          "model": "meta/muse-ember-1.1:free",
+          "extra_body": {
+            "reasoning": {
+              "effort": "low"
+            }
+          },
+          "response_format_mode": "json_object",
+          "max_tokens": 4096,
+          "timeout_s": 30.0
+        }
+      ]
+    },
+    "summary": {
+      "live_router_calls": 10,
+      "live_network_attempts": 22,
+      "live_attempt_status_by_model": {
+        "meta/muse-ember-1.1:free|ok": 4,
+        "meta/muse-ember-1.1:free|validation_error": 12,
+        "nvidia/nemotron-3.5-super-vl:free|ok": 3,
+        "nvidia/nemotron-3.5-super-vl:free|truncated": 1,
+        "nvidia/nemotron-3.5-super-vl:free|validation_error": 2
+      },
+      "live_reported_total_tokens": 48468,
+      "paid_models_used": 0,
+      "offline_router_calls_s5": 3
+    },
+    "scenario_1_v3_redesign": {
+      "baseline": {
+        "status": "ok",
+        "db_status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 676.8,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      "drift_run": {
+        "status": "quarantined",
+        "db_status": "quarantined",
+        "records_extracted": 0,
+        "changes_detected": 0,
+        "health_state": "confirmed_drift",
+        "is_stale": true,
+        "duration_ms": 1904.3,
+        "llm_calls": 1,
+        "total_tokens": 1252
+      },
+      "health_canary_checks": [
+        {
+          "outcome": "confirmed_drift",
+          "extracted_count": 0,
+          "estimated_count": 6,
+          "llm_calls": 1,
+          "total_tokens": 1252
+        }
+      ],
+      "drift_to_repair_terminal_ms": 56064.9,
+      "sse_trace": [
+        {
+          "type": "health.changed",
+          "from": "healthy",
+          "to": "confirmed_drift",
+          "reason": "confirmed_drift_from_healthy"
+        },
+        {
+          "type": "health.changed",
+          "from": "confirmed_drift",
+          "to": "repairing",
+          "reason": "repair_attempt_1_started"
+        },
+        {
+          "type": "repair.started",
+          "attempt_number": 1,
+          "trigger_reason": "empty_drift"
+        },
+        {
+          "type": "repair.completed",
+          "attempt_number": 1,
+          "status": "failed",
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "llm_calls": 4,
+          "total_tokens": 10180
+        },
+        {
+          "type": "repair.started",
+          "attempt_number": 2,
+          "trigger_reason": "empty_drift"
+        },
+        {
+          "type": "repair.completed",
+          "attempt_number": 2,
+          "status": "exhausted",
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "llm_calls": 4,
+          "total_tokens": 18334
+        },
+        {
+          "type": "health.changed",
+          "from": "repairing",
+          "to": "needs_attention",
+          "reason": "repair_exhausted"
+        }
+      ],
+      "repair_attempts": [
+        {
+          "trigger_reason": "empty_drift",
+          "attempt_number": 1,
+          "status": "failed",
+          "from_spec_version": 1,
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "shadow_record_count": null,
+          "model": null,
+          "llm_calls": 4,
+          "total_tokens": 10180,
+          "duration_ms": 9821.8,
+          "detail": "llm_error: LLM chain exhausted for role 'repairer' after 4 attempt(s): 2 validation errors for RepairActionEnvelope action Input should be an object [type=dict_type, input_value='propose_patch', input_type=str] blocks Extr..."
+        },
+        {
+          "trigger_reason": "empty_drift",
+          "attempt_number": 2,
+          "status": "exhausted",
+          "from_spec_version": 1,
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "shadow_record_count": null,
+          "model": null,
+          "llm_calls": 4,
+          "total_tokens": 18334,
+          "duration_ms": 44329.3,
+          "detail": "llm_error: LLM chain exhausted for role 'repairer' after 4 attempt(s): 1 validation error for RepairActionEnvelope action Unable to extract tag using discriminator 'action' [type=union_tag_not_found, input_value={'type': 'propose_patch',... })\\n return rows\\n'}, input_type=dict] For further infor..."
+        }
+      ],
+      "after_repair": {
+        "active_spec_version": 1,
+        "graduation_state": "scripted",
+        "health_state": "needs_attention",
+        "is_stale": true,
+        "active_record_count": 6,
+        "consecutive_suspect_runs": 1,
+        "repair_attempts_for_incident": 2,
+        "last_run_status": "quarantined"
+      },
+      "records": {
+        "active_keys": [
+          "SCH-2026-01",
+          "SCH-2026-02",
+          "SCH-2026-03",
+          "SCH-2026-04",
+          "SCH-2026-05",
+          "SCH-2026-06"
+        ],
+        "gone_keys": [],
+        "change_event_kinds": {
+          "incident": 1
+        },
+        "incident_events": [
+          {
+            "quarantined": true,
+            "reason": "repair_exhausted"
+          }
+        ],
+        "briefs": 0,
+        "alerts": 0
+      },
+      "leftover_containers": 0,
+      "wall_ms": 57384.7
+    },
+    "scenario_2_v3_empty": {
+      "baseline": {
+        "status": "ok",
+        "db_status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 633.0,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      "empty_run": {
+        "status": "ok",
+        "db_status": "ok",
+        "records_extracted": 0,
+        "changes_detected": 6,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 1451.6,
+        "llm_calls": 1,
+        "total_tokens": 509
+      },
+      "health_canary_checks": [
+        {
+          "outcome": "empty_ok",
+          "extracted_count": 0,
+          "estimated_count": 0,
+          "llm_calls": 1,
+          "total_tokens": 509
+        }
+      ],
+      "after_empty": {
+        "active_spec_version": 1,
+        "graduation_state": "scripted",
+        "health_state": "healthy",
+        "is_stale": false,
+        "active_record_count": 0,
+        "consecutive_suspect_runs": 0,
+        "repair_attempts_for_incident": 0,
+        "last_run_status": "ok"
+      },
+      "repeat_run": {
+        "status": "ok",
+        "db_status": "ok",
+        "records_extracted": 0,
+        "changes_detected": 0,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 612.9,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      "health_canary_checks_after_repeat": 1,
+      "repair_attempts": [],
+      "records": {
+        "active_keys": [],
+        "gone_keys": [
+          "SCH-2026-01",
+          "SCH-2026-02",
+          "SCH-2026-03",
+          "SCH-2026-04",
+          "SCH-2026-05",
+          "SCH-2026-06"
+        ],
+        "change_event_kinds": {
+          "gone": 6
+        },
+        "incident_events": [],
+        "briefs": 1,
+        "alerts": 1
+      },
+      "wall_ms": 3419.0
+    },
+    "scenario_3_v3_layout": {
+      "baseline": {
+        "status": "ok",
+        "db_status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 615.5,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      "broken_run": {
+        "status": "extract_error",
+        "db_status": "extract_error",
+        "records_extracted": 0,
+        "changes_detected": 0,
+        "health_state": "confirmed_drift",
+        "is_stale": true,
+        "duration_ms": 552.1,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      "broken_to_repair_terminal_ms": 43522.4,
+      "sse_trace": [
+        {
+          "type": "health.changed",
+          "from": "healthy",
+          "to": "confirmed_drift",
+          "reason": "confirmed_drift_from_healthy"
+        },
+        {
+          "type": "health.changed",
+          "from": "confirmed_drift",
+          "to": "repairing",
+          "reason": "repair_attempt_1_started"
+        },
+        {
+          "type": "repair.started",
+          "attempt_number": 1,
+          "trigger_reason": "extract_error"
+        },
+        {
+          "type": "repair.completed",
+          "attempt_number": 1,
+          "status": "failed",
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "llm_calls": 4,
+          "total_tokens": 7404
+        },
+        {
+          "type": "repair.started",
+          "attempt_number": 2,
+          "trigger_reason": "extract_error"
+        },
+        {
+          "type": "repair.completed",
+          "attempt_number": 2,
+          "status": "exhausted",
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "llm_calls": 8,
+          "total_tokens": 20867
+        },
+        {
+          "type": "health.changed",
+          "from": "repairing",
+          "to": "needs_attention",
+          "reason": "repair_exhausted"
+        }
+      ],
+      "repair_attempts": [
+        {
+          "trigger_reason": "extract_error",
+          "attempt_number": 1,
+          "status": "failed",
+          "from_spec_version": 1,
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "shadow_record_count": null,
+          "model": null,
+          "llm_calls": 4,
+          "total_tokens": 7404,
+          "duration_ms": 11682.7,
+          "detail": "llm_error: LLM chain exhausted for role 'repairer' after 4 attempt(s): 2 validation errors for RepairActionEnvelope action Input should be an object [type=dict_type, input_value='inspect', input_type=str] reason Extra inpu..."
+        },
+        {
+          "trigger_reason": "extract_error",
+          "attempt_number": 2,
+          "status": "exhausted",
+          "from_spec_version": 1,
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "shadow_record_count": null,
+          "model": "nvidia/nemotron-3.5-super-vl:free",
+          "llm_calls": 8,
+          "total_tokens": 20867,
+          "duration_ms": 31278.8,
+          "detail": "give_up: The webpage snapshot contains only a placeholder message ('Portal Redesign In Progress') and no actual announcement records. Since the required data is absent from the page, no extractor can produce valid records matching the RecordSchema."
+        }
+      ],
+      "after_repair": {
+        "active_spec_version": 1,
+        "graduation_state": "scripted",
+        "health_state": "needs_attention",
+        "is_stale": true,
+        "active_record_count": 6,
+        "consecutive_suspect_runs": 1,
+        "repair_attempts_for_incident": 2,
+        "last_run_status": "extract_error"
+      },
+      "n6_run": {
+        "status": "needs_attention",
+        "db_status": "needs_attention",
+        "records_extracted": 0,
+        "changes_detected": 0,
+        "health_state": "needs_attention",
+        "is_stale": true,
+        "duration_ms": 589.5,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      "n6_repair_started_events": 0,
+      "repair_attempts_after_n6": 2,
+      "after_n6": {
+        "active_spec_version": 1,
+        "graduation_state": "scripted",
+        "health_state": "needs_attention",
+        "is_stale": true,
+        "active_record_count": 6,
+        "consecutive_suspect_runs": 2,
+        "repair_attempts_for_incident": 2,
+        "last_run_status": "needs_attention"
+      },
+      "records": {
+        "active_keys": [
+          "SCH-2026-01",
+          "SCH-2026-02",
+          "SCH-2026-03",
+          "SCH-2026-04",
+          "SCH-2026-05",
+          "SCH-2026-06"
+        ],
+        "gone_keys": [],
+        "change_event_kinds": {
+          "incident": 1
+        },
+        "incident_events": [
+          {
+            "quarantined": true,
+            "reason": "repair_exhausted"
+          }
+        ],
+        "briefs": 0,
+        "alerts": 0
+      },
+      "wall_ms": 45401.7
+    },
+    "scenario_4_sandbox_unavailable": {
+      "baseline": {
+        "status": "ok",
+        "db_status": "ok",
+        "records_extracted": 6,
+        "changes_detected": 0,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 637.8,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      "docker_runner_type": "DockerSandboxRunner",
+      "sandbox_down_run": {
+        "status": "sandbox_unavailable",
+        "db_status": "sandbox_unavailable",
+        "records_extracted": 0,
+        "changes_detected": 0,
+        "health_state": "healthy",
+        "is_stale": false,
+        "duration_ms": 7.9,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      "error_message": "sandbox_unavailable: Docker CLI binary 'faren-missing-docker-cli' not found",
+      "after": {
+        "active_spec_version": 1,
+        "graduation_state": "scripted",
+        "health_state": "healthy",
+        "is_stale": false,
+        "active_record_count": 6,
+        "consecutive_suspect_runs": 0,
+        "repair_attempts_for_incident": 0,
+        "last_run_status": "sandbox_unavailable"
+      },
+      "health_canary_checks": [],
+      "repair_attempts": [],
+      "records": {
+        "active_keys": [
+          "SCH-2026-01",
+          "SCH-2026-02",
+          "SCH-2026-03",
+          "SCH-2026-04",
+          "SCH-2026-05",
+          "SCH-2026-06"
+        ],
+        "gone_keys": [],
+        "change_event_kinds": {},
+        "incident_events": [],
+        "briefs": 0,
+        "alerts": 0
+      },
+      "wall_ms": 1510.5
+    },
+    "scenario_5_llm_chain_exhausted": {
+      "baseline": [
+        {
+          "status": "ok",
+          "db_status": "ok",
+          "records_extracted": 6,
+          "changes_detected": 0,
+          "health_state": "healthy",
+          "is_stale": false,
+          "duration_ms": 627.9,
+          "llm_calls": 0,
+          "total_tokens": 0
+        },
+        {
+          "status": "ok",
+          "db_status": "ok",
+          "records_extracted": 6,
+          "changes_detected": 0,
+          "health_state": "healthy",
+          "is_stale": false,
+          "duration_ms": 597.6,
+          "llm_calls": 0,
+          "total_tokens": 0
+        }
+      ],
+      "canary_run": {
+        "status": "quarantined",
+        "db_status": "quarantined",
+        "records_extracted": 0,
+        "changes_detected": 0,
+        "health_state": "suspect",
+        "is_stale": true,
+        "duration_ms": 609.7,
+        "llm_calls": 1,
+        "total_tokens": 886
+      },
+      "canary_after": {
+        "active_spec_version": 1,
+        "graduation_state": "scripted",
+        "health_state": "suspect",
+        "is_stale": true,
+        "active_record_count": 6,
+        "consecutive_suspect_runs": 1,
+        "repair_attempts_for_incident": 0,
+        "last_run_status": "quarantined"
+      },
+      "canary_checks": [
+        {
+          "outcome": "inconclusive",
+          "extracted_count": 0,
+          "estimated_count": null,
+          "llm_calls": 1,
+          "total_tokens": 886
+        }
+      ],
+      "canary_records": {
+        "active_keys": [
+          "SCH-2026-01",
+          "SCH-2026-02",
+          "SCH-2026-03",
+          "SCH-2026-04",
+          "SCH-2026-05",
+          "SCH-2026-06"
+        ],
+        "gone_keys": [],
+        "change_event_kinds": {},
+        "incident_events": [],
+        "briefs": 0,
+        "alerts": 0
+      },
+      "repair_run": {
+        "status": "extract_error",
+        "db_status": "extract_error",
+        "records_extracted": 0,
+        "changes_detected": 0,
+        "health_state": "confirmed_drift",
+        "is_stale": true,
+        "duration_ms": 573.1,
+        "llm_calls": 0,
+        "total_tokens": 0
+      },
+      "repair_sse_trace": [
+        {
+          "type": "health.changed",
+          "from": "healthy",
+          "to": "confirmed_drift",
+          "reason": "confirmed_drift_from_healthy"
+        },
+        {
+          "type": "health.changed",
+          "from": "confirmed_drift",
+          "to": "repairing",
+          "reason": "repair_attempt_1_started"
+        },
+        {
+          "type": "repair.started",
+          "attempt_number": 1,
+          "trigger_reason": "extract_error"
+        },
+        {
+          "type": "repair.completed",
+          "attempt_number": 1,
+          "status": "failed",
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "llm_calls": 2,
+          "total_tokens": 0
+        },
+        {
+          "type": "repair.started",
+          "attempt_number": 2,
+          "trigger_reason": "extract_error"
+        },
+        {
+          "type": "repair.completed",
+          "attempt_number": 2,
+          "status": "exhausted",
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "llm_calls": 2,
+          "total_tokens": 0
+        },
+        {
+          "type": "health.changed",
+          "from": "repairing",
+          "to": "needs_attention",
+          "reason": "repair_exhausted"
+        }
+      ],
+      "repair_attempts": [
+        {
+          "trigger_reason": "extract_error",
+          "attempt_number": 1,
+          "status": "failed",
+          "from_spec_version": 1,
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "shadow_record_count": null,
+          "model": null,
+          "llm_calls": 2,
+          "total_tokens": 0,
+          "duration_ms": 2.0,
+          "detail": "llm_error: LLM chain exhausted for role 'repairer' after 2 attempt(s): Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)"
+        },
+        {
+          "trigger_reason": "extract_error",
+          "attempt_number": 2,
+          "status": "exhausted",
+          "from_spec_version": 1,
+          "to_spec_version": null,
+          "shadow_overlap_score": null,
+          "shadow_fill_rate": null,
+          "shadow_record_count": null,
+          "model": null,
+          "llm_calls": 2,
+          "total_tokens": 0,
+          "duration_ms": 1.7,
+          "detail": "llm_error: LLM chain exhausted for role 'repairer' after 2 attempt(s): Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)"
+        }
+      ],
+      "repair_after": {
+        "active_spec_version": 1,
+        "graduation_state": "scripted",
+        "health_state": "needs_attention",
+        "is_stale": true,
+        "active_record_count": 6,
+        "consecutive_suspect_runs": 1,
+        "repair_attempts_for_incident": 2,
+        "last_run_status": "extract_error"
+      },
+      "repair_records": {
+        "active_keys": [
+          "SCH-2026-01",
+          "SCH-2026-02",
+          "SCH-2026-03",
+          "SCH-2026-04",
+          "SCH-2026-05",
+          "SCH-2026-06"
+        ],
+        "gone_keys": [],
+        "change_event_kinds": {
+          "incident": 1
+        },
+        "incident_events": [
+          {
+            "quarantined": true,
+            "reason": "repair_exhausted"
+          }
+        ],
+        "briefs": 0,
+        "alerts": 0
+      },
+      "wall_ms": 3529.4
+    },
+    "llm_calls": [
+      {
+        "phase": "s1_drift_health_canary",
+        "role": "canary",
+        "outcome": "ok",
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "wall_ms": 1266.9,
+        "router_total_tokens": 1252,
+        "attempts": [
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 1,
+            "status": "ok",
+            "latency_ms": 1264.4,
+            "prompt_tokens": 1165,
+            "completion_tokens": 87,
+            "reasoning_tokens": 0,
+            "total_tokens": 1252,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": null,
+            "error_message": null
+          }
+        ],
+        "parsed": {
+          "type": "HealthCanaryVerdict",
+          "items_present": true,
+          "estimated_item_count": 6,
+          "sample_evidence": [
+            "Graduate Robotics Fellowship",
+            "Clean Energy Research Grant",
+            "Computational Biology Scholarship",
+            "Distributed Systems Doctoral Award",
+            "Applied Mathematics Stipend"
+          ],
+          "reason": "The page contains a grant directory table with six rows, each including a title, deadline, stipend, and link."
+        },
+        "seq": 1
+      },
+      {
+        "phase": "s1_repair",
+        "role": "repairer",
+        "outcome": "LLMChainExhaustedError",
+        "error": "LLM chain exhausted for role 'repairer' after 4 attempt(s): 2 validation errors for RepairActionEnvelope action Input should be an object [type=dict_type, input_value='propose_patch', input_type=str] blocks Extra inputs are not permitted [type=extra_forbidden, input_value=[{'search': ' for card...r ch == \"-\") or",
+        "wall_ms": 9817.8,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "validation_error",
+            "latency_ms": 2967.3,
+            "prompt_tokens": 1369,
+            "completion_tokens": 973,
+            "reasoning_tokens": 624,
+            "total_tokens": 2342,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "4 validation errors for RepairActionEnvelope action Input should be an object [type=dict_type, input_value='propose_patch', input_type=str] type Extra inputs are not permitted [type=extra_forbidden, input_value='propo"
+          },
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 2,
+            "status": "validation_error",
+            "latency_ms": 1638.0,
+            "prompt_tokens": 1974,
+            "completion_tokens": 455,
+            "reasoning_tokens": 270,
+            "total_tokens": 2429,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "1 validation error for RepairActionEnvelope action Unable to extract tag using discriminator 'action' [type=union_tag_not_found, input_value={'type': 'propose_patch',...(\"td.grant-stipend\")'}]}, input_type=dict]"
+          },
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 3,
+            "status": "validation_error",
+            "latency_ms": 2316.5,
+            "prompt_tokens": 1513,
+            "completion_tokens": 398,
+            "reasoning_tokens": 0,
+            "total_tokens": 1911,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "3 validation errors for RepairActionEnvelope action Field required [type=missing, input_value={'response': 'propose_pat..., \"\"))),\\n })'}]}, input_type=dict] response Extra inputs are not permitted [type=extra_fo"
+          },
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 4,
+            "status": "validation_error",
+            "latency_ms": 2844.2,
+            "prompt_tokens": 1369,
+            "completion_tokens": 752,
+            "reasoning_tokens": 483,
+            "total_tokens": 2121,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "2 validation errors for RepairActionEnvelope action Input should be an object [type=dict_type, input_value='propose_patch', input_type=str] blocks Extra inputs are not permitted [type=extra_forbidden, input_value=[{'s"
+          }
+        ],
+        "seq": 2
+      },
+      {
+        "phase": "s1_repair",
+        "role": "repairer",
+        "outcome": "LLMChainExhaustedError",
+        "error": "LLM chain exhausted for role 'repairer' after 4 attempt(s): 1 validation error for RepairActionEnvelope action Unable to extract tag using discriminator 'action' [type=union_tag_not_found, input_value={'type': 'propose_patch',... })\\n return rows\\n'}, input_type=dict]",
+        "wall_ms": 44326.1,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "validation_error",
+            "latency_ms": 4452.6,
+            "prompt_tokens": 1428,
+            "completion_tokens": 1490,
+            "reasoning_tokens": 880,
+            "total_tokens": 2918,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "1 validation error for RepairActionEnvelope action Unable to extract tag using discriminator 'action' [type=union_tag_not_found, input_value={'type': 'replace_extract... })\\n return rows\\n'}, input_type=dict]"
+          },
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 2,
+            "status": "validation_error",
+            "latency_ms": 2268.1,
+            "prompt_tokens": 2136,
+            "completion_tokens": 655,
+            "reasoning_tokens": 336,
+            "total_tokens": 2791,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "3 validation errors for RepairActionEnvelope action.propose_patch.patch Field required [type=missing, input_value={'action': 'propose_patch... })\\n return rows\\n'}, input_type=dict] action.propose_patch.kind Extra in"
+          },
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 3,
+            "status": "truncated",
+            "latency_ms": 27292.4,
+            "prompt_tokens": 1579,
+            "completion_tokens": 4096,
+            "reasoning_tokens": 0,
+            "total_tokens": 5675,
+            "finish_reason": "length",
+            "http_status": 200,
+            "error_type": "LLMTruncationError",
+            "error_message": "Response from 'openrouter-nemotron-super-vl-free' truncated (finish_reason='length', completion_tokens=4096)"
+          },
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 4,
+            "status": "validation_error",
+            "latency_ms": 10261.4,
+            "prompt_tokens": 1428,
+            "completion_tokens": 2789,
+            "reasoning_tokens": 1517,
+            "total_tokens": 4217,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "1 validation error for RepairActionEnvelope action Unable to extract tag using discriminator 'action' [type=union_tag_not_found, input_value={'type': 'propose_patch',... })\\n return rows\\n'}, input_type=dict]"
+          }
+        ],
+        "seq": 3
+      },
+      {
+        "phase": "s2_empty_health_canary",
+        "role": "canary",
+        "outcome": "ok",
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "wall_ms": 876.2,
+        "router_total_tokens": 509,
+        "attempts": [
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 1,
+            "status": "ok",
+            "latency_ms": 874.5,
+            "prompt_tokens": 468,
+            "completion_tokens": 41,
+            "reasoning_tokens": 0,
+            "total_tokens": 509,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": null,
+            "error_message": null
+          }
+        ],
+        "parsed": {
+          "type": "HealthCanaryVerdict",
+          "items_present": false,
+          "estimated_item_count": 0,
+          "sample_evidence": [],
+          "reason": "The announcements list section is empty and contains no item records."
+        },
+        "seq": 4
+      },
+      {
+        "phase": "s3_repair",
+        "role": "repairer",
+        "outcome": "LLMChainExhaustedError",
+        "error": "LLM chain exhausted for role 'repairer' after 4 attempt(s): 2 validation errors for RepairActionEnvelope action Input should be an object [type=dict_type, input_value='inspect', input_type=str] reason Extra inputs are not permitted [type=extra_forbidden, input_value=\"Primary snapshot is only...te where records moved",
+        "wall_ms": 11680.6,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "validation_error",
+            "latency_ms": 4611.8,
+            "prompt_tokens": 790,
+            "completion_tokens": 830,
+            "reasoning_tokens": 743,
+            "total_tokens": 1620,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "2 validation errors for RepairActionEnvelope action Input should be an object [type=dict_type, input_value='inspect', input_type=str] reason Extra inputs are not permitted [type=extra_forbidden, input_value='Primary s"
+          },
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 2,
+            "status": "validation_error",
+            "latency_ms": 2169.3,
+            "prompt_tokens": 977,
+            "completion_tokens": 452,
+            "reasoning_tokens": 377,
+            "total_tokens": 1429,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "1 validation error for RepairActionEnvelope action Unable to extract tag using discriminator 'action' [type=union_tag_not_found, input_value={'type': 'inspect', 'reas...larship records moved.'}, input_type=dict]"
+          },
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 3,
+            "status": "validation_error",
+            "latency_ms": 783.5,
+            "prompt_tokens": 835,
+            "completion_tokens": 43,
+            "reasoning_tokens": 0,
+            "total_tokens": 878,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "2 validation errors for RepairActionEnvelope action Field required [type=missing, input_value={'inspect': {'target': 's...ture before patching.'}}, input_type=dict] inspect Extra inputs are not permitted [type=extra_for"
+          },
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 4,
+            "status": "validation_error",
+            "latency_ms": 4064.8,
+            "prompt_tokens": 790,
+            "completion_tokens": 827,
+            "reasoning_tokens": 740,
+            "total_tokens": 1617,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "2 validation errors for RepairActionEnvelope action Input should be an object [type=dict_type, input_value='inspect', input_type=str] reason Extra inputs are not permitted [type=extra_forbidden, input_value=\"Primary s"
+          }
+        ],
+        "seq": 5
+      },
+      {
+        "phase": "s3_repair",
+        "role": "repairer",
+        "outcome": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "wall_ms": 9404.5,
+        "router_total_tokens": 3578,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "validation_error",
+            "latency_ms": 6977.7,
+            "prompt_tokens": 848,
+            "completion_tokens": 1343,
+            "reasoning_tokens": 1287,
+            "total_tokens": 2191,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "1 validation error for RepairActionEnvelope action Unable to extract tag using discriminator 'action' [type=union_tag_not_found, input_value={'type': 'inspect'}, input_type=dict]"
+          },
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 2,
+            "status": "ok",
+            "latency_ms": 2424.0,
+            "prompt_tokens": 955,
+            "completion_tokens": 432,
+            "reasoning_tokens": 414,
+            "total_tokens": 1387,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": null,
+            "error_message": null
+          }
+        ],
+        "parsed": {
+          "type": "RepairActionEnvelope",
+          "action": "inspect",
+          "selector": null
+        },
+        "seq": 6
+      },
+      {
+        "phase": "s3_repair",
+        "role": "repairer",
+        "outcome": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "wall_ms": 2865.8,
+        "router_total_tokens": 1412,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "ok",
+            "latency_ms": 2865.5,
+            "prompt_tokens": 959,
+            "completion_tokens": 453,
+            "reasoning_tokens": 391,
+            "total_tokens": 1412,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": null,
+            "error_message": null
+          }
+        ],
+        "parsed": {
+          "type": "RepairActionEnvelope",
+          "action": "inspect",
+          "selector": null
+        },
+        "seq": 7
+      },
+      {
+        "phase": "s3_repair",
+        "role": "repairer",
+        "outcome": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "wall_ms": 2822.1,
+        "router_total_tokens": 1442,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "ok",
+            "latency_ms": 2821.9,
+            "prompt_tokens": 1009,
+            "completion_tokens": 433,
+            "reasoning_tokens": 373,
+            "total_tokens": 1442,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": null,
+            "error_message": null
+          }
+        ],
+        "parsed": {
+          "type": "RepairActionEnvelope",
+          "action": "inspect",
+          "selector": "a"
+        },
+        "seq": 8
+      },
+      {
+        "phase": "s3_repair",
+        "role": "repairer",
+        "outcome": "ok",
+        "model": "meta/muse-ember-1.1:free",
+        "wall_ms": 2527.4,
+        "router_total_tokens": 1518,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "ok",
+            "latency_ms": 2527.2,
+            "prompt_tokens": 1070,
+            "completion_tokens": 448,
+            "reasoning_tokens": 365,
+            "total_tokens": 1518,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": null,
+            "error_message": null
+          }
+        ],
+        "parsed": {
+          "type": "RepairActionEnvelope",
+          "action": "inspect",
+          "selector": "div"
+        },
+        "seq": 9
+      },
+      {
+        "phase": "s3_repair",
+        "role": "repairer",
+        "outcome": "ok",
+        "model": "nvidia/nemotron-3.5-super-vl:free",
+        "wall_ms": 13601.4,
+        "router_total_tokens": 8809,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "validation_error",
+            "latency_ms": 8728.3,
+            "prompt_tokens": 1171,
+            "completion_tokens": 2325,
+            "reasoning_tokens": 1053,
+            "total_tokens": 3496,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "2 validation errors for RepairActionEnvelope action.propose_patch.patch Field required [type=missing, input_value={'action': 'propose_patch...l})\\n return rows\\n\"}, input_type=dict] action.propose_patch.replace_extract"
+          },
+          {
+            "target": "openrouter-muse-ember-free",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 2,
+            "status": "validation_error",
+            "latency_ms": 3983.6,
+            "prompt_tokens": 2562,
+            "completion_tokens": 1426,
+            "reasoning_tokens": 225,
+            "total_tokens": 3988,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": "ValidationError",
+            "error_message": "1 validation error for RepairActionEnvelope action.propose_patch.patch Input should be an object [type=model_type, input_value=\"from bs4 import Beautifu...rl})\\n return rows\\n\", input_type=str]"
+          },
+          {
+            "target": "openrouter-nemotron-super-vl-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 3,
+            "status": "ok",
+            "latency_ms": 888.3,
+            "prompt_tokens": 1265,
+            "completion_tokens": 60,
+            "reasoning_tokens": 0,
+            "total_tokens": 1325,
+            "finish_reason": "stop",
+            "http_status": 200,
+            "error_type": null,
+            "error_message": null
+          }
+        ],
+        "parsed": {
+          "type": "RepairActionEnvelope",
+          "action": "give_up",
+          "reason": "The webpage snapshot contains only a placeholder message ('Portal Redesign In Progress') and no actual announcement records. Since the required data is absent from the page, no extractor can produce valid records matching the RecordSchema."
+        },
+        "seq": 10
+      },
+      {
+        "phase": "s5a_health_canary_chain_exhausted",
+        "role": "canary",
+        "outcome": "LLMChainExhaustedError",
+        "error": "LLM chain exhausted for role 'canary' after 4 attempt(s): LLM transport connection error: Connection error.",
+        "wall_ms": 10.2,
+        "attempts": [
+          {
+            "target": "openrouter-nemotron-super-vl-free-offline",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 1,
+            "status": "connection_error",
+            "latency_ms": 5.9,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "finish_reason": null,
+            "http_status": null,
+            "error_type": "TransportConnectionError",
+            "error_message": "LLM transport connection error: Connection error."
+          },
+          {
+            "target": "openrouter-muse-ember-free-offline",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 2,
+            "status": "connection_error",
+            "latency_ms": 1.7,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "finish_reason": null,
+            "http_status": null,
+            "error_type": "TransportConnectionError",
+            "error_message": "LLM transport connection error: Connection error."
+          },
+          {
+            "target": "openrouter-nemotron-super-vl-free-offline",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 3,
+            "status": "connection_error",
+            "latency_ms": 1.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "finish_reason": null,
+            "http_status": null,
+            "error_type": "TransportConnectionError",
+            "error_message": "LLM transport connection error: Connection error."
+          },
+          {
+            "target": "openrouter-muse-ember-free-offline",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 4,
+            "status": "connection_error",
+            "latency_ms": 0.9,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "finish_reason": null,
+            "http_status": null,
+            "error_type": "TransportConnectionError",
+            "error_message": "LLM transport connection error: Connection error."
+          }
+        ],
+        "seq": 11
+      },
+      {
+        "phase": "s5b_repairer_chain_exhausted",
+        "role": "repairer",
+        "outcome": "LLMChainExhaustedError",
+        "error": "LLM chain exhausted for role 'repairer' after 2 attempt(s): Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)",
+        "wall_ms": 0.2,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free-offline",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "circuit_open",
+            "latency_ms": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "finish_reason": null,
+            "http_status": null,
+            "error_type": "CircuitOpenError",
+            "error_message": "Circuit breaker open for target 'openrouter-muse-ember-free-offline' (59.1s remaining)"
+          },
+          {
+            "target": "openrouter-nemotron-super-vl-free-offline",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 2,
+            "status": "circuit_open",
+            "latency_ms": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "finish_reason": null,
+            "http_status": null,
+            "error_type": "CircuitOpenError",
+            "error_message": "Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)"
+          }
+        ],
+        "seq": 12
+      },
+      {
+        "phase": "s5b_repairer_chain_exhausted",
+        "role": "repairer",
+        "outcome": "LLMChainExhaustedError",
+        "error": "LLM chain exhausted for role 'repairer' after 2 attempt(s): Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)",
+        "wall_ms": 0.2,
+        "attempts": [
+          {
+            "target": "openrouter-muse-ember-free-offline",
+            "model": "meta/muse-ember-1.1:free",
+            "attempt_number": 1,
+            "status": "circuit_open",
+            "latency_ms": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "finish_reason": null,
+            "http_status": null,
+            "error_type": "CircuitOpenError",
+            "error_message": "Circuit breaker open for target 'openrouter-muse-ember-free-offline' (59.1s remaining)"
+          },
+          {
+            "target": "openrouter-nemotron-super-vl-free-offline",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "attempt_number": 2,
+            "status": "circuit_open",
+            "latency_ms": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "finish_reason": null,
+            "http_status": null,
+            "error_type": "CircuitOpenError",
+            "error_message": "Circuit breaker open for target 'openrouter-nemotron-super-vl-free-offline' (59.1s remaining)"
+          }
+        ],
+        "seq": 13
+      }
+    ]
+  }
+}

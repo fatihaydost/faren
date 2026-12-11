@@ -828,12 +828,18 @@ def _sync_inspect_snapshot(
         _check_cancelled(cancel_event)
 
         soup = BeautifulSoup(html_text, "lxml")
-        _check_cancelled(cancel_event)
-        _strip_noise_tags_and_comments(soup, cancel_event=cancel_event)
-        _strip_non_semantic_attrs(soup, cancel_event=cancel_event)
         if cache is not None:
-            _check_cancelled(cancel_event)
+            # M4a-1 m1: once the heavy BeautifulSoup parse finishes, complete fast noise
+            # stripping and store the cleaned tree BEFORE raising on timeout cancellation so
+            # subsequent inspect calls on >1 MB pages hit the cache instead of timing out again.
+            _strip_noise_tags_and_comments(soup, cancel_event=None)
+            _strip_non_semantic_attrs(soup, cancel_event=None)
             cache.put(cache_key, soup)
+            _check_cancelled(cancel_event)
+        else:
+            _check_cancelled(cancel_event)
+            _strip_noise_tags_and_comments(soup, cancel_event=cancel_event)
+            _strip_non_semantic_attrs(soup, cancel_event=cancel_event)
 
     if text_range is None:
         serialize_limit = MAX_INSPECT_OUTPUT_CHARS + 1

@@ -40,6 +40,7 @@ from faren.sources.orchestrator import (
     SnapshotNotFoundError,
     SourceNotFoundError,
     SourceNotReadyError,
+    SourceRepairInProgressError,
     SourceRunOrchestrator,
 )
 from faren.storage.db import Database
@@ -332,7 +333,11 @@ def create_explore_router() -> APIRouter:
             result = await orchestrator.replay_source(source_id, body.bundle_id)
         except (SourceNotFoundError, SnapshotNotFoundError) as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except (SourceNotReadyError, RunAlreadyInProgressError) as exc:
+        except (
+            SourceNotReadyError,
+            RunAlreadyInProgressError,
+            SourceRepairInProgressError,
+        ) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SandboxConfigurationError as exc:
             detail = str(exc).strip() or "Sandbox runner is not configured for this extractor"

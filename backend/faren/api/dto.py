@@ -26,7 +26,13 @@ from faren.records.models import (
     RecordStatus,
 )
 from faren.sources.models import MAX_SUMMARY_LENGTH
-from faren.storage.repositories import ExploreSessionState, ProbationOutcome, RadarStatus
+from faren.storage.repositories import (
+    ExploreSessionState,
+    ProbationOutcome,
+    RadarStatus,
+    RepairAttemptStatus,
+    RepairTriggerReason,
+)
 from faren.time import UtcDatetime
 from faren.urls import is_valid_http_url
 
@@ -268,6 +274,85 @@ class SourceSummaryDTO(BaseModel):
         return _reject_bool_and_non_finite(value)
 
 
+class RepairAttemptSummaryDTO(BaseModel):
+    """Read-only repair attempt summary exposed on ``SourceDetailDTO`` (D6, p6; omits raw patch)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempt_id: str = Field(..., min_length=1)
+    from_spec_version: int = Field(..., ge=1)
+    to_spec_version: int | None = Field(default=None, ge=2)
+    trigger_reason: RepairTriggerReason
+    attempt_number: int = Field(..., ge=1, le=2)
+    status: RepairAttemptStatus
+    shadow_overlap_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    shadow_fill_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    shadow_record_count: int | None = Field(default=None, ge=0)
+    model: str | None = None
+    detail: str | None = None
+    llm_calls: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    duration_ms: float | None = Field(default=None, ge=0.0)
+    started_at: UtcDatetime
+    finished_at: UtcDatetime | None = None
+
+    @field_validator("attempt_id")
+    @classmethod
+    def _validate_attempt_id(cls, value: str) -> str:
+        return _require_non_blank(value, "attempt_id")
+
+    @field_validator(
+        "from_spec_version",
+        "to_spec_version",
+        "attempt_number",
+        "shadow_overlap_score",
+        "shadow_fill_rate",
+        "shadow_record_count",
+        "llm_calls",
+        "total_tokens",
+        "duration_ms",
+        mode="before",
+    )
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class SourceRepairTriggerRequest(BaseModel):
+    """Request payload for ``POST /api/sources/{source_id}/repair`` (accepts ``{}``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class SourceRepairStartResponse(BaseModel):
+    """202 Accepted response returned by ``POST /api/sources/{source_id}/repair``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_id: str = Field(..., min_length=1)
+    health_state: HealthState
+    from_spec_version: int = Field(..., ge=1)
+    broken_bundle_id: str = Field(..., min_length=1)
+    repair_attempts_today: int = Field(..., ge=0)
+    max_daily_repair_attempts: int = Field(..., ge=1)
+    queued_at: UtcDatetime
+
+    @field_validator("source_id", "broken_bundle_id")
+    @classmethod
+    def _validate_ids(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator(
+        "from_spec_version",
+        "repair_attempts_today",
+        "max_daily_repair_attempts",
+        mode="before",
+    )
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
 class SourceDetailDTO(SourceSummaryDTO):
     """Detailed source projection returned by ``GET /api/sources/{source_id}``."""
 
@@ -277,6 +362,13 @@ class SourceDetailDTO(SourceSummaryDTO):
     last_error_message: str | None = None
     latest_run_summary: LatestRunSummaryDTO | None = None
     latest_probation_failure: ProbationVerificationDTO | None = None
+    repair_attempts_for_incident: int = Field(default=0, ge=0)
+    latest_repair_attempt: RepairAttemptSummaryDTO | None = None
+
+    @field_validator("repair_attempts_for_incident", mode="before")
+    @classmethod
+    def _validate_repair_attempts_for_incident(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
 
     @field_validator("record_key")
     @classmethod
@@ -1225,6 +1317,7 @@ __all__ = [
     "ReExploreRequest",
     "RecordDTO",
     "RecordsListResponse",
+    "RepairAttemptSummaryDTO",
     "ReplayRequest",
     "ReplayVerificationResponse",
     "RunRowStatus",
@@ -1234,6 +1327,8 @@ __all__ = [
     "SourceDetailDTO",
     "SourceRebaselineRequest",
     "SourceRebaselineResponse",
+    "SourceRepairStartResponse",
+    "SourceRepairTriggerRequest",
     "SourceScheduleUpdateRequest",
     "SourceSummaryDTO",
 ]

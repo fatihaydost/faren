@@ -83,10 +83,11 @@ async def test_database_enables_wal_foreign_keys_and_runs_on_single_writer_threa
             "0003_llm_budget.sql",
             "0004_graduation_explorer.sql",
             "0005_radar_analyst_scheduler.sql",
+            "0006_repair_attempts.sql",
         ]
         assert db_path.exists()
         assert await db.journal_mode() == "wal"
-        assert await db.schema_version() == "0005_radar_analyst_scheduler.sql"
+        assert await db.schema_version() == "0006_repair_attempts.sql"
 
         def read_pragmas(conn: sqlite3.Connection) -> tuple[int, int]:
             fk_row = conn.execute("PRAGMA foreign_keys;").fetchone()
@@ -194,8 +195,9 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "0003_llm_budget.sql",
             "0004_graduation_explorer.sql",
             "0005_radar_analyst_scheduler.sql",
+            "0006_repair_attempts.sql",
         ]
-        assert await db.schema_version() == "0005_radar_analyst_scheduler.sql"
+        assert await db.schema_version() == "0006_repair_attempts.sql"
 
         def inspect_initial_state(
             conn: sqlite3.Connection,
@@ -219,7 +221,7 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
 
         tables, metadata, migrations = await db.run(inspect_initial_state)
 
-        # M0 baseline + M1a core + M2b LLM + M2c graduation/explorer + M3 radar/analyst tables.
+        # M0..M4a-2 core + LLM + graduation/explorer + radar/analyst + self-healing tables.
         assert tables == {
             "app_metadata",
             "schema_migrations",
@@ -237,6 +239,8 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "radar_briefs",
             "alerts",
             "feedback",
+            "repair_attempts",
+            "health_canary_checks",
         }
         for deferred_table in (
             "run_events",
@@ -253,6 +257,7 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "0003_llm_budget.sql",
             "0004_graduation_explorer.sql",
             "0005_radar_analyst_scheduler.sql",
+            "0006_repair_attempts.sql",
         ]
         for _, applied_at_raw in migrations:
             assert len(applied_at_raw) == 27

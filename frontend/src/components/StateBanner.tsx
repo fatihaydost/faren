@@ -1,7 +1,11 @@
 import { useState, type ReactNode } from "react";
 
 import {
+  canShowManualRepairButton,
   getHealthLabelTr,
+  getRepairAttemptNumber,
+  isRepairExhausted,
+  MAX_REPAIR_ATTEMPTS_PER_INCIDENT,
   type SourceDetailDTO,
   type SourceOperationalState,
 } from "../lib/recordView";
@@ -28,6 +32,12 @@ export interface StateBannerProps {
   readonly rebaselineError?: string | null;
   readonly rebaselineNotice?: string | null;
   readonly onDismissRebaselineFeedback?: () => void;
+  readonly llmConfigured?: boolean;
+  readonly onTriggerRepair?: (sourceId: string) => void | Promise<unknown>;
+  readonly isStartingRepair?: boolean;
+  readonly repairError?: string | null;
+  readonly repairNotice?: string | null;
+  readonly onDismissRepairFeedback?: () => void;
 }
 
 interface RebaselineBannerControls {
@@ -36,6 +46,12 @@ interface RebaselineBannerControls {
   readonly onOpenConfirm: () => void;
   readonly onCancelConfirm: () => void;
   readonly onConfirm: () => void;
+}
+
+interface RepairBannerControls {
+  readonly canTrigger: boolean;
+  readonly isStartingRepair: boolean;
+  readonly onTrigger: () => void;
 }
 
 const MAX_ERROR_DETAIL_LENGTH = 240;
@@ -65,15 +81,39 @@ function sanitizeSingleLineMessage(
   return `${codePoints.slice(0, MAX_ERROR_DETAIL_LENGTH - 1).join("")}…`;
 }
 
+function renderManualRepairButton(
+  repairControls: RepairBannerControls | null,
+): ReactNode | null {
+  if (repairControls === null || !repairControls.canTrigger) {
+    return null;
+  }
+
+  return (
+    <button
+      type="button"
+      className="btn quiet"
+      disabled={repairControls.isStartingRepair}
+      aria-busy={repairControls.isStartingRepair}
+      onClick={repairControls.onTrigger}
+      data-action="trigger-repair"
+    >
+      Otomatik onarımı dene
+    </button>
+  );
+}
+
 function renderOperationalHealthBanner(
   detail: SourceDetailDTO,
   operationalState: SourceOperationalState,
   rebaselineControls: RebaselineBannerControls | null,
+  repairControls: RepairBannerControls | null,
 ): ReactNode | null {
+  const repairExhausted = isRepairExhausted(detail);
   const healthErrorDetail =
-    operationalState.runFailure === null
+    operationalState.runFailure === null && !repairExhausted
       ? sanitizeSingleLineMessage(detail.last_error_message)
       : null;
+  const repairButton = renderManualRepairButton(repairControls);
 
   switch (operationalState.sourceState) {
     case "key_drift":
@@ -90,10 +130,10 @@ function renderOperationalHealthBanner(
               <strong>Sitedeki tüm kayıt kimlikleri birden değişti.</strong>{" "}
               İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık;
               değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar
-              gösteriliyor. Kimlikler kalıcı olarak değiştiyse güncel listeyi
-              yeni başlangıç noktası olarak kaydedebilir ya da site eski
-              kimliklere döndüğünde sonraki kontrolle kaynağın yeniden sağlıklı
-              olmasını bekleyebilirsiniz.
+              gösteriliyor.{" "}
+              {repairExhausted
+                ? "Otomatik onarım da kimlik değişimini çözemedi; kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilirsiniz."
+                : "Kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilir ya da site eski kimliklere döndüğünde sonraki kontrolle kaynağın yeniden sağlıklı olmasını bekleyebilirsiniz."}
             </p>
             {rebaselineControls !== null ? (
               rebaselineControls.isConfirming ? (
@@ -138,14 +178,171 @@ function renderOperationalHealthBanner(
                   >
                     Güncel listeyi yeni başlangıç noktası yap
                   </button>
+                  {repairButton}
                 </div>
               )
+            ) : repairButton !== null ? (
+              <div className="state-banner-inline-actions">{repairButton}</div>
             ) : null}
           </div>
         </div>
       );
 
+    case "confirmed_drift":
+      return (
+        <div
+          key="confirmed-drift"
+          className="state-banner state-banner--warn"
+          role="status"
+          aria-live="polite"
+          data-banner="confirmed-drift"
+        >
+          <AlertTriangleIcon />
+          <div className="state-banner-body">
+            <p>
+              <strong>Sayfa düzeni değişti.</strong> Kaynak sayfası değiştiği
+              için mevcut çıkarıcı sonuç üretemedi. Otomatik onarım sıraya
+              alındı; son sağlıklı kayıtlar korunuyor.
+            </p>
+          </div>
+        </div>
+      );
+
+    case "repairing": {
+      const attemptNumber = getRepairAttemptNumber(detail);
+      return (
+        <div
+          key="repairing"
+          className="state-banner state-banner--warn"
+          role="status"
+          aria-live="polite"
+          data-banner="repairing"
+        >
+          <AlertTriangleIcon />
+          <div className="state-banner-body">
+            <p>
+              <strong>Çıkarıcı otomatik onarılıyor…</strong> Faren güncel sayfa
+              yapısına uygun yama üretip yalıtılmış ortamda test ediyor (
+              <span className="num">
+                Deneme {attemptNumber}/{MAX_REPAIR_ATTEMPTS_PER_INCIDENT}
+              </span>
+              ). Son sağlıklı kayıtlar görünür kalır.
+            </p>
+            <div className="state-banner-inline-actions">
+              <span
+                className="repair-status-pill"
+                aria-disabled="true"
+                data-repair-pill="running"
+              >
+                Onarım sürüyor…
+              </span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    case "probation": {
+      const hasSucceededRepair =
+        detail.latest_repair_attempt?.status === "succeeded" &&
+        detail.active_spec_version !== null &&
+        detail.active_spec_version !== undefined;
+
+      return (
+        <div
+          key="repair-probation"
+          className="state-banner state-banner--info"
+          role="status"
+          aria-live="polite"
+          data-banner="repair-probation"
+        >
+          <ShieldCheckIcon />
+          <div className="state-banner-body">
+            <p>
+              {hasSucceededRepair ? (
+                <>
+                  <strong className="num">
+                    Çıkarıcı otomatik onarıldı (sürüm v
+                    {detail.active_spec_version}).
+                  </strong>{" "}
+                  Yeni sürümle ilk canlı kontrol tamamlanana kadar son sağlıklı
+                  kayıtlar görünür kalır;{" "}
+                  <span className="num">
+                    Doğrulama {detail.probation_verified_runs}/
+                    {detail.probation_required_runs}
+                  </span>{" "}
+                  bitince Otomatik ($0) moda geçer.
+                </>
+              ) : (
+                <>
+                  <strong>Çıkarıcı sürümü izlemede.</strong> İlk canlı kontrol
+                  tamamlanana kadar son sağlıklı kayıtlar görünür kalır;{" "}
+                  <span className="num">
+                    Doğrulama {detail.probation_verified_runs}/
+                    {detail.probation_required_runs}
+                  </span>{" "}
+                  bitince Otomatik ($0) moda geçer.
+                </>
+              )}
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     case "consecutive_suspect_escalation": {
+      if (operationalState.incident?.reason === "repair_exhausted") {
+        return (
+          <div
+            key="repair-exhausted"
+            className="state-banner state-banner--danger"
+            role="alert"
+            data-banner="repair-exhausted"
+          >
+            <AlertOctagonIcon />
+            <div className="state-banner-body">
+              <p>
+                <strong>Otomatik onarım tamamlanamadı.</strong> Fark hesaplaması
+                atlandı ve bildirim gönderilmedi; önceki kayıtlar korunuyor.
+                Otomatik onarım denemeleri başarısız oldu; yeniden deneyebilir
+                veya kaynağı yeniden inceleyebilirsiniz.
+              </p>
+              {repairButton !== null ? (
+                <div className="state-banner-inline-actions">
+                  {repairButton}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        );
+      }
+
+      if (operationalState.incident?.reason === "repair_budget_exhausted") {
+        return (
+          <div
+            key="repair-budget-exhausted"
+            className="state-banner state-banner--danger"
+            role="alert"
+            data-banner="repair-budget-exhausted"
+          >
+            <AlertOctagonIcon />
+            <div className="state-banner-body">
+              <p>
+                <strong>Günlük otomatik onarım sınırına ulaşıldı.</strong> Bu
+                kaynak için günlük otomatik onarım hakkı doldu; önceki kayıtlar
+                korunuyor. Yarın yeniden deneyebilir veya kaynağı yeniden
+                inceleyebilirsiniz.
+              </p>
+              {repairButton !== null ? (
+                <div className="state-banner-inline-actions">
+                  {repairButton}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        );
+      }
+
       if (operationalState.incident?.reason === "unknown") {
         return (
           <div
@@ -159,11 +356,18 @@ function renderOperationalHealthBanner(
               <p>
                 <strong>Bu kaynak ilgilenmenizi gerektiriyor.</strong> Son
                 kontrolde beklenen kayıtlar doğrulanamadığı için değişiklikler
-                uygulanmadı; önceki kayıtlar korunuyor. Sayfa beklenen yapıya
-                döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar.
+                uygulanmadı; önceki kayıtlar korunuyor.{" "}
+                {repairExhausted
+                  ? "Otomatik onarım denemeleri başarısız oldu; yeniden deneyebilir veya kaynağı yeniden inceleyebilirsiniz."
+                  : "Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar."}
               </p>
               {healthErrorDetail !== null ? (
                 <code className="state-banner-detail">{healthErrorDetail}</code>
+              ) : null}
+              {repairButton !== null ? (
+                <div className="state-banner-inline-actions">
+                  {repairButton}
+                </div>
               ) : null}
             </div>
           </div>
@@ -190,11 +394,16 @@ function renderOperationalHealthBanner(
                 alınamadı.
               </strong>{" "}
               Fark hesaplaması atlandı ve bildirim gönderilmedi; önceki kayıtlar
-              bayat olarak gösteriliyor. Sayfa beklenen yapıya döndüğünde bir
-              sonraki kontrol kaynağı yeniden Sağlıklı yapar.
+              bayat olarak gösteriliyor.{" "}
+              {repairExhausted
+                ? "Otomatik onarım denemeleri başarısız oldu; yeniden deneyebilir veya kaynağı yeniden inceleyebilirsiniz."
+                : "Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar."}
             </p>
             {healthErrorDetail !== null ? (
               <code className="state-banner-detail">{healthErrorDetail}</code>
+            ) : null}
+            {repairButton !== null ? (
+              <div className="state-banner-inline-actions">{repairButton}</div>
             ) : null}
           </div>
         </div>
@@ -256,6 +465,9 @@ function renderOperationalHealthBanner(
             {healthErrorDetail !== null ? (
               <code className="state-banner-detail">{healthErrorDetail}</code>
             ) : null}
+            {repairButton !== null ? (
+              <div className="state-banner-inline-actions">{repairButton}</div>
+            ) : null}
           </div>
         </div>
       );
@@ -285,6 +497,12 @@ export function StateBanner({
   rebaselineError = null,
   rebaselineNotice = null,
   onDismissRebaselineFeedback,
+  llmConfigured = false,
+  onTriggerRepair,
+  isStartingRepair = false,
+  repairError = null,
+  repairNotice = null,
+  onDismissRepairFeedback,
 }: StateBannerProps) {
   const effectiveSourceId = sourceId ?? detail.source_id;
   const [confirmingSourceId, setConfirmingSourceId] = useState<string | null>(
@@ -326,6 +544,20 @@ export function StateBanner({
         }
       : null;
 
+  const repairControls: RepairBannerControls | null =
+    onTriggerRepair !== undefined
+      ? {
+          canTrigger: canShowManualRepairButton(detail, llmConfigured),
+          isStartingRepair,
+          onTrigger: () => {
+            if (!isStartingRepair) {
+              onDismissRepairFeedback?.();
+              void onTriggerRepair(effectiveSourceId);
+            }
+          },
+        }
+      : null;
+
   const banners: ReactNode[] = [];
 
   if (operationalState.isSseDisconnected) {
@@ -353,9 +585,67 @@ export function StateBanner({
     detail,
     operationalState,
     rebaselineControls,
+    repairControls,
   );
   if (healthBanner !== null) {
     banners.push(healthBanner);
+  }
+
+  const normalizedRepairError = sanitizeSingleLineMessage(repairError);
+  if (normalizedRepairError !== null) {
+    banners.push(
+      <div
+        key="repair-error"
+        className="state-banner state-banner--danger"
+        role="alert"
+        data-banner="repair-error"
+      >
+        <AlertOctagonIcon />
+        <div className="state-banner-body">
+          <p>{normalizedRepairError}</p>
+        </div>
+        {onDismissRepairFeedback !== undefined ? (
+          <div className="state-banner-actions">
+            <button
+              type="button"
+              className="btn quiet"
+              onClick={onDismissRepairFeedback}
+            >
+              Kapat
+            </button>
+          </div>
+        ) : null}
+      </div>,
+    );
+  }
+
+  const normalizedRepairNotice = sanitizeSingleLineMessage(repairNotice);
+  if (normalizedRepairNotice !== null) {
+    banners.push(
+      <div
+        key="repair-notice"
+        className="state-banner state-banner--info"
+        role="status"
+        aria-live="polite"
+        data-banner="repair-notice"
+      >
+        <ClockIcon />
+        <div className="state-banner-body">
+          <p>{normalizedRepairNotice}</p>
+        </div>
+        {onDismissRepairFeedback !== undefined ? (
+          <div className="state-banner-actions">
+            <button
+              type="button"
+              className="btn quiet"
+              onClick={onDismissRepairFeedback}
+            >
+              Kapat
+            </button>
+          </div>
+        ) : null}
+      </div>,
+    );
   }
 
   const normalizedRebaselineError = sanitizeSingleLineMessage(rebaselineError);
@@ -489,7 +779,10 @@ export function StateBanner({
     );
   }
 
-  if (detail.graduation_state === "probation") {
+  if (
+    detail.graduation_state === "probation" &&
+    detail.health_state !== "probation"
+  ) {
     banners.push(
       <div
         key="probation"

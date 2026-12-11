@@ -13,6 +13,12 @@ export type HealthChangedPayload = components["schemas"]["HealthChangedPayload"]
 export type ExploreUpdatedPayload = components["schemas"]["ExploreUpdatedPayload"];
 export type GraduationChangedPayload =
   components["schemas"]["GraduationChangedPayload"];
+export type RepairStartedPayload =
+  components["schemas"]["RepairStartedPayload"];
+export type RepairTriggerEventReason = RepairStartedPayload["trigger_reason"];
+export type RepairCompletedPayload =
+  components["schemas"]["RepairCompletedPayload"];
+export type RepairCompletedStatus = RepairCompletedPayload["status"];
 export type AnalystCompletedPayload =
   components["schemas"]["AnalystCompletedPayload"];
 export type AnalystCompletedStatus = AnalystCompletedPayload["status"];
@@ -70,8 +76,24 @@ const SSE_EVENT_TYPE_MAP: Record<SSEEventType, true> = {
   "health.changed": true,
   "explore.updated": true,
   "graduation.changed": true,
+  "repair.started": true,
+  "repair.completed": true,
   "analyst.completed": true,
   "run.finished": true,
+};
+
+const REPAIR_TRIGGER_REASON_MAP: Record<RepairTriggerEventReason, true> = {
+  extract_error: true,
+  empty_drift: true,
+  key_drift: true,
+  manual: true,
+};
+
+const REPAIR_COMPLETED_STATUS_MAP: Record<RepairCompletedStatus, true> = {
+  succeeded: true,
+  failed: true,
+  rejected_shadow: true,
+  exhausted: true,
 };
 
 const RUN_TRIGGER_KIND_MAP: Record<RunTriggerKind, true> = {
@@ -207,6 +229,34 @@ function isGraduationState(value: unknown): value is GraduationState {
   return (
     typeof value === "string" &&
     Object.prototype.hasOwnProperty.call(GRADUATION_STATE_MAP, value)
+  );
+}
+
+function isRepairTriggerReason(
+  value: unknown,
+): value is RepairTriggerEventReason {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(REPAIR_TRIGGER_REASON_MAP, value)
+  );
+}
+
+function isRepairCompletedStatus(
+  value: unknown,
+): value is RepairCompletedStatus {
+  return (
+    typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(REPAIR_COMPLETED_STATUS_MAP, value)
+  );
+}
+
+function isNullableUnitIntervalNumber(value: unknown): value is number | null {
+  return (
+    value === null ||
+    (typeof value === "number" &&
+      Number.isFinite(value) &&
+      value >= 0 &&
+      value <= 1)
   );
 }
 
@@ -478,6 +528,88 @@ function parseGraduationChangedPayload(
   };
 }
 
+function parseRepairStartedPayload(
+  payload: unknown,
+): RepairStartedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const attemptId = payload["attempt_id"];
+  const attemptNumber = payload["attempt_number"];
+  const fromSpecVersion = payload["from_spec_version"];
+  const triggerReason = payload["trigger_reason"];
+
+  if (
+    !isNonBlankString(attemptId) ||
+    !isPositiveSafeInt(attemptNumber) ||
+    !isPositiveSafeInt(fromSpecVersion) ||
+    !isRepairTriggerReason(triggerReason)
+  ) {
+    return null;
+  }
+
+  return {
+    attempt_id: attemptId,
+    attempt_number: attemptNumber,
+    from_spec_version: fromSpecVersion,
+    trigger_reason: triggerReason,
+  };
+}
+
+function parseRepairCompletedPayload(
+  payload: unknown,
+): RepairCompletedPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const attemptId = payload["attempt_id"];
+  const attemptNumber = payload["attempt_number"];
+  const fromSpecVersion = payload["from_spec_version"];
+  const toSpecVersion =
+    payload["to_spec_version"] === undefined ? null : payload["to_spec_version"];
+  const status = payload["status"];
+  const shadowOverlapScore =
+    payload["shadow_overlap_score"] === undefined
+      ? null
+      : payload["shadow_overlap_score"];
+  const shadowFillRate =
+    payload["shadow_fill_rate"] === undefined ? null : payload["shadow_fill_rate"];
+  const llmCalls = payload["llm_calls"] === undefined ? 0 : payload["llm_calls"];
+  const totalTokens =
+    payload["total_tokens"] === undefined ? 0 : payload["total_tokens"];
+  const detail = payload["detail"] === undefined ? "" : payload["detail"];
+
+  if (
+    !isNonBlankString(attemptId) ||
+    !isPositiveSafeInt(attemptNumber) ||
+    !isPositiveSafeInt(fromSpecVersion) ||
+    !(toSpecVersion === null || isPositiveSafeInt(toSpecVersion)) ||
+    !isRepairCompletedStatus(status) ||
+    !isNullableUnitIntervalNumber(shadowOverlapScore) ||
+    !isNullableUnitIntervalNumber(shadowFillRate) ||
+    !isNonNegativeSafeInt(llmCalls) ||
+    !isNonNegativeSafeInt(totalTokens) ||
+    typeof detail !== "string"
+  ) {
+    return null;
+  }
+
+  return {
+    attempt_id: attemptId,
+    attempt_number: attemptNumber,
+    from_spec_version: fromSpecVersion,
+    to_spec_version: toSpecVersion,
+    status,
+    shadow_overlap_score: shadowOverlapScore,
+    shadow_fill_rate: shadowFillRate,
+    llm_calls: llmCalls,
+    total_tokens: totalTokens,
+    detail,
+  };
+}
+
 function parseAnalystCompletedPayload(
   payload: unknown,
 ): AnalystCompletedPayload | null {
@@ -677,6 +809,69 @@ export function parseSSEEvent(raw: string): SSEEvent | null {
     };
   }
 
+  if (type === "health.changed") {
+    const normalizedRunId = runId === undefined ? null : runId;
+    if (!isNullableNonBlankString(normalizedRunId)) {
+      return null;
+    }
+    const parsedPayload = parseHealthChangedPayload(payload);
+    if (parsedPayload === null) {
+      return null;
+    }
+    return {
+      v: 1,
+      event_id: eventId,
+      ts,
+      radar_id: radarId,
+      source_id: sourceId,
+      run_id: normalizedRunId,
+      type,
+      payload: parsedPayload,
+    };
+  }
+
+  if (type === "repair.started") {
+    const normalizedRunId = runId === undefined ? null : runId;
+    if (!isNullableNonBlankString(normalizedRunId)) {
+      return null;
+    }
+    const parsedPayload = parseRepairStartedPayload(payload);
+    if (parsedPayload === null) {
+      return null;
+    }
+    return {
+      v: 1,
+      event_id: eventId,
+      ts,
+      radar_id: radarId,
+      source_id: sourceId,
+      run_id: normalizedRunId,
+      type,
+      payload: parsedPayload,
+    };
+  }
+
+  if (type === "repair.completed") {
+    const normalizedRunId = runId === undefined ? null : runId;
+    if (!isNullableNonBlankString(normalizedRunId)) {
+      return null;
+    }
+    const parsedPayload = parseRepairCompletedPayload(payload);
+    if (parsedPayload === null) {
+      return null;
+    }
+    return {
+      v: 1,
+      event_id: eventId,
+      ts,
+      radar_id: radarId,
+      source_id: sourceId,
+      run_id: normalizedRunId,
+      type,
+      payload: parsedPayload,
+    };
+  }
+
   if (!isNonBlankString(runId)) {
     return null;
   }
@@ -732,22 +927,6 @@ export function parseSSEEvent(raw: string): SSEEvent | null {
     }
     case "diff.computed": {
       const parsedPayload = parseDiffComputedPayload(payload);
-      if (parsedPayload === null) {
-        return null;
-      }
-      return {
-        v: 1,
-        event_id: eventId,
-        ts,
-        radar_id: radarId,
-        source_id: sourceId,
-        run_id: runId,
-        type,
-        payload: parsedPayload,
-      };
-    }
-    case "health.changed": {
-      const parsedPayload = parseHealthChangedPayload(payload);
       if (parsedPayload === null) {
         return null;
       }

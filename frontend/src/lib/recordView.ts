@@ -95,6 +95,8 @@ export interface RunEventGroup {
 export type IncidentReason =
   | "key_drift"
   | "consecutive_suspect_escalation"
+  | "repair_exhausted"
+  | "repair_budget_exhausted"
   | "manual_rebaseline"
   | "unknown";
 
@@ -131,6 +133,9 @@ export interface OperationalIncidentInfo {
 export type SourceStateKind =
   | "key_drift"
   | "consecutive_suspect_escalation"
+  | "confirmed_drift"
+  | "repairing"
+  | "probation"
   | "suspect"
   | "fetch_error"
   | "interrupted"
@@ -376,10 +381,26 @@ export function getIncidentReason(event: ChangeEventDTO): IncidentReason {
   if (rawReason === "consecutive_suspect_escalation") {
     return "consecutive_suspect_escalation";
   }
+  if (rawReason === "repair_exhausted") {
+    return "repair_exhausted";
+  }
+  if (rawReason === "repair_budget_exhausted") {
+    return "repair_budget_exhausted";
+  }
   if (rawReason === "manual_rebaseline") {
     return "manual_rebaseline";
   }
   return "unknown";
+}
+
+/**
+ * Extracts optional trigger_reason metadata recorded on a repair incident event (W1).
+ */
+export function getIncidentTriggerReason(event: ChangeEventDTO): string | null {
+  const rawTrigger = event.after?.["trigger_reason"];
+  return typeof rawTrigger === "string" && rawTrigger.trim().length > 0
+    ? rawTrigger.trim()
+    : null;
 }
 
 /**
@@ -778,26 +799,47 @@ export function deriveSourceOperationalState(
       const activeIncident = getLatestActiveIncident(events, lastHealthyAt);
       const activeReason =
         activeIncident !== null ? getIncidentReason(activeIncident) : null;
-      const reason: ActiveIncidentReason =
-        activeReason !== null && activeReason !== "manual_rebaseline"
-          ? activeReason
-          : isKeyDriftErrorMessage(lastErrorMessage)
-            ? "key_drift"
-            : "consecutive_suspect_escalation";
+      const incidentTrigger =
+        activeIncident !== null
+          ? getIncidentTriggerReason(activeIncident)
+          : null;
+      const isKeyDriftTriggered =
+        activeReason === "key_drift" ||
+        ((activeReason === "repair_exhausted" ||
+          activeReason === "repair_budget_exhausted" ||
+          activeReason === null) &&
+          (incidentTrigger === "key_drift" ||
+            detail.latest_repair_attempt?.trigger_reason === "key_drift" ||
+            isKeyDriftErrorMessage(lastErrorMessage)));
 
-      if (reason === "key_drift") {
+      if (isKeyDriftTriggered) {
         sourceState = "key_drift";
         incident = { event: activeIncident, reason: "key_drift" };
       } else {
+        const reason: ActiveIncidentReason =
+          activeReason !== null && activeReason !== "manual_rebaseline"
+            ? activeReason
+            : isRepairExhausted(detail)
+              ? "repair_exhausted"
+              : "consecutive_suspect_escalation";
         sourceState = "consecutive_suspect_escalation";
         incident = { event: activeIncident, reason };
       }
       break;
     }
-    case "suspect":
-    case "confirmed_drift":
-    case "repairing":
+    case "confirmed_drift": {
+      sourceState = "confirmed_drift";
+      break;
+    }
+    case "repairing": {
+      sourceState = "repairing";
+      break;
+    }
     case "probation": {
+      sourceState = "probation";
+      break;
+    }
+    case "suspect": {
       sourceState = "suspect";
       break;
     }
@@ -863,6 +905,71 @@ export function getHealthLabelTr(healthState: HealthState): string {
     case "probation":
       return "İzlemede";
   }
+}
+
+export const MAX_REPAIR_ATTEMPTS_PER_INCIDENT = 2;
+
+/**
+ * Returns true when automatic repair has failed/exhausted for this needs_attention source.
+ */
+export function isRepairExhausted(
+  detail: Pick<
+    SourceDetailDTO,
+    "health_state" | "repair_attempts_for_incident" | "latest_repair_attempt"
+  >,
+): boolean {
+  if (detail.health_state !== "needs_attention") {
+    return false;
+  }
+  const latestStatus = detail.latest_repair_attempt?.status ?? null;
+  if (
+    latestStatus === "failed" ||
+    latestStatus === "exhausted" ||
+    latestStatus === "rejected_shadow"
+  ) {
+    return true;
+  }
+  return detail.repair_attempts_for_incident >= MAX_REPAIR_ATTEMPTS_PER_INCIDENT;
+}
+
+/**
+ * Derives the active 1..2 repair attempt index shown in the repairing banner.
+ * RepairerService increments repair_attempts_for_incident atomically at claim time
+ * (1 during Attempt 1, 2 during Attempt 2), so fallback uses max(1, count) without +1.
+ */
+export function getRepairAttemptNumber(
+  detail: Pick<
+    SourceDetailDTO,
+    "repair_attempts_for_incident" | "latest_repair_attempt"
+  >,
+): number {
+  const latest = detail.latest_repair_attempt ?? null;
+  if (
+    latest !== null &&
+    latest.status === "running" &&
+    latest.attempt_number >= 1 &&
+    latest.attempt_number <= MAX_REPAIR_ATTEMPTS_PER_INCIDENT
+  ) {
+    return latest.attempt_number;
+  }
+  const derived = Math.max(1, detail.repair_attempts_for_incident);
+  return Math.min(MAX_REPAIR_ATTEMPTS_PER_INCIDENT, derived);
+}
+
+/**
+ * Returns true iff the manual "Otomatik onarımı dene" button may be rendered (C8, m8).
+ */
+export function canShowManualRepairButton(
+  detail: Pick<SourceDetailDTO, "extractor_kind" | "health_state">,
+  llmConfigured: boolean,
+): boolean {
+  if (!llmConfigured || detail.extractor_kind !== "code") {
+    return false;
+  }
+  return (
+    detail.health_state === "needs_attention" ||
+    detail.health_state === "suspect"
+  );
 }
 
 export function getConnectionStatusLabelTr(status: ConnectionStatus): string {
@@ -1050,8 +1157,19 @@ export function formatRelativeSchedule(
   return `${Math.max(1, days)} gün sonra`;
 }
 
+function normalizeErrorDetail(detail: string | null | undefined): string {
+  return typeof detail === "string"
+    ? detail
+        .replace(/[\u0000-\u001F\u007F]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+    : "";
+}
+
 /**
  * Localizes backend English API/network error details into calm Turkish UI copy (D1).
+ * Scoped strictly to general API errors (M4a-1 m2 / Opus W3): rebaseline-only and
+ * repair-only rules live in formatRebaselineErrorMessage and formatRepairErrorMessage.
  * Never surfaces raw English backend strings or internal entity IDs to the user.
  */
 export function localizeApiErrorDetailTr(
@@ -1059,22 +1177,9 @@ export function localizeApiErrorDetailTr(
   detail: string | null | undefined,
   fallback: string,
 ): string {
-  if (status === 502) {
-    return "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.";
-  }
-
-  const normalized =
-    typeof detail === "string"
-      ? detail
-          .replace(/[\u0000-\u001F\u007F]+/g, " ")
-          .replace(/\s+/g, " ")
-          .trim()
-      : "";
+  const normalized = normalizeErrorDetail(detail);
 
   if (normalized.length > 0) {
-    if (/live fetch failed during rebaseline|fetch failed during rebaseline/i.test(normalized)) {
-      return "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.";
-    }
     if (/radar batch run is already in progress/i.test(normalized)) {
       return "Bu radar için kontrol zaten sürüyor.";
     }
@@ -1091,38 +1196,11 @@ export function localizeApiErrorDetailTr(
     ) {
       return "İlgili radarda toplu kontrol sürerken kaynak üyeliği değiştirilemez.";
     }
-    if (/run is already in progress/i.test(normalized)) {
+    if (/run (?:is )?already in progress/i.test(normalized)) {
       return "Bu kaynak için kontrol zaten sürüyor.";
     }
-    if (
-      /is in ['"]exploring['"] state.*rebaseline|exploring.*cannot be rebaselined/i.test(
-        normalized,
-      )
-    ) {
-      return "Kaynak inceleme aşamasındayken başlangıç listesi yenilenemez.";
-    }
-    if (
-      /confirmed_drift|repairing|cannot be rebaselined while repair is active/i.test(
-        normalized,
-      )
-    ) {
-      return "Otomatik onarım sürerken başlangıç listesi yenilenemez; işlem tamamlanınca yeniden deneyin.";
-    }
-    if (/has no active sourcespec.*rebaseline/i.test(normalized)) {
-      return "Aktif çıkarıcı tanımı olmayan kaynakta başlangıç listesi yenilenemez.";
-    }
-    if (/active spec changed during rebaseline/i.test(normalized)) {
-      return "İşlem sırasında kaynak yapısı güncellendi; sayfayı yenileyip tekrar deneyin.";
-    }
-    if (/cannot be rebaselined/i.test(normalized)) {
-      return "Kaynak şu anki durumunda yeniden başlangıç noktası olarak kaydedilemez.";
-    }
-    if (
-      /\b(?:rebaseline\b.*\b(?:validation|extracted|fill rate|min_records|min_fill_rate)|min_fill_rate|min_records|fill[_ ]rate|validation failed|extractor_error|extract_error|extractor failed|invalid_output|nonzero_exit|does not allow empty)\b/i.test(
-        normalized,
-      )
-    ) {
-      return "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.";
+    if (/\b(?:confirmed_drift|repairing)\b|repair is (?:already )?(?:active|in progress)/i.test(normalized)) {
+      return "Otomatik onarım sürerken bu işlem başlatılamaz; işlem tamamlanınca yeniden deneyin.";
     }
     if (/radar not found/i.test(normalized)) {
       return "Seçili radar bulunamadı.";
@@ -1166,9 +1244,125 @@ export function localizeApiErrorDetailTr(
   if (status === 400 || status === 422) {
     return "Girilen bilgiler geçersiz; alanları kontrol edip yeniden deneyin.";
   }
+  if (status === 502) {
+    return "Uzak sunucudan geçersiz yanıt alındı; biraz sonra yeniden deneyin.";
+  }
   if (status === 503) {
     return "Yerel servis şu anda kullanılamıyor.";
   }
 
   return fallback;
+}
+
+/**
+ * Scoped Turkish error formatter for POST /api/sources/{id}/rebaseline (M4a-1 m2 / Opus W3).
+ */
+export function formatRebaselineErrorMessage(
+  status: number | null,
+  detail: string | null | undefined,
+  fallback = "Başlangıç listesi yenilenemedi; mevcut kayıtlar korundu.",
+): string {
+  if (status === 422) {
+    return "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.";
+  }
+  if (status === 502) {
+    return "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.";
+  }
+
+  const normalized = normalizeErrorDetail(detail);
+  if (normalized.length > 0) {
+    if (
+      /live fetch failed during rebaseline|fetch failed during rebaseline/i.test(
+        normalized,
+      )
+    ) {
+      return "Kaynak sayfasına şu anda ulaşılamadı; mevcut kayıtlar korundu.";
+    }
+    if (
+      /is in ['"]exploring['"] state.*rebaseline|exploring.*cannot be rebaselined/i.test(
+        normalized,
+      )
+    ) {
+      return "Kaynak inceleme aşamasındayken başlangıç listesi yenilenemez.";
+    }
+    if (
+      /\b(?:confirmed_drift|repairing)\b|cannot be rebaselined while repair is active/i.test(
+        normalized,
+      )
+    ) {
+      return "Otomatik onarım sürerken başlangıç listesi yenilenemez; işlem tamamlanınca yeniden deneyin.";
+    }
+    if (/has no active sourcespec.*rebaseline/i.test(normalized)) {
+      return "Aktif çıkarıcı tanımı olmayan kaynakta başlangıç listesi yenilenemez.";
+    }
+    if (/active spec changed during rebaseline/i.test(normalized)) {
+      return "İşlem sırasında kaynak yapısı güncellendi; sayfayı yenileyip tekrar deneyin.";
+    }
+    if (/cannot be rebaselined/i.test(normalized)) {
+      return "Kaynak şu anki durumunda yeniden başlangıç noktası olarak kaydedilemez.";
+    }
+    if (
+      /\b(?:rebaseline\b.*\b(?:validation|extracted|fill rate|min_records|min_fill_rate)|min_fill_rate|min_records|fill[_ ]rate|validation failed|extractor_error|extract_error|extractor failed|invalid_output|nonzero_exit|does not allow empty)\b/i.test(
+        normalized,
+      )
+    ) {
+      return "Güncel sayfa beklenen kayıt biçimini karşılamadı; mevcut kayıtlar korundu.";
+    }
+  }
+
+  return localizeApiErrorDetailTr(status, detail, fallback);
+}
+
+/**
+ * Scoped Turkish error formatter for POST /api/sources/{id}/repair (M4a-2 D1, m2/W3).
+ */
+export function formatRepairErrorMessage(
+  status: number | null,
+  detail: string | null | undefined,
+  fallback = "Otomatik onarım başlatılamadı; mevcut kayıtlar korundu.",
+): string {
+  const normalized = normalizeErrorDetail(detail);
+
+  if (
+    status === 400 ||
+    /\bbuiltin\b|cannot be automatically repaired/i.test(normalized)
+  ) {
+    return "Yerleşik çıkarıcılar için otomatik onarım kullanılamaz.";
+  }
+
+  if (
+    status === 503 ||
+    /no llm|llm (?:is )?not configured|self[- ]healing.*disabled|repair.*unavailable/i.test(
+      normalized,
+    )
+  ) {
+    return "Dil modeli yapılandırılmadığı için otomatik onarım şu anda kullanılamıyor.";
+  }
+
+  if (normalized.length > 0) {
+    if (/daily.*(?:limit|cap|quota)|repair attempts today|max_daily/i.test(normalized)) {
+      return "Bu kaynak için günlük otomatik onarım sınırına ulaşıldı; yarın tekrar deneyebilir veya kaynağı yeniden inceleyebilirsiniz.";
+    }
+    if (
+      /\b(?:confirmed_drift|repairing)\b|already repairing|repair.*already in progress/i.test(
+        normalized,
+      )
+    ) {
+      return "Bu kaynak için otomatik onarım zaten sürüyor.";
+    }
+    if (/\b(?:healthy|probation)\b|does not need repair|not in a repairable/i.test(normalized)) {
+      return "Kaynak şu anda onarım gerektirmiyor.";
+    }
+    if (/\bexploring\b|no active sourcespec|no active spec/i.test(normalized)) {
+      return "Kaynak inceleme aşamasındayken otomatik onarım başlatılamaz.";
+    }
+    if (/no (?:stored )?snapshot|missing.*snapshot|no broken bundle/i.test(normalized)) {
+      return "Onarım için kayıtlı sayfa örneği bulunamadı; önce yeni bir kontrol çalıştırın.";
+    }
+    if (/run (?:is )?already in progress/i.test(normalized)) {
+      return "Bu kaynak için kontrol zaten sürüyor; bitince yeniden deneyin.";
+    }
+  }
+
+  return localizeApiErrorDetailTr(status, detail, fallback);
 }

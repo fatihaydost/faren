@@ -912,6 +912,107 @@ describe("parseHealthResponse", () => {
   });
 });
 
+describe("M4a-2 repair SSE events and nullable run_id health.changed", () => {
+  it("parses repair.started, repair.completed, and out-of-band health.changed (run_id: null) strictly", () => {
+    const startedRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000901",
+      ts: "2026-12-11T10:00:00Z",
+      radar_id: null,
+      source_id: "src_1",
+      run_id: null,
+      type: "repair.started",
+      payload: {
+        attempt_id: "rpr_1",
+        attempt_number: 1,
+        from_spec_version: 1,
+        trigger_reason: "manual",
+      },
+    });
+    const started = parseSSEEvent(startedRaw);
+    expect(started?.type).toBe("repair.started");
+    if (started?.type === "repair.started") {
+      expect(started.run_id).toBeNull();
+      expect(started.payload.attempt_number).toBe(1);
+      expect(started.payload.trigger_reason).toBe("manual");
+    }
+
+    const completedRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000902",
+      ts: "2026-12-11T10:00:05Z",
+      radar_id: null,
+      source_id: "src_1",
+      run_id: "run_1",
+      type: "repair.completed",
+      payload: {
+        attempt_id: "rpr_1",
+        attempt_number: 1,
+        from_spec_version: 1,
+        to_spec_version: 2,
+        status: "succeeded",
+        shadow_overlap_score: 1.0,
+        shadow_fill_rate: 0.95,
+        llm_calls: 1,
+        total_tokens: 700,
+        detail: "ok",
+      },
+    });
+    const completed = parseSSEEvent(completedRaw);
+    expect(completed?.type).toBe("repair.completed");
+    if (completed?.type === "repair.completed") {
+      expect(completed.payload.to_spec_version).toBe(2);
+      expect(completed.payload.status).toBe("succeeded");
+    }
+
+    const oobHealthRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000903",
+      ts: "2026-12-11T10:00:06Z",
+      radar_id: null,
+      source_id: "src_1",
+      run_id: null,
+      type: "health.changed",
+      payload: {
+        previous_state: "needs_attention",
+        new_state: "confirmed_drift",
+        reason: "manual_repair_triggered",
+        consecutive_suspect_runs: 0,
+      },
+    });
+    const oobHealth = parseSSEEvent(oobHealthRaw);
+    expect(oobHealth?.type).toBe("health.changed");
+    if (oobHealth?.type === "health.changed") {
+      expect(oobHealth.run_id).toBeNull();
+      expect(oobHealth.payload.new_state).toBe("confirmed_drift");
+    }
+
+    // Rejects invalid repair status or out-of-range overlap score
+    expect(
+      parseSSEEvent(
+        JSON.stringify({
+          v: 1,
+          event_id: "01JFA000000000000000000904",
+          ts: "2026-12-11T10:00:06Z",
+          radar_id: null,
+          source_id: "src_1",
+          run_id: null,
+          type: "repair.completed",
+          payload: {
+            attempt_id: "rpr_1",
+            attempt_number: 1,
+            from_spec_version: 1,
+            to_spec_version: 2,
+            status: "succeeded",
+            shadow_overlap_score: 1.5,
+            shadow_fill_rate: 0.95,
+          },
+        }),
+      ),
+    ).toBeNull();
+  });
+});
+
 describe("createSSEConnection", () => {
   it("transitions connecting -> connected on open, counts system.heartbeat events, and recovers after native error", () => {
     const sources: MockEventSource[] = [];

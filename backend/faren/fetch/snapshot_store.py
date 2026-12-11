@@ -9,8 +9,10 @@ import shutil
 import sqlite3
 import stat
 import tempfile
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -161,6 +163,38 @@ class SnapshotStore:
 
     def __init__(self, base_dir: Path) -> None:
         self._base_dir: Path = base_dir.expanduser().resolve()
+        self._ephemeral_pins_lock: threading.Lock = threading.Lock()
+        self._ephemeral_pins: dict[str, int] = {}
+
+    def add_ephemeral_pin(self, bundle_id: str) -> None:
+        """Increment the thread-safe in-memory pin refcount for ``bundle_id`` (D3, n9)."""
+        safe_bundle = _validate_safe_segment(bundle_id, "bundle_id")
+        with self._ephemeral_pins_lock:
+            self._ephemeral_pins[safe_bundle] = self._ephemeral_pins.get(safe_bundle, 0) + 1
+
+    def remove_ephemeral_pin(self, bundle_id: str) -> None:
+        """Decrement the thread-safe in-memory pin refcount for ``bundle_id`` (safe no-op at 0)."""
+        safe_bundle = _validate_safe_segment(bundle_id, "bundle_id")
+        with self._ephemeral_pins_lock:
+            current = self._ephemeral_pins.get(safe_bundle, 0)
+            if current <= 1:
+                self._ephemeral_pins.pop(safe_bundle, None)
+            else:
+                self._ephemeral_pins[safe_bundle] = current - 1
+
+    def ephemeral_pinned_bundle_ids(self) -> frozenset[str]:
+        """Return an immutable snapshot of all bundle IDs currently pinned in memory."""
+        with self._ephemeral_pins_lock:
+            return frozenset(self._ephemeral_pins.keys())
+
+    @contextmanager
+    def pin_bundle(self, bundle_id: str) -> Iterator[None]:
+        """Context manager pinning ``bundle_id`` in memory against DB and disk pruning."""
+        self.add_ephemeral_pin(bundle_id)
+        try:
+            yield
+        finally:
+            self.remove_ephemeral_pin(bundle_id)
 
     @property
     def base_dir(self) -> Path:
@@ -325,6 +359,7 @@ class SnapshotStore:
         source_row = SourceRepository.get(conn, safe_source)
 
         effective_protected: set[str] = set(protected_bundle_ids)
+        effective_protected.update(self.ephemeral_pinned_bundle_ids())
         if source_row is not None and source_row.last_healthy_bundle_id is not None:
             effective_protected.add(source_row.last_healthy_bundle_id)
 
@@ -366,11 +401,14 @@ class SnapshotStore:
         """
         safe_source = _validate_safe_segment(source_id, "source_id")
         source_dir = self._source_dir(safe_source)
+        ephemeral_pins = self.ephemeral_pinned_bundle_ids()
+        effective_remaining = set(remaining_bundle_ids) | ephemeral_pins
+        effective_pruned = [bid for bid in pruned_bundle_ids if bid not in ephemeral_pins]
 
-        for bundle_id in pruned_bundle_ids:
+        for bundle_id in effective_pruned:
             self._bundle_dir(safe_source, bundle_id)
 
-        for bundle_id in pruned_bundle_ids:
+        for bundle_id in effective_pruned:
             self.delete_bundle_files(safe_source, bundle_id)
 
         swept_orphan_dir_ids: list[str] = []
@@ -383,7 +421,7 @@ class SnapshotStore:
             for entry in sorted(source_dir.iterdir(), key=lambda path: path.name):
                 if entry.is_symlink() or not entry.is_dir():
                     continue
-                if entry.name in remaining_bundle_ids:
+                if entry.name in effective_remaining:
                     continue
                 resolved_entry = entry.resolve()
                 if resolved_entry == source_root or not resolved_entry.is_relative_to(source_root):
@@ -427,6 +465,7 @@ class SnapshotStore:
         source_row = SourceRepository.get(conn, safe_source)
         keep_on_disk_ids: set[str] = {row.bundle_id for row in remaining_rows}
         keep_on_disk_ids.update(protected_bundle_ids)
+        keep_on_disk_ids.update(self.ephemeral_pinned_bundle_ids())
         if source_row is not None and source_row.last_healthy_bundle_id is not None:
             keep_on_disk_ids.add(source_row.last_healthy_bundle_id)
 

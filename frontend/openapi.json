@@ -1950,7 +1950,7 @@
       },
       "HealthChangedEvent": {
         "additionalProperties": false,
-        "description": "Typed ``health.changed`` SSE event envelope.",
+        "description": "Typed ``health.changed`` SSE event envelope (run_id may be null for repair/manual events).",
         "properties": {
           "event_id": {
             "maxLength": 26,
@@ -1975,9 +1975,16 @@
             "title": "Radar Id"
           },
           "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
           },
           "source_id": {
             "minLength": 1,
@@ -2006,7 +2013,6 @@
           "event_id",
           "ts",
           "source_id",
-          "run_id",
           "payload"
         ],
         "title": "HealthChangedEvent",
@@ -2896,6 +2902,450 @@
         "title": "RecordsListResponse",
         "type": "object"
       },
+      "RepairAttemptSummaryDTO": {
+        "additionalProperties": false,
+        "description": "Read-only repair attempt summary exposed on ``SourceDetailDTO`` (D6, p6; omits raw patch).",
+        "properties": {
+          "attempt_id": {
+            "minLength": 1,
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "attempt_number": {
+            "maximum": 2.0,
+            "minimum": 1.0,
+            "title": "Attempt Number",
+            "type": "integer"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "from_spec_version": {
+            "minimum": 1.0,
+            "title": "From Spec Version",
+            "type": "integer"
+          },
+          "llm_calls": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Llm Calls",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "shadow_fill_rate": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shadow Fill Rate"
+          },
+          "shadow_overlap_score": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shadow Overlap Score"
+          },
+          "shadow_record_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shadow Record Count"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "succeeded",
+              "failed",
+              "rejected_shadow",
+              "exhausted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_spec_version": {
+            "anyOf": [
+              {
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Spec Version"
+          },
+          "total_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "trigger_reason": {
+            "enum": [
+              "extract_error",
+              "empty_drift",
+              "key_drift",
+              "manual"
+            ],
+            "title": "Trigger Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "from_spec_version",
+          "trigger_reason",
+          "attempt_number",
+          "status",
+          "started_at"
+        ],
+        "title": "RepairAttemptSummaryDTO",
+        "type": "object"
+      },
+      "RepairCompletedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``repair.completed`` SSE event envelope.",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/RepairCompletedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "repair.completed",
+            "default": "repair.completed",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "source_id",
+          "payload"
+        ],
+        "title": "RepairCompletedEvent",
+        "type": "object"
+      },
+      "RepairCompletedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``repair.completed`` SSE events (M4a-2, p6).",
+        "properties": {
+          "attempt_id": {
+            "minLength": 1,
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "attempt_number": {
+            "maximum": 2,
+            "minimum": 1,
+            "title": "Attempt Number",
+            "type": "integer"
+          },
+          "detail": {
+            "default": "",
+            "title": "Detail",
+            "type": "string"
+          },
+          "from_spec_version": {
+            "minimum": 1,
+            "title": "From Spec Version",
+            "type": "integer"
+          },
+          "llm_calls": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Llm Calls",
+            "type": "integer"
+          },
+          "shadow_fill_rate": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shadow Fill Rate"
+          },
+          "shadow_overlap_score": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shadow Overlap Score"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "rejected_shadow",
+              "exhausted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_spec_version": {
+            "anyOf": [
+              {
+                "minimum": 2,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "To Spec Version"
+          },
+          "total_tokens": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "attempt_number",
+          "from_spec_version",
+          "status"
+        ],
+        "title": "RepairCompletedPayload",
+        "type": "object"
+      },
+      "RepairStartedEvent": {
+        "additionalProperties": false,
+        "description": "Typed ``repair.started`` SSE event envelope.",
+        "properties": {
+          "event_id": {
+            "maxLength": 26,
+            "minLength": 26,
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/RepairStartedPayload"
+          },
+          "radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Radar Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "title": "Ts",
+            "type": "string"
+          },
+          "type": {
+            "const": "repair.started",
+            "default": "repair.started",
+            "title": "Type",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "default": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_id",
+          "ts",
+          "source_id",
+          "payload"
+        ],
+        "title": "RepairStartedEvent",
+        "type": "object"
+      },
+      "RepairStartedPayload": {
+        "additionalProperties": false,
+        "description": "Typed payload for ``repair.started`` SSE events (M4a-2).",
+        "properties": {
+          "attempt_id": {
+            "minLength": 1,
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "attempt_number": {
+            "maximum": 2,
+            "minimum": 1,
+            "title": "Attempt Number",
+            "type": "integer"
+          },
+          "from_spec_version": {
+            "minimum": 1,
+            "title": "From Spec Version",
+            "type": "integer"
+          },
+          "trigger_reason": {
+            "enum": [
+              "extract_error",
+              "empty_drift",
+              "key_drift",
+              "manual"
+            ],
+            "title": "Trigger Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt_id",
+          "attempt_number",
+          "from_spec_version",
+          "trigger_reason"
+        ],
+        "title": "RepairStartedPayload",
+        "type": "object"
+      },
       "ReplayRequest": {
         "additionalProperties": false,
         "description": "Request payload for ``POST /api/sources/{source_id}/replay``.",
@@ -3311,6 +3761,8 @@
             "fetch.completed": "#/components/schemas/FetchCompletedEvent",
             "graduation.changed": "#/components/schemas/GraduationChangedEvent",
             "health.changed": "#/components/schemas/HealthChangedEvent",
+            "repair.completed": "#/components/schemas/RepairCompletedEvent",
+            "repair.started": "#/components/schemas/RepairStartedEvent",
             "run.finished": "#/components/schemas/RunFinishedEvent",
             "run.started": "#/components/schemas/RunStartedEvent",
             "system.heartbeat": "#/components/schemas/SystemHeartbeatEvent"
@@ -3341,6 +3793,12 @@
           },
           {
             "$ref": "#/components/schemas/GraduationChangedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/RepairStartedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/RepairCompletedEvent"
           },
           {
             "$ref": "#/components/schemas/AnalystCompletedEvent"
@@ -3511,6 +3969,16 @@
               }
             ]
           },
+          "latest_repair_attempt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepairAttemptSummaryDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "latest_run_summary": {
             "anyOf": [
               {
@@ -3583,6 +4051,12 @@
                 "type": "null"
               }
             ]
+          },
+          "repair_attempts_for_incident": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Repair Attempts For Incident",
+            "type": "integer"
           },
           "schedule_enabled": {
             "default": false,
@@ -3672,6 +4146,72 @@
           "new_baseline_count"
         ],
         "title": "SourceRebaselineResponse",
+        "type": "object"
+      },
+      "SourceRepairStartResponse": {
+        "additionalProperties": false,
+        "description": "202 Accepted response returned by ``POST /api/sources/{source_id}/repair``.",
+        "properties": {
+          "broken_bundle_id": {
+            "minLength": 1,
+            "title": "Broken Bundle Id",
+            "type": "string"
+          },
+          "from_spec_version": {
+            "minimum": 1.0,
+            "title": "From Spec Version",
+            "type": "integer"
+          },
+          "health_state": {
+            "enum": [
+              "healthy",
+              "suspect",
+              "confirmed_drift",
+              "repairing",
+              "probation",
+              "needs_attention"
+            ],
+            "title": "Health State",
+            "type": "string"
+          },
+          "max_daily_repair_attempts": {
+            "minimum": 1.0,
+            "title": "Max Daily Repair Attempts",
+            "type": "integer"
+          },
+          "queued_at": {
+            "format": "date-time",
+            "title": "Queued At",
+            "type": "string"
+          },
+          "repair_attempts_today": {
+            "minimum": 0.0,
+            "title": "Repair Attempts Today",
+            "type": "integer"
+          },
+          "source_id": {
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "health_state",
+          "from_spec_version",
+          "broken_bundle_id",
+          "repair_attempts_today",
+          "max_daily_repair_attempts",
+          "queued_at"
+        ],
+        "title": "SourceRepairStartResponse",
+        "type": "object"
+      },
+      "SourceRepairTriggerRequest": {
+        "additionalProperties": false,
+        "description": "Request payload for ``POST /api/sources/{source_id}/repair`` (accepts ``{}``).",
+        "properties": {},
+        "title": "SourceRepairTriggerRequest",
         "type": "object"
       },
       "SourceScheduleUpdateRequest": {
@@ -5550,6 +6090,70 @@
           }
         },
         "summary": "List Source Records",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
+    "/api/sources/{source_id}/repair": {
+      "post": {
+        "operationId": "trigger_source_repair_api_sources__source_id__repair_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceRepairTriggerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceRepairStartResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Builtin extractors cannot be automatically repaired."
+          },
+          "404": {
+            "description": "Source or active SourceSpec not found."
+          },
+          "409": {
+            "description": "Source is healthy, exploring, already repairing, busy, missing a snapshot, or has exhausted its daily repair limit."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "Automatic repair is unavailable because no LLM is configured."
+          }
+        },
+        "summary": "Trigger Source Repair",
         "tags": [
           "sources"
         ]

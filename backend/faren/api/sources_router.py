@@ -21,11 +21,14 @@ from faren.api.dto import (
     ProbationVerificationDTO,
     RecordDTO,
     RecordsListResponse,
+    RepairAttemptSummaryDTO,
     RunTriggerRequest,
     RunTriggerResponse,
     SourceDetailDTO,
     SourceRebaselineRequest,
     SourceRebaselineResponse,
+    SourceRepairStartResponse,
+    SourceRepairTriggerRequest,
     SourceScheduleUpdateRequest,
     SourceSummaryDTO,
 )
@@ -38,9 +41,13 @@ from faren.sources.orchestrator import (
     RebaselineFetchError,
     RebaselineSandboxUnavailableError,
     RebaselineValidationError,
+    RepairBuiltinUnsupportedError,
+    RepairConflictError,
+    RepairNotConfiguredError,
     RunAlreadyInProgressError,
     SourceNotFoundError,
     SourceNotReadyError,
+    SourceRepairInProgressError,
     SourceRunOrchestrator,
 )
 from faren.storage.db import Database
@@ -53,6 +60,8 @@ from faren.storage.repositories import (
     ProbationVerificationRow,
     RadarRepository,
     RecordRepository,
+    RepairAttemptRepository,
+    RepairAttemptRow,
     RunRepository,
     SourceRepository,
     SourceRow,
@@ -214,6 +223,30 @@ def build_source_summary_dto(
     )
 
 
+def build_repair_attempt_summary_dto(
+    row: RepairAttemptRow,
+) -> RepairAttemptSummaryDTO:
+    """Project a persisted ``RepairAttemptRow`` into ``RepairAttemptSummaryDTO``."""
+    return RepairAttemptSummaryDTO(
+        attempt_id=row.attempt_id,
+        from_spec_version=row.from_spec_version,
+        to_spec_version=row.to_spec_version,
+        trigger_reason=row.trigger_reason,
+        attempt_number=row.attempt_number,
+        status=row.status,
+        shadow_overlap_score=row.shadow_overlap_score,
+        shadow_fill_rate=row.shadow_fill_rate,
+        shadow_record_count=row.shadow_record_count,
+        model=row.model,
+        detail=row.detail,
+        llm_calls=row.llm_calls,
+        total_tokens=row.total_tokens,
+        duration_ms=row.duration_ms,
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+    )
+
+
 def build_source_detail_dto(
     conn: sqlite3.Connection,
     source: SourceRow,
@@ -269,6 +302,12 @@ def build_source_detail_dto(
         if latest_failure_row is not None
         else None
     )
+    latest_repair_row = RepairAttemptRepository.latest_for_source(conn, source.source_id)
+    latest_repair_attempt = (
+        build_repair_attempt_summary_dto(latest_repair_row)
+        if latest_repair_row is not None
+        else None
+    )
 
     return SourceDetailDTO(
         source_id=source.source_id,
@@ -300,6 +339,8 @@ def build_source_detail_dto(
         last_error_message=latest_run.error_message if latest_run is not None else None,
         latest_run_summary=latest_run_summary,
         latest_probation_failure=latest_probation_failure,
+        repair_attempts_for_incident=source.repair_attempts_for_incident,
+        latest_repair_attempt=latest_repair_attempt,
     )
 
 
@@ -480,7 +521,11 @@ def create_sources_router() -> APIRouter:
             run_result = await orchestrator.run_source(source_id)
         except SourceNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except (SourceNotReadyError, RunAlreadyInProgressError) as exc:
+        except (
+            SourceNotReadyError,
+            RunAlreadyInProgressError,
+            SourceRepairInProgressError,
+        ) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SandboxConfigurationError as exc:
             detail = str(exc).strip() or "Sandbox runner is not configured for this extractor"
@@ -545,6 +590,7 @@ def create_sources_router() -> APIRouter:
         except (
             SourceNotReadyError,
             RunAlreadyInProgressError,
+            SourceRepairInProgressError,
             RebaselineConflictError,
         ) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -570,6 +616,55 @@ def create_sources_router() -> APIRouter:
             run_id=rebaseline_result.run_id,
             archived_count=rebaseline_result.archived_count,
             new_baseline_count=rebaseline_result.new_baseline_count,
+        )
+
+    @router.post(
+        "/api/sources/{source_id}/repair",
+        status_code=202,
+        response_model=SourceRepairStartResponse,
+        responses={
+            400: {"description": "Builtin extractors cannot be automatically repaired."},
+            404: {"description": "Source or active SourceSpec not found."},
+            409: {
+                "description": (
+                    "Source is healthy, exploring, already repairing, busy, missing a snapshot, "
+                    "or has exhausted its daily repair limit."
+                )
+            },
+            503: {"description": "Automatic repair is unavailable because no LLM is configured."},
+        },
+    )
+    async def trigger_source_repair(
+        source_id: str,
+        body: SourceRepairTriggerRequest,
+        request: Request,
+    ) -> SourceRepairStartResponse:
+        _ = body
+        orchestrator = _require_orchestrator(request)
+
+        try:
+            started = await orchestrator.trigger_manual_repair(source_id)
+        except SourceNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RepairBuiltinUnsupportedError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (
+            RunAlreadyInProgressError,
+            SourceRepairInProgressError,
+            RepairConflictError,
+        ) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except RepairNotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        return SourceRepairStartResponse(
+            source_id=started.source_id,
+            health_state=started.health_state,
+            from_spec_version=started.from_spec_version,
+            broken_bundle_id=started.broken_bundle_id,
+            repair_attempts_today=started.repair_attempts_today,
+            max_daily_repair_attempts=started.max_daily_repair_attempts,
+            queued_at=started.queued_at,
         )
 
     @router.patch(

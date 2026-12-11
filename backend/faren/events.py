@@ -32,9 +32,13 @@ SSEEventType = Literal[
     "health.changed",
     "explore.updated",
     "graduation.changed",
+    "repair.started",
+    "repair.completed",
     "analyst.completed",
     "run.finished",
 ]
+RepairTriggerEventReason = Literal["extract_error", "empty_drift", "key_drift", "manual"]
+RepairCompletedStatus = Literal["succeeded", "failed", "rejected_shadow", "exhausted"]
 
 ExploreSessionState = Literal[
     "running",
@@ -242,6 +246,63 @@ class GraduationChangedPayload(BaseModel):
         return _reject_bool_and_non_finite(value)
 
 
+class RepairStartedPayload(BaseModel):
+    """Typed payload for ``repair.started`` SSE events (M4a-2)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempt_id: str = Field(..., min_length=1)
+    attempt_number: int = Field(..., ge=1, le=2)
+    from_spec_version: int = Field(..., ge=1)
+    trigger_reason: RepairTriggerEventReason
+
+    @field_validator("attempt_id")
+    @classmethod
+    def _validate_attempt_id(cls, value: str) -> str:
+        return _require_non_blank(value, "attempt_id")
+
+    @field_validator("attempt_number", "from_spec_version", mode="before")
+    @classmethod
+    def _validate_ints(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
+class RepairCompletedPayload(BaseModel):
+    """Typed payload for ``repair.completed`` SSE events (M4a-2, p6)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempt_id: str = Field(..., min_length=1)
+    attempt_number: int = Field(..., ge=1, le=2)
+    from_spec_version: int = Field(..., ge=1)
+    to_spec_version: int | None = Field(default=None, ge=2)
+    status: RepairCompletedStatus
+    shadow_overlap_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    shadow_fill_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    llm_calls: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    detail: str = Field(default="")
+
+    @field_validator("attempt_id")
+    @classmethod
+    def _validate_attempt_id(cls, value: str) -> str:
+        return _require_non_blank(value, "attempt_id")
+
+    @field_validator(
+        "attempt_number",
+        "from_spec_version",
+        "to_spec_version",
+        "shadow_overlap_score",
+        "shadow_fill_rate",
+        "llm_calls",
+        "total_tokens",
+        mode="before",
+    )
+    @classmethod
+    def _validate_numerics(cls, value: Any) -> Any:
+        return _reject_bool_and_non_finite(value)
+
+
 class AnalystCompletedPayload(BaseModel):
     """Typed payload for ``analyst.completed`` SSE events (spec §3.9, M3)."""
 
@@ -394,8 +455,8 @@ class DiffComputedEvent(_DomainSSEEvent):
     payload: DiffComputedPayload
 
 
-class HealthChangedEvent(_DomainSSEEvent):
-    """Typed ``health.changed`` SSE event envelope."""
+class HealthChangedEvent(_SourceSSEEvent):
+    """Typed ``health.changed`` SSE event envelope (run_id may be null for repair/manual events)."""
 
     type: Literal["health.changed"] = "health.changed"
     payload: HealthChangedPayload
@@ -413,6 +474,20 @@ class GraduationChangedEvent(_SourceSSEEvent):
 
     type: Literal["graduation.changed"] = "graduation.changed"
     payload: GraduationChangedPayload
+
+
+class RepairStartedEvent(_SourceSSEEvent):
+    """Typed ``repair.started`` SSE event envelope."""
+
+    type: Literal["repair.started"] = "repair.started"
+    payload: RepairStartedPayload
+
+
+class RepairCompletedEvent(_SourceSSEEvent):
+    """Typed ``repair.completed`` SSE event envelope."""
+
+    type: Literal["repair.completed"] = "repair.completed"
+    payload: RepairCompletedPayload
 
 
 class AnalystCompletedEvent(_BaseSSEEvent):
@@ -453,6 +528,8 @@ SSEEvent = Annotated[
     | HealthChangedEvent
     | ExploreUpdatedEvent
     | GraduationChangedEvent
+    | RepairStartedEvent
+    | RepairCompletedEvent
     | AnalystCompletedEvent
     | RunFinishedEvent,
     Field(discriminator="type"),
@@ -607,7 +684,7 @@ def make_diff_computed_event(
 
 def make_health_changed_event(
     source_id: str,
-    run_id: str,
+    run_id: str | None = None,
     *,
     previous_state: HealthState,
     new_state: HealthState,
@@ -694,6 +771,76 @@ def make_graduation_changed_event(
             probation_verified_runs=probation_verified_runs,
             probation_required_runs=probation_required_runs,
             reason=reason,
+        ),
+    )
+
+
+def make_repair_started_event(
+    source_id: str,
+    *,
+    attempt_id: str,
+    attempt_number: int,
+    from_spec_version: int,
+    trigger_reason: RepairTriggerEventReason,
+    run_id: str | None = None,
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> RepairStartedEvent:
+    """Build a typed ``repair.started`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return RepairStartedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=RepairStartedPayload(
+            attempt_id=attempt_id,
+            attempt_number=attempt_number,
+            from_spec_version=from_spec_version,
+            trigger_reason=trigger_reason,
+        ),
+    )
+
+
+def make_repair_completed_event(
+    source_id: str,
+    *,
+    attempt_id: str,
+    attempt_number: int,
+    from_spec_version: int,
+    to_spec_version: int | None,
+    status: RepairCompletedStatus,
+    shadow_overlap_score: float | None = None,
+    shadow_fill_rate: float | None = None,
+    llm_calls: int = 0,
+    total_tokens: int = 0,
+    detail: str = "",
+    run_id: str | None = None,
+    radar_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> RepairCompletedEvent:
+    """Build a typed ``repair.completed`` SSE event envelope."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return RepairCompletedEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=RepairCompletedPayload(
+            attempt_id=attempt_id,
+            attempt_number=attempt_number,
+            from_spec_version=from_spec_version,
+            to_spec_version=to_spec_version,
+            status=status,
+            shadow_overlap_score=shadow_overlap_score,
+            shadow_fill_rate=shadow_fill_rate,
+            llm_calls=llm_calls,
+            total_tokens=total_tokens,
+            detail=detail,
         ),
     )
 
@@ -787,6 +934,12 @@ __all__ = [
     "HealthChangedEvent",
     "HealthChangedPayload",
     "HeartbeatPayload",
+    "RepairCompletedEvent",
+    "RepairCompletedPayload",
+    "RepairCompletedStatus",
+    "RepairStartedEvent",
+    "RepairStartedPayload",
+    "RepairTriggerEventReason",
     "RunFinishedEvent",
     "RunFinishedPayload",
     "RunStartedEvent",
@@ -803,6 +956,8 @@ __all__ = [
     "make_graduation_changed_event",
     "make_health_changed_event",
     "make_heartbeat_event",
+    "make_repair_completed_event",
+    "make_repair_started_event",
     "make_run_finished_event",
     "make_run_started_event",
     "parse_sse_event",

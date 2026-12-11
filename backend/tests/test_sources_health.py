@@ -244,8 +244,8 @@ def test_non_m1_health_states_handled_deterministically(state: HealthState) -> N
     assert t_fetch.state_changed is False
     assert t_fetch.emit_escalation_event is False
 
-    # healthy_run & bulk_rotation recover any state back to healthy
-    for ok_outcome in ("healthy_run", "bulk_rotation"):
+    # healthy_run / bulk_rotation / empty_ok / count_ok recover any state back to healthy
+    for ok_outcome in ("healthy_run", "bulk_rotation", "empty_ok", "count_ok"):
         t_ok = compute_next_health(state, 2, outcome=ok_outcome)
         assert t_ok.next_state == "healthy"
         assert t_ok.next_consecutive_suspect == 0
@@ -261,22 +261,102 @@ def test_non_m1_health_states_handled_deterministically(state: HealthState) -> N
     assert t_drift.state_changed is True
     assert t_drift.emit_escalation_event is True
 
-    # extract_error / low_record_suspect below threshold -> suspect; at threshold -> needs_attention
+    # C5(e): confirmed_drift and repairing NEVER regress to suspect on extract/low-count;
+    # probation transitions normally to suspect (below threshold) or needs_attention (at threshold).
     t_sub = compute_next_health(state, 1, outcome="extract_error", suspect_escalation_threshold=3)
-    assert t_sub.next_state == "suspect"
-    assert t_sub.next_consecutive_suspect == 2
-    assert t_sub.is_stale is True
-    assert t_sub.state_changed is True
-    assert t_sub.emit_escalation_event is False
+    if state in ("confirmed_drift", "repairing"):
+        assert t_sub.next_state == state
+        assert t_sub.next_consecutive_suspect == 1
+        assert t_sub.is_stale is True
+        assert t_sub.state_changed is False
+        assert t_sub.emit_escalation_event is False
+    else:
+        assert t_sub.next_state == "suspect"
+        assert t_sub.next_consecutive_suspect == 2
+        assert t_sub.is_stale is True
+        assert t_sub.state_changed is True
+        assert t_sub.emit_escalation_event is False
 
     t_esc = compute_next_health(
         state, 2, outcome="low_record_suspect", suspect_escalation_threshold=3
     )
-    assert t_esc.next_state == "needs_attention"
-    assert t_esc.next_consecutive_suspect == 3
-    assert t_esc.is_stale is True
-    assert t_esc.state_changed is True
-    assert t_esc.emit_escalation_event is True
+    if state in ("confirmed_drift", "repairing"):
+        assert t_esc.next_state == state
+        assert t_esc.next_consecutive_suspect == 2
+        assert t_esc.is_stale is True
+        assert t_esc.state_changed is False
+        assert t_esc.emit_escalation_event is False
+    else:
+        assert t_esc.next_state == "needs_attention"
+        assert t_esc.next_consecutive_suspect == 3
+        assert t_esc.is_stale is True
+        assert t_esc.state_changed is True
+        assert t_esc.emit_escalation_event is True
+
+
+def test_compute_next_health_m4a2_states_and_never_regresses_to_suspect() -> None:
+    # confirmed_drift from healthy/suspect/probation -> confirmed_drift (no incident yet)
+    drift_sources: tuple[HealthState, ...] = ("healthy", "suspect", "probation")
+    for src_state in drift_sources:
+        t = compute_next_health(src_state, 1, outcome="confirmed_drift")
+        assert t.next_state == "confirmed_drift"
+        assert t.next_consecutive_suspect == 2
+        assert t.is_stale is True
+        assert t.state_changed is True
+        assert t.emit_escalation_event is False
+
+    # confirmed_drift while already confirmed_drift or repairing preserves exact state and counter
+    locked_states: tuple[HealthState, ...] = ("confirmed_drift", "repairing")
+    for locked_state in locked_states:
+        t = compute_next_health(locked_state, 2, outcome="confirmed_drift")
+        assert t.next_state == locked_state
+        assert t.next_consecutive_suspect == 2
+        assert t.state_changed is False
+        assert t.emit_escalation_event is False
+        soft_outcomes: tuple[M1RunOutcome, ...] = ("extract_error", "low_record_suspect")
+        for soft_err in soft_outcomes:
+            t_err = compute_next_health(locked_state, 0, outcome=soft_err)
+            assert t_err.next_state == locked_state
+            assert t_err.next_consecutive_suspect == 0
+
+    # confirmed_drift when already needs_attention stays needs_attention without duplicate incident
+    t_na = compute_next_health("needs_attention", 2, outcome="confirmed_drift")
+    assert t_na.next_state == "needs_attention"
+    assert t_na.next_consecutive_suspect == 3
+    assert t_na.emit_escalation_event is False
+
+    # repair_exhausted escalates to needs_attention with incident unless already needs_attention
+    exhaust_sources: tuple[HealthState, ...] = (
+        "healthy",
+        "suspect",
+        "confirmed_drift",
+        "repairing",
+        "probation",
+    )
+    for src_state in exhaust_sources:
+        t_ex = compute_next_health(src_state, 1, outcome="repair_exhausted")
+        assert t_ex.next_state == "needs_attention"
+        assert t_ex.next_consecutive_suspect == 2
+        assert t_ex.emit_escalation_event is True
+    t_ex_na = compute_next_health("needs_attention", 2, outcome="repair_exhausted")
+    assert t_ex_na.next_state == "needs_attention"
+    assert t_ex_na.emit_escalation_event is False
+
+    # empty_ok and count_ok both recover cleanly to healthy and reset consecutive_suspect_runs
+    ok_outcomes: tuple[M1RunOutcome, ...] = ("empty_ok", "count_ok")
+    recovery_sources: tuple[HealthState, ...] = (
+        "suspect",
+        "probation",
+        "needs_attention",
+        "confirmed_drift",
+    )
+    for ok_outcome in ok_outcomes:
+        for src_state in recovery_sources:
+            t_rec = compute_next_health(src_state, 3, outcome=ok_outcome)
+            assert t_rec.next_state == "healthy"
+            assert t_rec.next_consecutive_suspect == 0
+            assert t_rec.is_stale is False
+            assert t_rec.emit_escalation_event is False
 
 
 def test_universal_invariants_across_full_state_outcome_grid() -> None:
@@ -303,10 +383,19 @@ def test_universal_invariants_across_full_state_outcome_grid() -> None:
                         assert t.next_consecutive_suspect == count
                         assert t.state_changed is False
                         assert t.emit_escalation_event is False
-                    elif outcome in ("healthy_run", "bulk_rotation"):
+                    elif outcome in ("healthy_run", "bulk_rotation", "empty_ok", "count_ok"):
                         assert t.next_state == "healthy"
                         assert t.next_consecutive_suspect == 0
                         assert t.is_stale is False
+                        assert t.emit_escalation_event is False
+                    elif state in ("confirmed_drift", "repairing") and outcome in (
+                        "confirmed_drift",
+                        "extract_error",
+                        "low_record_suspect",
+                    ):
+                        assert t.next_state == state
+                        assert t.next_consecutive_suspect == count
+                        assert t.state_changed is False
                         assert t.emit_escalation_event is False
                     else:
                         assert t.next_consecutive_suspect == count + 1

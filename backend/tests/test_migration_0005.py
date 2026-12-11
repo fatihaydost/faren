@@ -248,6 +248,19 @@ def _populate_0004_database(conn: sqlite3.Connection) -> dict[str, int]:
     }
 
 
+def _copy_migrations_up_to_0005(dest: Path) -> Path:
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in (
+        "0001_initial.sql",
+        "0002_core_tables.sql",
+        "0003_llm_budget.sql",
+        "0004_graduation_explorer.sql",
+        "0005_radar_analyst_scheduler.sql",
+    ):
+        shutil.copy2(DEFAULT_MIGRATIONS_DIR / name, dest / name)
+    return dest
+
+
 def test_migration_0005_sql_uses_native_alter_without_foreign_keys_off() -> None:
     migration_path = DEFAULT_MIGRATIONS_DIR / "0005_radar_analyst_scheduler.sql"
     assert migration_path.is_file(), "0005_radar_analyst_scheduler.sql must exist"
@@ -259,14 +272,17 @@ def test_migration_0005_fresh_db_schema_indexes_and_constraints(tmp_path: Path) 
     conn = open_connection(tmp_path / "fresh_0005.db")
     try:
         applied = run_migrations(conn, migrations_dir=DEFAULT_MIGRATIONS_DIR)
-        assert applied == [
+        assert applied[:5] == [
             "0001_initial.sql",
             "0002_core_tables.sql",
             "0003_llm_budget.sql",
             "0004_graduation_explorer.sql",
             "0005_radar_analyst_scheduler.sql",
         ]
-        assert get_schema_version(conn) == "0005_radar_analyst_scheduler.sql"
+        assert get_schema_version(conn) in {
+            "0005_radar_analyst_scheduler.sql",
+            "0006_repair_attempts.sql",
+        }
         assert run_migrations(conn, migrations_dir=DEFAULT_MIGRATIONS_DIR) == []
         assert _read_fk_pragma(conn) == 1
         assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
@@ -481,7 +497,8 @@ def test_migration_0005_upgrades_populated_0004_db_preserving_rows_and_defaults(
         tables = tuple(expected_counts.keys())
         assert _read_table_counts(conn, tables) == expected_counts
 
-        applied = run_migrations(conn, migrations_dir=DEFAULT_MIGRATIONS_DIR)
+        migs_0005 = _copy_migrations_up_to_0005(tmp_path / "migs_0005")
+        applied = run_migrations(conn, migrations_dir=migs_0005)
         assert applied == ["0005_radar_analyst_scheduler.sql"]
         assert get_schema_version(conn) == "0005_radar_analyst_scheduler.sql"
         assert _read_fk_pragma(conn) == 1
@@ -491,6 +508,9 @@ def test_migration_0005_upgrades_populated_0004_db_preserving_rows_and_defaults(
 
         # Every existing row across all 8 tables is preserved verbatim.
         assert _read_table_counts(conn, tables) == expected_counts
+
+        # Apply latest migration so SourceRepository (with 0006 columns) loads cleanly.
+        run_migrations(conn, migrations_dir=DEFAULT_MIGRATIONS_DIR)
 
         for sid in ("src-1", "src-2"):
             loaded = SourceRepository.get(conn, sid)

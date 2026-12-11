@@ -74,17 +74,26 @@ def _validate_positive_finite(value: object, name: str) -> float:
 @functools.cache
 def _clean_skip_exception_types() -> tuple[type[BaseException], ...]:
     """Resolve exceptions that represent clean per-member skips during batch execution."""
-    from faren.sources.orchestrator import RunAlreadyInProgressError, SourceNotFoundError
+    from faren.sources.orchestrator import (
+        RunAlreadyInProgressError,
+        SourceNotFoundError,
+        SourceRepairInProgressError,
+    )
     from faren.sources.probation import SourceNotReadyError
 
-    return (RunAlreadyInProgressError, SourceNotReadyError, SourceNotFoundError)
+    return (
+        RunAlreadyInProgressError,
+        SourceNotReadyError,
+        SourceNotFoundError,
+        SourceRepairInProgressError,
+    )
 
 
 def _is_member_eligible(source: SourceRow, *, executor: ScheduledRunExecutor) -> bool:
     """Return True iff a Radar member source can be launched in a manual batch run."""
     if source.graduation_state == "exploring" or source.active_spec_version is None:
         return False
-    if source.health_state == "needs_attention":
+    if source.health_state in ("needs_attention", "confirmed_drift", "repairing"):
         return False
     return not executor.get_source_lock(source.source_id).locked()
 

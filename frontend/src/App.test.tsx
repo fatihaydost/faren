@@ -197,6 +197,8 @@ function makeDetail(overrides: Partial<SourceDetailDTO> = {}): SourceDetailDTO {
     last_error_message = null,
     latest_run_summary = null,
     latest_probation_failure = null,
+    repair_attempts_for_incident = 0,
+    latest_repair_attempt = null,
     ...summaryOverrides
   } = overrides;
   return {
@@ -207,6 +209,8 @@ function makeDetail(overrides: Partial<SourceDetailDTO> = {}): SourceDetailDTO {
     last_error_message,
     latest_run_summary,
     latest_probation_failure,
+    repair_attempts_for_incident,
+    latest_repair_attempt,
   };
 }
 
@@ -301,6 +305,11 @@ interface MockBackendHandlers {
     body: unknown,
     init: RequestInit | undefined,
   ) => Promise<Response> | Response;
+  onTriggerRepair?: (
+    sourceId: string,
+    body: unknown,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
   onDeleteSource?: (
     sourceId: string,
     init: RequestInit | undefined,
@@ -377,6 +386,7 @@ function createMockBackend(initial: {
     { items: AlertDTO[]; unread_count: number; next_cursor: string | null }
   >;
   feedback?: FeedbackDTO[];
+  llmConfigured?: boolean;
   handlers?: MockBackendHandlers;
 }): MockBackendHarness {
   let sources = [...initial.sources];
@@ -392,6 +402,7 @@ function createMockBackend(initial: {
   let alertsNextCursor: string | null = initial.alertsNextCursor ?? null;
   const alertsByCursor = initial.alertsByCursor ?? {};
   let feedbackItems = [...(initial.feedback ?? [])];
+  const llmConfigured = initial.llmConfigured ?? false;
   const handlers = initial.handlers ?? {};
   const eventSources: MockEventSource[] = [];
   const runRequests: Array<{ url: string; init: RequestInit | undefined }> = [];
@@ -424,6 +435,18 @@ function createMockBackend(initial: {
           : input.url;
     const parsed = new URL(rawUrl, "http://127.0.0.1:5173");
     const method = (init?.method ?? "GET").toUpperCase();
+
+    if (method === "GET" && parsed.pathname === "/api/health") {
+      return makeJsonResponse({
+        status: "ok",
+        version: "0.1.0",
+        db_journal_mode: "wal",
+        schema_version: "0006_repair_attempts",
+        dev_loopback_allow: [],
+        sandbox_image_pin_source: "none",
+        llm_configured: llmConfigured,
+      });
+    }
 
     if (method === "GET" && parsed.pathname === "/api/sources") {
       return makeJsonResponse(sources);
@@ -478,6 +501,17 @@ function createMockBackend(initial: {
         return handlers.onRebaseline(sourceId, parseJsonBody(init), init);
       }
       return makeJsonResponse({ detail: "onRebaseline not configured" }, 500);
+    }
+
+    const repairMatch = /^\/api\/sources\/([^/]+)\/repair$/.exec(
+      parsed.pathname,
+    );
+    if (method === "POST" && repairMatch !== null) {
+      const sourceId = decodeURIComponent(repairMatch[1] ?? "");
+      if (handlers.onTriggerRepair !== undefined) {
+        return handlers.onTriggerRepair(sourceId, parseJsonBody(init), init);
+      }
+      return makeJsonResponse({ detail: "onTriggerRepair not configured" }, 500);
     }
 
     const exploreSessionMatch =
@@ -4150,6 +4184,337 @@ describe("App M4a Slice 1 manual rebaseline integration (C9, m8)", () => {
   });
 });
 
+describe("App M4a Slice 2 self-healing live flow (C7, C8, m8, p6)", () => {
+  it("runs exhausted needs_attention -> Otomatik onarımı dene (202) -> confirmed_drift -> repairing (Deneme 1/2) -> post-repair probation (v2) -> healthy with zero jargon, and hides button when llm_configured=false", async () => {
+    const failedAttempt = {
+      attempt_id: "rpr_old",
+      from_spec_version: 1,
+      to_spec_version: null,
+      trigger_reason: "extract_error" as const,
+      attempt_number: 2,
+      status: "exhausted" as const,
+      shadow_overlap_score: 0.0,
+      shadow_fill_rate: 0.0,
+      shadow_record_count: 0,
+      model: "test/repair:free",
+      detail: "INTERNAL_TRACEBACK_MUST_NOT_LEAK",
+      llm_calls: 2,
+      total_tokens: 1800,
+      duration_ms: 950,
+      started_at: "2026-12-11T09:50:00Z",
+      finished_at: "2026-12-11T09:50:01Z",
+    };
+
+    const initialDetail = makeDetail({
+      source_id: "src_heal",
+      name: "Burs Portalı",
+      extractor_kind: "code",
+      active_spec_version: 1,
+      graduation_state: "scripted",
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 3,
+      repair_attempts_for_incident: 2,
+      latest_repair_attempt: failedAttempt,
+      last_error_message: "RAW_EXTRACTOR_CRASH_MUST_NOT_LEAK",
+      active_record_count: 1,
+    });
+    const initialSummary = makeSummary({
+      source_id: "src_heal",
+      name: "Burs Portalı",
+      extractor_kind: "code",
+      active_spec_version: 1,
+      graduation_state: "scripted",
+      health_state: "needs_attention",
+      is_stale: true,
+      consecutive_suspect_runs: 3,
+      active_record_count: 1,
+    });
+
+    const records = [makeRecord({ record_key: "SCH-2026-01" })];
+    const repairCalls: string[] = [];
+
+    const harness = createMockBackend({
+      llmConfigured: true,
+      sources: [initialSummary],
+      bySource: {
+        src_heal: {
+          detail: initialDetail,
+          records: {
+            source_id: "src_heal",
+            is_stale: true,
+            records,
+            total_count: 1,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_heal",
+            events: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+        },
+      },
+      handlers: {
+        onTriggerRepair: (sourceId) => {
+          repairCalls.push(sourceId);
+          const driftSummary = {
+            ...initialSummary,
+            health_state: "confirmed_drift" as const,
+          };
+          const driftDetail: SourceDetailDTO = {
+            ...initialDetail,
+            health_state: "confirmed_drift",
+            repair_attempts_for_incident: 0,
+            latest_repair_attempt: null,
+          };
+          harness.setSources([driftSummary]);
+          harness.setSourceState("src_heal", {
+            detail: driftDetail,
+            records: {
+              source_id: "src_heal",
+              is_stale: true,
+              records,
+              total_count: 1,
+              next_cursor: null,
+            },
+            events: {
+              source_id: "src_heal",
+              events: [],
+              total_count: 0,
+              next_cursor: null,
+            },
+          });
+          return makeJsonResponse(
+            {
+              source_id: sourceId,
+              health_state: "confirmed_drift",
+              from_spec_version: 1,
+              broken_bundle_id: "bnd_broken_1",
+              repair_attempts_today: 1,
+              max_daily_repair_attempts: 4,
+              queued_at: "2026-12-11T10:00:00Z",
+            },
+            202,
+          );
+        },
+      },
+    });
+
+    const { container, unmount } = render(<App />);
+
+    // 1. Exhausted needs_attention shows Turkish failure note + Otomatik onarımı dene, never raw detail
+    const repairBtn = await screen.findByRole("button", {
+      name: "Otomatik onarımı dene",
+    });
+    expect(container.textContent).toContain(
+      "Otomatik onarım denemeleri başarısız oldu",
+    );
+    expect(container.textContent).not.toContain("INTERNAL_TRACEBACK_MUST_NOT_LEAK");
+    expect(container.textContent).not.toContain("RAW_EXTRACTOR_CRASH_MUST_NOT_LEAK");
+
+    // 2. Click triggers POST /repair -> confirmed_drift banner + disables Şimdi kontrol et
+    fireEvent.click(repairBtn);
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="confirmed-drift"]'),
+      ).not.toBeNull();
+    });
+    expect(repairCalls).toEqual(["src_heal"]);
+    expect(
+      screen.getByRole("button", { name: "Şimdi kontrol et" }),
+    ).toBeDisabled();
+
+    // 3. repair.started SSE -> repairing banner (Deneme 1/2 + Onarım sürüyor… pill)
+    const repairingSummary = {
+      ...initialSummary,
+      health_state: "repairing" as const,
+    };
+    const repairingDetail: SourceDetailDTO = {
+      ...initialDetail,
+      health_state: "repairing",
+      repair_attempts_for_incident: 0,
+      latest_repair_attempt: {
+        ...failedAttempt,
+        attempt_id: "rpr_live_1",
+        attempt_number: 1,
+        trigger_reason: "manual",
+        status: "running",
+        finished_at: null,
+      },
+    };
+    harness.setSources([repairingSummary]);
+    harness.setSourceState("src_heal", {
+      detail: repairingDetail,
+      records: {
+        source_id: "src_heal",
+        is_stale: true,
+        records,
+        total_count: 1,
+        next_cursor: null,
+      },
+      events: {
+        source_id: "src_heal",
+        events: [],
+        total_count: 0,
+        next_cursor: null,
+      },
+    });
+    const es = harness.eventSources[0];
+    expect(es).toBeDefined();
+    act(() => {
+      es?.emitOpen();
+      es?.emitEvent({
+        v: 1,
+        event_id: "01JFA000000000000000000950",
+        ts: "2026-12-11T10:00:01Z",
+        radar_id: null,
+        source_id: "src_heal",
+        run_id: null,
+        type: "repair.started",
+        payload: {
+          attempt_id: "rpr_live_1",
+          attempt_number: 1,
+          from_spec_version: 1,
+          trigger_reason: "manual",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="repairing"]'),
+      ).not.toBeNull();
+    });
+    expect(container.querySelector('[data-banner="repairing"]')).toHaveTextContent(
+      "Deneme 1/2",
+    );
+    expect(
+      container.querySelector('[data-repair-pill="running"]'),
+    ).toHaveTextContent("Onarım sürüyor…");
+
+    // 4. repair.completed SSE -> post-repair probation banner (sürüm v2, zero duplicate banner)
+    const probationSummary = {
+      ...initialSummary,
+      active_spec_version: 2,
+      graduation_state: "probation" as const,
+      health_state: "probation" as const,
+      probation_verified_runs: 0,
+      probation_required_runs: 2,
+    };
+    const probationDetail: SourceDetailDTO = {
+      ...initialDetail,
+      active_spec_version: 2,
+      graduation_state: "probation",
+      health_state: "probation",
+      probation_verified_runs: 0,
+      probation_required_runs: 2,
+      repair_attempts_for_incident: 1,
+      latest_repair_attempt: {
+        ...failedAttempt,
+        attempt_id: "rpr_live_1",
+        to_spec_version: 2,
+        attempt_number: 1,
+        trigger_reason: "manual",
+        status: "succeeded",
+        shadow_overlap_score: 1.0,
+        shadow_fill_rate: 1.0,
+        shadow_record_count: 6,
+      },
+    };
+    harness.setSources([probationSummary]);
+    harness.setSourceState("src_heal", {
+      detail: probationDetail,
+      records: {
+        source_id: "src_heal",
+        is_stale: true,
+        records,
+        total_count: 1,
+        next_cursor: null,
+      },
+      events: {
+        source_id: "src_heal",
+        events: [],
+        total_count: 0,
+        next_cursor: null,
+      },
+    });
+    act(() => {
+      es?.emitEvent({
+        v: 1,
+        event_id: "01JFA000000000000000000951",
+        ts: "2026-12-11T10:00:08Z",
+        radar_id: null,
+        source_id: "src_heal",
+        run_id: null,
+        type: "repair.completed",
+        payload: {
+          attempt_id: "rpr_live_1",
+          attempt_number: 1,
+          from_spec_version: 1,
+          to_spec_version: 2,
+          status: "succeeded",
+          shadow_overlap_score: 1.0,
+          shadow_fill_rate: 1.0,
+          llm_calls: 1,
+          total_tokens: 900,
+          detail: "ok",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="repair-probation"]'),
+      ).not.toBeNull();
+    });
+    expect(
+      container.querySelector('[data-banner="repair-probation"]'),
+    ).toHaveTextContent("Çıkarıcı otomatik onarıldı (sürüm v2).");
+    expect(container.querySelector('[data-banner="probation"]')).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Şimdi kontrol et" }),
+    ).toBeEnabled();
+
+    // Zero inline style attributes and zero English jargon anywhere in rendered DOM
+    expect(container.querySelectorAll("[style]")).toHaveLength(0);
+    expect(container.textContent ?? "").not.toMatch(
+      /\b(repairer|health_canary|patch_ops_json|confirmed_drift|repairing|needs_attention|probation|canary)\b/i,
+    );
+
+    unmount();
+
+    // 5. When llm_configured=false, "Otomatik onarımı dene" is completely hidden (C8, m8)
+    createMockBackend({
+      llmConfigured: false,
+      sources: [initialSummary],
+      bySource: {
+        src_heal: {
+          detail: initialDetail,
+          records: {
+            source_id: "src_heal",
+            is_stale: true,
+            records,
+            total_count: 1,
+            next_cursor: null,
+          },
+          events: {
+            source_id: "src_heal",
+            events: [],
+            total_count: 0,
+            next_cursor: null,
+          },
+        },
+      },
+    });
+    render(<App />);
+    await screen.findByText(/Otomatik onarım denemeleri başarısız oldu/);
+    expect(
+      screen.queryByRole("button", { name: "Otomatik onarımı dene" }),
+    ).toBeNull();
+  });
+});
+
 describe("Static CSS & Component Hygiene Audit", () => {
   it("imports both tokens.css and app.css from main.tsx and verifies app.css has zero hex/rgb/hsl/font/CDN literals and required layout contracts", async () => {
     const { fs, path, srcDir } = await loadNodeModules();
@@ -4206,6 +4571,7 @@ describe("Static CSS & Component Hygiene Audit", () => {
     expect(css).toContain(".radar-create-panel");
     expect(css).toContain(".state-banner-inline-actions");
     expect(css).toContain(".state-banner-confirm");
+    expect(css).toContain(".repair-status-pill");
     expect(css).toContain(".feed-rebaseline-row");
     expect(css).toContain(".feed-kind--info");
     expect(css).toMatch(

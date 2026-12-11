@@ -184,6 +184,8 @@ function makeSourceDetail(
     last_error_message: null,
     latest_run_summary: null,
     latest_probation_failure: null,
+    repair_attempts_for_incident: 0,
+    latest_repair_attempt: null,
     ...overrides,
   };
 }
@@ -456,6 +458,19 @@ interface MockBackendState {
     sourceId: string,
     init: RequestInit | undefined,
   ) => Promise<Response> | Response;
+  repairHandler?: (
+    sourceId: string,
+    init: RequestInit | undefined,
+  ) => Promise<Response> | Response;
+  healthResponse?: {
+    status: "ok";
+    version: string;
+    db_journal_mode: string;
+    schema_version: string | null;
+    dev_loopback_allow: string[];
+    sandbox_image_pin_source: "env" | "file" | "none";
+    llm_configured: boolean;
+  };
   deleteHandler?: (
     sourceId: string,
     init: RequestInit | undefined,
@@ -474,6 +489,20 @@ function createRoutedFetch(state: MockBackendState) {
       const url = getRequestUrl(input);
       const method = (init?.method ?? "GET").toUpperCase();
       requests.push({ url, method, init });
+
+      if (url === "/api/health" && method === "GET") {
+        return makeJsonResponse(
+          state.healthResponse ?? {
+            status: "ok",
+            version: "0.1.0",
+            db_journal_mode: "wal",
+            schema_version: "0006_repair_attempts",
+            dev_loopback_allow: [],
+            sandbox_image_pin_source: "none",
+            llm_configured: false,
+          },
+        );
+      }
 
       if (url === "/api/sources" && method === "GET") {
         return makeJsonResponse(state.sources);
@@ -524,6 +553,15 @@ function createRoutedFetch(state: MockBackendState) {
           return makeJsonResponse({ detail: "Source not found" }, 404);
         }
         return makeJsonResponse(payload);
+      }
+
+      const repairMatch = /^\/api\/sources\/([^/?]+)\/repair$/.exec(url);
+      if (repairMatch !== null && method === "POST") {
+        const sourceId = decodeURIComponent(repairMatch[1] ?? "");
+        if (state.repairHandler !== undefined) {
+          return await state.repairHandler(sourceId, init);
+        }
+        return makeJsonResponse({ detail: "Not implemented" }, 500);
       }
 
       const reExploreMatch = /^\/api\/sources\/([^/?]+)\/re-explore$/.exec(url);
@@ -752,6 +790,7 @@ describe("useSourceMonitor", () => {
 
       expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
         "GET /api/sources",
+        "GET /api/health",
         "GET /api/sources/src_alpha",
         "GET /api/sources/src_alpha/records?status=all&limit=50",
         "GET /api/sources/src_alpha/change-events?limit=50",
@@ -766,7 +805,7 @@ describe("useSourceMonitor", () => {
       });
 
       expect(result.current.sseStatus).toBe("connected");
-      expect(requests).toHaveLength(4);
+      expect(requests).toHaveLength(5);
     });
 
     it("preserves initialSourceId when present in sources and falls back to first source when absent", async () => {
@@ -839,7 +878,7 @@ describe("useSourceMonitor", () => {
       expect(result.current.records).toEqual([]);
       expect(result.current.changeEvents).toEqual([]);
       expect(result.current.error).toBeNull();
-      expect(requests.map((r) => r.url)).toEqual(["/api/sources"]);
+      expect(requests.map((r) => r.url)).toEqual(["/api/sources", "/api/health"]);
     });
 
     it("surfaces initial fetch errors gracefully and clears isInitialLoading", async () => {
@@ -899,8 +938,8 @@ describe("useSourceMonitor", () => {
         es?.emitOpen();
       });
 
-      // Clear recorded initial hydration requests (4 requests)
-      expect(requests).toHaveLength(4);
+      // Clear recorded initial hydration requests (4 source requests + 1 /api/health probe)
+      expect(requests).toHaveLength(5);
       requests.length = 0;
 
       // Backend updates to v2 state for src_alpha
@@ -1340,6 +1379,7 @@ describe("useSourceMonitor", () => {
         "GET /api/sources/src_alpha",
         "GET /api/sources/src_alpha/records?status=all&limit=50",
         "GET /api/sources/src_alpha/change-events?limit=50",
+        "GET /api/health",
       ]);
       expect(result.current.records.map((r) => r.record_key)).toEqual([
         "ann-01",
@@ -4427,6 +4467,185 @@ describe("useSourceMonitor", () => {
         result.current.clearRebaselineFeedback();
       });
       expect(result.current.rebaselineError).toBeNull();
+    });
+  });
+
+  describe("M4a Slice 2 self-healing repair action, health probe, and repair SSE invalidation", () => {
+    it("hydrates llmConfigured from /api/health, triggers POST /repair 202, refreshes on repair.started/completed SSE, and localizes 400/409/503 errors", async () => {
+      const state = createTwoSourceBackend();
+      state.healthResponse = {
+        status: "ok",
+        version: "0.1.0",
+        db_journal_mode: "wal",
+        schema_version: "0006_repair_attempts",
+        dev_loopback_allow: [],
+        sandbox_image_pin_source: "none",
+        llm_configured: true,
+      };
+      state.sources[0] = makeSourceSummary({
+        source_id: "src_alpha",
+        extractor_kind: "code",
+        health_state: "needs_attention",
+        is_stale: true,
+      });
+      state.details["src_alpha"] = makeSourceDetail(state.sources[0]);
+
+      const repairResponses = [
+        makeJsonResponse(
+          {
+            source_id: "src_alpha",
+            health_state: "confirmed_drift",
+            from_spec_version: 1,
+            broken_bundle_id: "bnd_broken_1",
+            repair_attempts_today: 1,
+            max_daily_repair_attempts: 4,
+            queued_at: "2026-12-11T10:05:00Z",
+          },
+          202,
+        ),
+        makeJsonResponse(
+          { detail: "Builtin extractors cannot be automatically repaired" },
+          400,
+        ),
+        makeJsonResponse(
+          { detail: "Daily repair limit reached (4/4 repair attempts today)" },
+          409,
+        ),
+        makeJsonResponse(
+          { detail: "Automatic repair is unavailable because no LLM is configured" },
+          503,
+        ),
+      ];
+      let repairCall = 0;
+      state.repairHandler = () => {
+        const res = repairResponses[repairCall];
+        repairCall += 1;
+        return res ?? makeJsonResponse({ detail: "unexpected" }, 500);
+      };
+
+      const sseSources: MockEventSource[] = [];
+      const { fetchMock, requests } = createRoutedFetch(state);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useSourceMonitor({
+          eventSourceFactory: (url) => {
+            const es = new MockEventSource(url);
+            sseSources.push(es);
+            return es;
+          },
+        }),
+      );
+
+      await act(async () => {
+        await flushMicrotasks();
+      });
+
+      expect(result.current.llmConfigured).toBe(true);
+
+      // 1. Trigger manual repair -> 202 sets repairNotice and refreshes state
+      await act(async () => {
+        const started = await result.current.triggerRepairAction("src_alpha");
+        expect(started?.health_state).toBe("confirmed_drift");
+        await flushMicrotasks();
+      });
+      expect(result.current.isStartingRepair).toBe(false);
+      expect(result.current.repairError).toBeNull();
+      expect(result.current.repairNotice).toBe(
+        "Otomatik onarım sıraya alındı; sonuç canlı olarak güncellenecek.",
+      );
+
+      // 2. repair.started & repair.completed SSE trigger immediate refresh & clear repairNotice
+      requests.length = 0;
+      const es = sseSources[0];
+      expect(es).toBeDefined();
+      act(() => {
+        es?.emitOpen();
+        es?.emitSSE({
+          v: 1,
+          event_id: "01JFA000000000000000000910",
+          ts: "2026-12-11T10:05:01Z",
+          radar_id: null,
+          source_id: "src_alpha",
+          run_id: null,
+          type: "repair.started",
+          payload: {
+            attempt_id: "rpr_1",
+            attempt_number: 1,
+            from_spec_version: 1,
+            trigger_reason: "manual",
+          },
+        });
+      });
+      await act(async () => {
+        await flushMicrotasks();
+      });
+      expect(requests.some((r) => r.url === "/api/sources/src_alpha")).toBe(true);
+
+      requests.length = 0;
+      act(() => {
+        es?.emitSSE({
+          v: 1,
+          event_id: "01JFA000000000000000000911",
+          ts: "2026-12-11T10:05:06Z",
+          radar_id: null,
+          source_id: "src_alpha",
+          run_id: null,
+          type: "repair.completed",
+          payload: {
+            attempt_id: "rpr_1",
+            attempt_number: 1,
+            from_spec_version: 1,
+            to_spec_version: 2,
+            status: "succeeded",
+            shadow_overlap_score: 1.0,
+            shadow_fill_rate: 1.0,
+            llm_calls: 1,
+            total_tokens: 700,
+            detail: "ok",
+          },
+        });
+      });
+      await act(async () => {
+        await flushMicrotasks();
+      });
+      expect(result.current.repairNotice).toBeNull();
+      expect(requests.some((r) => r.url === "/api/sources/src_alpha")).toBe(true);
+
+      // 3. 400 / 409 daily cap / 503 no LLM map to calm Turkish repairError
+      const expectedErrors = [
+        "Yerleşik çıkarıcılar için otomatik onarım kullanılamaz.",
+        "Bu kaynak için günlük otomatik onarım sınırına ulaşıldı; yarın tekrar deneyebilir veya kaynağı yeniden inceleyebilirsiniz.",
+        "Dil modeli yapılandırılmadığı için otomatik onarım şu anda kullanılamıyor.",
+      ];
+      for (const expected of expectedErrors) {
+        await act(async () => {
+          const res = await result.current.triggerRepairAction("src_alpha");
+          expect(res).toBeNull();
+          await flushMicrotasks();
+        });
+        expect(result.current.repairError).toBe(expected);
+      }
+
+      // 4. triggerRun 409 during repairing shows repair-in-progress Turkish notice (not rebaseline copy)
+      state.runHandler = () =>
+        makeJsonResponse(
+          { detail: "Source 'src_alpha' is currently in 'repairing' state" },
+          409,
+        );
+      await act(async () => {
+        await result.current.triggerRun();
+        await flushMicrotasks();
+      });
+      expect(result.current.runNotice).toBe(
+        "Otomatik onarım sürerken bu işlem başlatılamaz; işlem tamamlanınca yeniden deneyin.",
+      );
+      expect(result.current.runNotice).not.toContain("başlangıç listesi");
+
+      act(() => {
+        result.current.clearRepairFeedback();
+      });
+      expect(result.current.repairError).toBeNull();
     });
   });
 });
