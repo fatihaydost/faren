@@ -312,8 +312,12 @@ export function AppShell({
   const addButtonRef = useRef<HTMLButtonElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const radarOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const pendingFocusIndexRef = useRef<number | null>(null);
-  const pendingFocusAddRef = useRef<boolean>(false);
+  const pendingFocusTargetRef = useRef<
+    | { readonly kind: "radar"; readonly index: number }
+    | { readonly kind: "source"; readonly index: number }
+    | { readonly kind: "add" }
+    | null
+  >(null);
 
   const resolvedView: AppShellView =
     activeView ?? (isCreatingSource ? "create-source" : "source");
@@ -354,8 +358,7 @@ export function AppShell({
   const connectionClassName = getConnectionClassName(sseStatus);
 
   const closeSwitcher = useCallback((restoreFocus: boolean): void => {
-    pendingFocusIndexRef.current = null;
-    pendingFocusAddRef.current = false;
+    pendingFocusTargetRef.current = null;
     setIsSwitcherOpen(false);
     if (restoreFocus) {
       switchButtonRef.current?.focus();
@@ -367,13 +370,16 @@ export function AppShell({
       return;
     }
 
-    if (pendingFocusIndexRef.current !== null) {
-      const targetIndex = pendingFocusIndexRef.current;
-      pendingFocusIndexRef.current = null;
-      optionRefs.current[targetIndex]?.focus();
-    } else if (pendingFocusAddRef.current) {
-      pendingFocusAddRef.current = false;
-      addButtonRef.current?.focus();
+    const pendingTarget = pendingFocusTargetRef.current;
+    if (pendingTarget !== null) {
+      pendingFocusTargetRef.current = null;
+      if (pendingTarget.kind === "radar") {
+        radarOptionRefs.current[pendingTarget.index]?.focus();
+      } else if (pendingTarget.kind === "source") {
+        optionRefs.current[pendingTarget.index]?.focus();
+      } else {
+        addButtonRef.current?.focus();
+      }
     }
 
     const handleKeyDown = (event: globalThis.KeyboardEvent): void => {
@@ -489,6 +495,31 @@ export function AppShell({
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
         return;
       }
+
+      const shouldFocusRadar =
+        radars.length > 0 &&
+        (resolvedView === "radar" || sources.length === 0);
+
+      if (shouldFocusRadar) {
+        event.preventDefault();
+        const activeIndex = radars.findIndex(
+          (radar) => radar.radar_id === selectedRadarId,
+        );
+        const targetIndex =
+          activeIndex >= 0
+            ? activeIndex
+            : event.key === "ArrowUp"
+              ? radars.length - 1
+              : 0;
+        if (isSwitcherOpen) {
+          radarOptionRefs.current[targetIndex]?.focus();
+          return;
+        }
+        pendingFocusTargetRef.current = { kind: "radar", index: targetIndex };
+        setIsSwitcherOpen(true);
+        return;
+      }
+
       if (sources.length === 0) {
         if (onStartCreate === undefined) {
           return;
@@ -498,10 +529,11 @@ export function AppShell({
           addButtonRef.current?.focus();
           return;
         }
-        pendingFocusAddRef.current = true;
+        pendingFocusTargetRef.current = { kind: "add" };
         setIsSwitcherOpen(true);
         return;
       }
+
       event.preventDefault();
       const activeIndex = sources.findIndex(
         (source) => source.source_id === selectedSourceId,
@@ -519,10 +551,18 @@ export function AppShell({
         }
         return;
       }
-      pendingFocusIndexRef.current = targetIndex;
+      pendingFocusTargetRef.current = { kind: "source", index: targetIndex };
       setIsSwitcherOpen(true);
     },
-    [isSwitcherOpen, sources, selectedSourceId, onStartCreate],
+    [
+      isSwitcherOpen,
+      radars,
+      resolvedView,
+      selectedRadarId,
+      sources,
+      selectedSourceId,
+      onStartCreate,
+    ],
   );
 
   const handleListboxKeyDown = useCallback(

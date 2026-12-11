@@ -299,6 +299,7 @@ interface MockBackendHandlers {
     sourceId: string,
     init: RequestInit | undefined,
   ) => Promise<Response> | Response;
+  onFetchRadars?: () => Promise<Response> | Response;
   onCreateRadar?: (
     body: unknown,
     init: RequestInit | undefined,
@@ -618,6 +619,9 @@ function createMockBackend(initial: {
     }
 
     if (method === "GET" && parsed.pathname === "/api/radars") {
+      if (handlers.onFetchRadars !== undefined) {
+        return handlers.onFetchRadars();
+      }
       return makeJsonResponse({ radars });
     }
 
@@ -3532,14 +3536,21 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
     )!;
     fireEvent.click(within(briefCard).getByRole("button", { name: "İlgili" }));
     await waitFor(() => {
-      expect(
-        within(briefCard).getByPlaceholderText("Kısa not (isteğe bağlı)…"),
-      ).toBeInTheDocument();
+      const noteInput = within(briefCard).getByPlaceholderText(
+        "Kısa not (isteğe bağlı)…",
+      );
+      expect(noteInput).toBeInTheDocument();
+      expect(noteInput).toBeEnabled();
     });
-    fireEvent.change(
-      within(briefCard).getByPlaceholderText("Kısa not (isteğe bağlı)…"),
-      { target: { value: "Mutlaka başvur" } },
+    // Flush passive FeedbackControls sync effect before typing a note
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const briefNoteInput = within(briefCard).getByPlaceholderText(
+      "Kısa not (isteğe bağlı)…",
     );
+    fireEvent.change(briefNoteInput, { target: { value: "Mutlaka başvur" } });
+    expect(briefNoteInput).toHaveValue("Mutlaka başvur");
     fireEvent.click(within(briefCard).getByRole("button", { name: "Kaydet" }));
     await waitFor(() => {
       expect(submittedFeedbacks).toContainEqual({
@@ -3589,6 +3600,266 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
     expect(container.querySelectorAll("[style]")).toHaveLength(0);
     expect(container.textContent ?? "").not.toMatch(FORBIDDEN_EN_JARGON_RE);
     expect(harness.eventSources).toHaveLength(1);
+  });
+
+  it("never flashes radar-missing empty state while post-delete refresh fetches are in flight", async () => {
+    const fixture = buildStandardV2Fixture();
+    const radarSummary: RadarSummaryDTO = {
+      radar_id: "rad_del",
+      name: "Silinecek Radar",
+      description: "Geçici radar",
+      status: "active",
+      enabled: true,
+      batch_running: false,
+      member_count: 1,
+      unread_alert_count: 0,
+      latest_brief_at: null,
+      latest_brief_headline: null,
+      created_at: T_V2,
+      updated_at: T_V2,
+    };
+    const radarDetail: RadarDetailDTO = {
+      ...radarSummary,
+      sources: [fixture.sources[0]!],
+      recent_briefs: [],
+    };
+
+    let deleteTriggered = false;
+    let resolveDeferredRadars: ((res: Response) => void) | null = null;
+    let resolveDeferredAlerts: ((res: Response) => void) | null = null;
+
+    const harness = createMockBackend({
+      ...fixture,
+      radars: [radarSummary],
+      byRadar: { rad_del: radarDetail },
+      handlers: {
+        onDeleteRadar: (radarId) => {
+          deleteTriggered = true;
+          harness.deleteRadarState(radarId);
+          return new Response(null, { status: 204 });
+        },
+        onFetchRadars: () => {
+          if (!deleteTriggered) {
+            return makeJsonResponse({ radars: [radarSummary] });
+          }
+          return new Promise<Response>((resolve) => {
+            resolveDeferredRadars = resolve;
+          });
+        },
+        onFetchAlerts: () => {
+          if (!deleteTriggered) {
+            return makeJsonResponse({
+              items: [],
+              unread_count: 0,
+              next_cursor: null,
+            });
+          }
+          return new Promise<Response>((resolve) => {
+            resolveDeferredAlerts = resolve;
+          });
+        },
+      },
+    });
+
+    const { container } = render(
+      <App invalidationDebounceMs={0} now={FIXED_NOW} />,
+    );
+
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    await waitFor(() => {
+      expect(
+        within(sidebar).getByRole("button", { name: /Silinecek Radar/ }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      within(sidebar).getByRole("button", { name: /Silinecek Radar/ }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Silinecek Radar" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Sil" }));
+    fireEvent.click(screen.getByRole("button", { name: "Radarı sil" }));
+
+    // While post-delete refresh promises are STILL unresolved, App must transition cleanly
+    // to source view and NEVER render data-empty="radar-missing"
+    await waitFor(() => {
+      expect(resolveDeferredRadars).not.toBeNull();
+      expect(resolveDeferredAlerts).not.toBeNull();
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-empty="radar-missing"]')).toBeNull();
+
+    // Resolve deferred post-delete refreshes cleanly
+    await act(async () => {
+      resolveDeferredRadars?.(makeJsonResponse({ radars: [] }));
+      resolveDeferredAlerts?.(
+        makeJsonResponse({ items: [], unread_count: 0, next_cursor: null }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[data-empty="radar-missing"]')).toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+    ).toBeInTheDocument();
+  });
+
+  it("clears stale feedbackError across Radar/Source navigation and resets Radar alerts filter when leaving Uyarılar", async () => {
+    const fixture = buildStandardV2Fixture();
+    const radarA: RadarSummaryDTO = {
+      radar_id: "rad_a",
+      name: "Burs Radarı",
+      description: "Burslar",
+      status: "active",
+      enabled: true,
+      batch_running: false,
+      member_count: 1,
+      unread_alert_count: 2,
+      latest_brief_at: T_V3,
+      latest_brief_headline: "Yeni burs",
+      created_at: T_V2,
+      updated_at: T_V3,
+    };
+    const radarB: RadarSummaryDTO = {
+      radar_id: "rad_b",
+      name: "Sessiz Radar",
+      description: "Uyarı yok",
+      status: "active",
+      enabled: true,
+      batch_running: false,
+      member_count: 1,
+      unread_alert_count: 0,
+      latest_brief_at: null,
+      latest_brief_headline: null,
+      created_at: T_V2,
+      updated_at: T_V2,
+    };
+    const briefA = makeBrief({ radar_id: "rad_a", source_id: "src_burs" });
+    const radarADetail: RadarDetailDTO = {
+      ...radarA,
+      sources: [{ ...fixture.sources[0]!, radar_id: "rad_a" }],
+      recent_briefs: [briefA],
+    };
+    const radarBDetail: RadarDetailDTO = {
+      ...radarB,
+      sources: [{ ...fixture.sources[1]!, radar_id: "rad_b" }],
+      recent_briefs: [],
+    };
+    const alertA1 = makeAlert({ alert_id: "alt_a1", radar_id: "rad_a" });
+    const alertA2 = makeAlert({
+      alert_id: "alt_a2",
+      radar_id: "rad_a",
+      title: "İkinci burs uyarısı",
+    });
+
+    createMockBackend({
+      ...fixture,
+      radars: [radarA, radarB],
+      byRadar: { rad_a: radarADetail, rad_b: radarBDetail },
+      briefs: [briefA],
+      alerts: [alertA1, alertA2],
+      handlers: {
+        onSubmitFeedback: () =>
+          makeJsonResponse({ detail: "Geri bildirim sunucu hatası" }, 500),
+      },
+    });
+
+    const { container } = render(
+      <App invalidationDebounceMs={0} now={FIXED_NOW} />,
+    );
+
+    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const topbar = container.querySelector<HTMLElement>("header.topbar")!;
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+      expect(
+        within(topbar).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
+      ).toBeInTheDocument();
+      expect(
+        container.querySelector('[data-brief-id="brf_01"]'),
+      ).not.toBeNull();
+    });
+
+    // 1. Trigger feedback error on Source -> navigate to Radar -> stale error must be cleared
+    const sourceBrief = container.querySelector<HTMLElement>(
+      '[data-brief-id="brf_01"]',
+    )!;
+    fireEvent.click(within(sourceBrief).getByRole("button", { name: "İlgili" }));
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="feedback-error"]'),
+      ).toHaveTextContent("Geri bildirim sunucu hatası");
+    });
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Burs Radarı/ }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs Radarı" }),
+      ).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-banner="radar-error"]')).toBeNull();
+
+    // 2. Trigger feedback error on Radar -> return to the SAME already-selected Source -> stale error must be cleared
+    const radarBrief = container.querySelector<HTMLElement>(
+      '[data-brief-id="brf_01"]',
+    )!;
+    fireEvent.click(within(radarBrief).getByRole("button", { name: "İlgili" }));
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-banner="radar-error"]'),
+      ).toHaveTextContent("Geri bildirim sunucu hatası");
+    });
+
+    fireEvent.click(
+      within(sidebar).getByRole("button", { name: /Burs duyuruları/ }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-banner="feedback-error"]')).toBeNull();
+
+    // 3. Open Uyarılar -> filter to Sessiz Radar (0 unread) -> close Uyarılar -> global badge restores 2 okunmamış
+    fireEvent.click(
+      within(topbar).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Web Uyarıları" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Radar filtresi"), {
+      target: { value: "rad_b" },
+    });
+    await waitFor(() => {
+      expect(
+        within(topbar).getByRole("button", { name: "Uyarılar" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Kapat" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+      expect(
+        within(topbar).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
+      ).toBeInTheDocument();
+      expect(
+        container.querySelector('[data-brief-id="brf_01"]'),
+      ).not.toBeNull();
+    });
   });
 });
 
@@ -3669,6 +3940,10 @@ describe("Static CSS & Component Hygiene Audit", () => {
     const mobileBlock = css.split(/@media\s*\(\s*max-width\s*:\s*720px\s*\)/)[1] ?? "";
     expect(mobileBlock).toMatch(/\.seg\s*\{[^}]*display\s*:\s*flex/);
     expect(mobileBlock).not.toMatch(/grid-template-columns\s*:\s*repeat\(3/);
+    // 5b. Mobile column feedback note input resets flex-basis so input stays compact (>= 44px, not 200px tall)
+    expect(mobileBlock).toMatch(
+      /\.feedback-note-input\s*\{[^}]*flex\s*:\s*0\s+0\s+auto/,
+    );
     // 6. Desktop table row accent bar uses ::before pseudo-element (avoids Chromium border-collapse inset shadow artifact)
     expect(css).toMatch(
       /\.tbl\s+tbody\s+tr\.row--new\s+td:first-child::before[\s\S]*background-color\s*:\s*var\(--mark\)/,

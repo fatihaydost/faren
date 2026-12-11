@@ -214,10 +214,32 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   const [filter, setFilter] = useState<RecordsFilterMode>("all");
   const [showBriefHistory, setShowBriefHistory] = useState(false);
 
+  const effectiveView: ActiveView =
+    activeView === "radar" && selectedRadarId === null ? "source" : activeView;
+
   const returnViewRef = useRef<"source" | "radar">("source");
+  const prevEffectiveViewRef = useRef<ActiveView>(effectiveView);
   const prevSelectedSourceIdRef = useRef<string | null>(selectedSourceId);
   const recordsTabRef = useRef<HTMLButtonElement | null>(null);
   const changesTabRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (activeView === "radar" && selectedRadarId === null) {
+      setActiveView("source");
+    }
+  }, [activeView, selectedRadarId]);
+
+  useEffect(() => {
+    const prevView = prevEffectiveViewRef.current;
+    prevEffectiveViewRef.current = effectiveView;
+    if (
+      prevView === "alerts" &&
+      effectiveView !== "alerts" &&
+      alertsRadarFilter !== null
+    ) {
+      setAlertsFilter({ radarId: null });
+    }
+  }, [effectiveView, alertsRadarFilter, setAlertsFilter]);
 
   useEffect(() => {
     const previousId = prevSelectedSourceIdRef.current;
@@ -235,7 +257,11 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   const handleSelectSource = useCallback(
     (sourceId: string): void => {
       const trimmed = sourceId.trim();
+      const returningFromOtherView = effectiveView !== "source";
       setActiveView("source");
+      if (returningFromOtherView) {
+        clearFeedbackError();
+      }
       if (trimmed.length > 0 && trimmed !== selectedSourceId) {
         setQuery("");
         setFilter("all");
@@ -246,7 +272,13 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       }
       selectSource(sourceId);
     },
-    [selectSource, selectedSourceId, clearFeedbackError, clearScheduleError],
+    [
+      effectiveView,
+      selectSource,
+      selectedSourceId,
+      clearFeedbackError,
+      clearScheduleError,
+    ],
   );
 
   const handleStartCreate = useCallback((): void => {
@@ -268,6 +300,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
 
   const handleSelectRadar = useCallback(
     (radarId: string): void => {
+      clearFeedbackError();
       setActiveView("radar");
       if (radarId === selectedRadarId) {
         void refreshRadarDetail();
@@ -275,17 +308,19 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
         selectRadar(radarId);
       }
     },
-    [selectRadar, selectedRadarId, refreshRadarDetail],
+    [clearFeedbackError, selectRadar, selectedRadarId, refreshRadarDetail],
   );
 
   const handleOpenCreateRadar = useCallback((): void => {
     returnViewRef.current =
-      activeView === "radar" && selectedRadarId !== null ? "radar" : "source";
+      effectiveView === "radar" && selectedRadarId !== null
+        ? "radar"
+        : "source";
     clearRadarActionError();
     clearRadarActionNotice();
     setActiveView("create-radar");
   }, [
-    activeView,
+    effectiveView,
     selectedRadarId,
     clearRadarActionError,
     clearRadarActionNotice,
@@ -323,7 +358,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   );
 
   const handleOpenAlerts = useCallback((): void => {
-    if (activeView === "alerts") {
+    if (effectiveView === "alerts") {
       setActiveView(
         returnViewRef.current === "radar" && selectedRadarId !== null
           ? "radar"
@@ -332,10 +367,12 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       return;
     }
     returnViewRef.current =
-      activeView === "radar" && selectedRadarId !== null ? "radar" : "source";
+      effectiveView === "radar" && selectedRadarId !== null
+        ? "radar"
+        : "source";
     setActiveView("alerts");
     void refreshAlerts();
-  }, [activeView, selectedRadarId, refreshAlerts]);
+  }, [effectiveView, selectedRadarId, refreshAlerts]);
 
   const handleCloseAlerts = useCallback((): void => {
     setActiveView(
@@ -581,7 +618,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   };
 
   const renderWorkspaceContent = () => {
-    if (activeView === "explore") {
+    if (effectiveView === "explore") {
       return (
         <>
           {renderFallbackBanners({ includeApiError: false })}
@@ -594,7 +631,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       );
     }
 
-    if (activeView === "create-radar") {
+    if (effectiveView === "create-radar") {
       return (
         <>
           {renderFallbackBanners({ includeApiError: false })}
@@ -610,7 +647,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       );
     }
 
-    if (activeView === "alerts") {
+    if (effectiveView === "alerts") {
       return (
         <>
           {renderFallbackBanners({ includeApiError: false })}
@@ -639,7 +676,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       );
     }
 
-    if (activeView === "radar") {
+    if (effectiveView === "radar") {
       if (radarDetail !== null) {
         return (
           <>
@@ -1071,7 +1108,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
   };
 
   const shellView: AppShellView =
-    activeView === "explore" ? "create-source" : activeView;
+    effectiveView === "explore" ? "create-source" : effectiveView;
 
   return (
     <AppShell
@@ -1079,7 +1116,7 @@ export function App({ now, ...monitorOptions }: AppProps = {}) {
       selectedSourceId={selectedSourceId}
       onSelectSource={handleSelectSource}
       sseStatus={sseStatus}
-      isCreatingSource={activeView === "explore"}
+      isCreatingSource={effectiveView === "explore"}
       onStartCreate={handleStartCreate}
       activeView={shellView}
       radars={radars}

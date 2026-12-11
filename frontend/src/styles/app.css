@@ -3897,7 +3897,11 @@
     align-items: stretch;
   }
 
-  .feedback-note-input,
+  .feedback-note-input {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
   .btn.quiet.feedback-note-save {
     width: 100%;
   }

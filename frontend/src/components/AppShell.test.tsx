@@ -1261,4 +1261,71 @@ describe("AppShell", () => {
     );
     expect(errBtn?.querySelector(".mt")).toHaveTextContent("Erişim hatası (2) · 3 kayıt");
   });
+
+  it("focuses Radar options via ArrowDown/ArrowUp on mobile switch button when viewing a Radar or when sources is empty", () => {
+    const radars: readonly RadarSummaryDTO[] = [
+      makeRadar({ radar_id: "rad_burs", name: "Burs Radarı" }),
+      makeRadar({ radar_id: "rad_hibe", name: "Hibe Radarı" }),
+    ];
+
+    const { container, rerender } = render(
+      <AppShell
+        sources={MULTI_SOURCES}
+        selectedSourceId="src_burs"
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+        activeView="radar"
+        radars={radars}
+        selectedRadarId="rad_hibe"
+        onSelectRadar={vi.fn()}
+        onOpenCreateRadar={vi.fn()}
+        onStartCreate={vi.fn()}
+      >
+        <div>Radar</div>
+      </AppShell>,
+    );
+
+    const switchBtn = container.querySelector<HTMLButtonElement>(".mbar button.switch")!;
+    fireEvent.keyDown(switchBtn, { key: "ArrowDown" });
+
+    const radarListbox = screen.getByRole("listbox", { name: "Radarlar" });
+    const radarOptions = within(radarListbox).getAllByRole("option");
+    expect(document.activeElement).toBe(radarOptions[1]);
+
+    // ArrowUp inside radar listbox moves focus to first radar option
+    fireEvent.keyDown(radarListbox, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(radarOptions[0]);
+
+    // ArrowDown on trigger while already open focuses active radar option again
+    switchBtn.focus();
+    fireEvent.keyDown(switchBtn, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(radarOptions[1]);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // When sources is empty but radars exist, ArrowUp opens switcher onto last radar option
+    rerender(
+      <AppShell
+        sources={[]}
+        selectedSourceId={null}
+        onSelectSource={vi.fn()}
+        sseStatus="connected"
+        activeView="source"
+        radars={radars}
+        selectedRadarId={null}
+        onSelectRadar={vi.fn()}
+        onOpenCreateRadar={vi.fn()}
+        onStartCreate={vi.fn()}
+      >
+        <div>Boş</div>
+      </AppShell>,
+    );
+
+    const emptySourcesSwitch = container.querySelector<HTMLButtonElement>(".mbar button.switch")!;
+    fireEvent.keyDown(emptySourcesSwitch, { key: "ArrowUp" });
+    const emptyRadarOptions = within(
+      screen.getByRole("listbox", { name: "Radarlar" }),
+    ).getAllByRole("option");
+    expect(document.activeElement).toBe(emptyRadarOptions[1]);
+  });
 });
