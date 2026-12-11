@@ -1342,12 +1342,61 @@ describe("createSSEConnection", () => {
 });
 
 describe("App SSE lifecycle integration", () => {
+  function countCallsForPath(
+    fetchMock: ReturnType<typeof vi.fn<typeof fetch>>,
+    pathname: string,
+  ): number {
+    return fetchMock.mock.calls.filter(([input]) => {
+      const rawUrl =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      return new URL(rawUrl, "http://127.0.0.1:5173").pathname === pathname;
+    }).length;
+  }
+
+  function createAppLifecycleFetchMock(
+    sourcesResponses: ReadonlyArray<() => Response>,
+  ): ReturnType<typeof vi.fn<typeof fetch>> {
+    let sourcesIndex = 0;
+    return vi.fn<typeof fetch>(async (input) => {
+      const rawUrl =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const parsed = new URL(rawUrl, "http://127.0.0.1:5173");
+      if (parsed.pathname === "/api/sources") {
+        const factory =
+          sourcesResponses[
+            Math.min(sourcesIndex, sourcesResponses.length - 1)
+          ];
+        sourcesIndex += 1;
+        return factory !== undefined ? factory() : makeJsonResponse([]);
+      }
+      if (parsed.pathname === "/api/radars") {
+        return makeJsonResponse({ radars: [] });
+      }
+      if (parsed.pathname === "/api/alerts") {
+        return makeJsonResponse({
+          items: [],
+          unread_count: 0,
+          next_cursor: null,
+        });
+      }
+      return makeJsonResponse({ detail: "Not found" }, 404);
+    });
+  }
+
   it("renders connecting/connected/disconnected SSE indicators and refreshes REST state on reconnect (C7)", async () => {
     const sources: MockEventSource[] = [];
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(makeJsonResponse([]))
-      .mockResolvedValueOnce(makeJsonResponse([]));
+    const fetchMock = createAppLifecycleFetchMock([
+      () => makeJsonResponse([]),
+      () => makeJsonResponse([]),
+    ]);
     vi.stubGlobal("fetch", fetchMock);
 
     class StubEventSource extends MockEventSource {
@@ -1366,7 +1415,9 @@ describe("App SSE lifecycle integration", () => {
     await waitFor(() => {
       expect(screen.getByText(/Henüz izlenen kaynak yok/i)).toBeInTheDocument();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(countCallsForPath(fetchMock, "/api/sources")).toBe(1);
+    expect(countCallsForPath(fetchMock, "/api/radars")).toBe(1);
+    expect(countCallsForPath(fetchMock, "/api/alerts")).toBe(1);
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/sources",
       expect.objectContaining({ cache: "no-store" }),
@@ -1388,7 +1439,7 @@ describe("App SSE lifecycle integration", () => {
     });
 
     expect(within(topbar).getByRole("status")).toHaveTextContent("Canlı");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(countCallsForPath(fetchMock, "/api/sources")).toBe(1);
 
     act(() => {
       sources[0]?.emitEvent(
@@ -1400,7 +1451,7 @@ describe("App SSE lifecycle integration", () => {
         ),
       );
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(countCallsForPath(fetchMock, "/api/sources")).toBe(1);
 
     // Stream errors out -> Bağlantı kesildi indicator + disconnect banner rendered
     act(() => {
@@ -1409,23 +1460,25 @@ describe("App SSE lifecycle integration", () => {
     expect(within(topbar).getByRole("status")).toHaveTextContent("Bağlantı kesildi");
     expect(screen.getByText(/Canlı güncelleme durdu\./)).toBeInTheDocument();
 
-    // Stream reconnects -> Canlı restored AND C7 full REST refresh runs
+    // Stream reconnects -> Canlı restored AND C7 full REST refresh runs for sources + radars + alerts
     act(() => {
       sources[0]?.emitOpen();
     });
     expect(within(topbar).getByRole("status")).toHaveTextContent("Canlı");
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(countCallsForPath(fetchMock, "/api/sources")).toBe(2);
+      expect(countCallsForPath(fetchMock, "/api/radars")).toBe(2);
+      expect(countCallsForPath(fetchMock, "/api/alerts")).toBe(2);
       expect(screen.queryByText(/Canlı güncelleme durdu\./)).not.toBeInTheDocument();
     });
   });
 
   it("closes EventSource and aborts in-flight fetch on unmount", () => {
     const sources: MockEventSource[] = [];
-    let capturedSignal: AbortSignal | null | undefined;
+    const capturedSignals: Array<AbortSignal | null | undefined> = [];
     const fetchMock = vi.fn<typeof fetch>((_input, init) => {
-      capturedSignal = init?.signal;
+      capturedSignals.push(init?.signal);
       return new Promise<Response>(() => {
         // Intentionally never resolves to simulate slow in-flight fetch on unmount
       });
@@ -1442,22 +1495,27 @@ describe("App SSE lifecycle integration", () => {
 
     const { unmount } = render(createElement(App));
     expect(sources).toHaveLength(1);
-    expect(capturedSignal?.aborted).toBe(false);
+    expect(capturedSignals.length).toBeGreaterThanOrEqual(1);
+    for (const signal of capturedSignals) {
+      expect(signal?.aborted).toBe(false);
+    }
 
     unmount();
 
     expect(sources[0]?.closed).toBe(true);
     expect(sources[0]?.listenerCount()).toBe(0);
-    expect(capturedSignal?.aborted).toBe(true);
+    for (const signal of capturedSignals) {
+      expect(signal?.aborted).toBe(true);
+    }
   });
 
   it("recovers automatically and refreshes REST state when EventSource closes during backend restart", async () => {
     vi.useFakeTimers();
     const sources: MockEventSource[] = [];
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(makeJsonResponse([]))
-      .mockResolvedValueOnce(makeJsonResponse([]));
+    const fetchMock = createAppLifecycleFetchMock([
+      () => makeJsonResponse([]),
+      () => makeJsonResponse([]),
+    ]);
     vi.stubGlobal("fetch", fetchMock);
 
     class StubEventSource extends MockEventSource {
@@ -1473,7 +1531,7 @@ describe("App SSE lifecycle integration", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(countCallsForPath(fetchMock, "/api/sources")).toBe(1);
 
     const topbar = screen.getByRole("banner");
     act(() => {
@@ -1503,15 +1561,17 @@ describe("App SSE lifecycle integration", () => {
     });
 
     expect(within(topbar).getByRole("status")).toHaveTextContent("Canlı");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(countCallsForPath(fetchMock, "/api/sources")).toBe(2);
+    expect(countCallsForPath(fetchMock, "/api/radars")).toBe(2);
+    expect(countCallsForPath(fetchMock, "/api/alerts")).toBe(2);
   });
 
   it("displays an error alert on failed /api/sources and clears it after reconnect refresh", async () => {
     const sources: MockEventSource[] = [];
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(makeJsonResponse({ detail: "Database is not initialized" }, 503))
-      .mockResolvedValueOnce(makeJsonResponse([]));
+    const fetchMock = createAppLifecycleFetchMock([
+      () => makeJsonResponse({ detail: "Database is not initialized" }, 503),
+      () => makeJsonResponse([]),
+    ]);
     vi.stubGlobal("fetch", fetchMock);
 
     class StubEventSource extends MockEventSource {
