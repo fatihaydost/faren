@@ -318,7 +318,7 @@ describe("fetchSources", () => {
       {
         ...minimalItem,
         extractor_kind: null,
-        fetch_tier: "static_http",
+        fetch_tier: null,
         probation_verified_runs: 0,
         probation_required_runs: 2,
         latest_explore_state: null,

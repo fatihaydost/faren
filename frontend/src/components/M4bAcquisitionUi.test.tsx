@@ -161,6 +161,40 @@ describe("M4b sourcesClient parsing and request wiring", () => {
     });
     expect(parsedSummary?.fetch_tier).toBe("pdf");
 
+    const parsedExploringSummary = parseSourceSummary({
+      source_id: "src_exploring",
+      name: "New Exploring Source",
+      seed_url: "https://example.org/portal",
+      active_spec_version: null,
+      extractor_kind: null,
+      fetch_tier: null,
+      graduation_state: "exploring",
+      health_state: "healthy",
+      is_stale: false,
+      baseline_established: false,
+      consecutive_suspect_runs: 0,
+      active_record_count: 0,
+    });
+    expect(parsedExploringSummary).not.toBeNull();
+    expect(parsedExploringSummary?.fetch_tier).toBeNull();
+
+    expect(
+      parseSourceSummary({
+        source_id: "src_bad_tier",
+        name: "Bad Tier",
+        seed_url: "https://example.org/bad",
+        active_spec_version: 1,
+        extractor_kind: "code",
+        fetch_tier: "not_a_tier",
+        graduation_state: "scripted",
+        health_state: "healthy",
+        is_stale: false,
+        baseline_established: true,
+        consecutive_suspect_runs: 0,
+        active_record_count: 1,
+      }),
+    ).toBeNull();
+
     const parsedCandidate = parseExploreCandidateSpecSummary({
       version: 1,
       record_schema: SAMPLE_SCHEMA,

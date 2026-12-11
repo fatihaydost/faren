@@ -846,8 +846,7 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
     rawActiveSpecVersion === undefined ? null : rawActiveSpecVersion;
   const extractorKind =
     rawExtractorKind === undefined ? null : rawExtractorKind;
-  const fetchTier =
-    rawFetchTier === undefined ? "static_http" : rawFetchTier;
+  const fetchTier = rawFetchTier === undefined ? null : rawFetchTier;
   const probationVerifiedRuns =
     rawProbationVerifiedRuns === undefined ? 0 : rawProbationVerifiedRuns;
   const probationRequiredRuns =
@@ -875,7 +874,7 @@ export function parseSourceSummary(raw: unknown): SourceSummaryDTO | null {
     !isNonBlankString(seedUrl) ||
     !isNullablePositiveSafeInt(activeSpecVersion) ||
     (extractorKind !== null && !isExtractorKind(extractorKind)) ||
-    !isFetchTier(fetchTier) ||
+    (fetchTier !== null && !isFetchTier(fetchTier)) ||
     !isGraduationState(graduationState) ||
     !isHealthState(healthState) ||
     typeof isStale !== "boolean" ||
