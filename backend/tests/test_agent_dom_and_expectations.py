@@ -1140,3 +1140,64 @@ def test_dom_parse_cache_populated_even_if_cancelled_immediately_after_parse(
     assert result.match_count == 1
     assert "Hello" in result.content
     assert "bad()" not in result.content
+
+
+def test_memorization_repair_mode_catches_short_record_keys_below_8_chars_without_false_rejecting_numeric_ids_in_selectors() -> (  # noqa: E501
+    None
+):
+    """D2 + p1: short keys (<8 chars) use exact literal match so numeric IDs never false-reject."""
+    from faren.agent import LiteralMemorizationError, check_literal_memorization
+
+    short_key_records: list[tuple[str, dict[str, Any]]] = [
+        ("1", {"id": "1", "title": "Graduate Robotics Fellowship"}),
+        ("2", {"id": "2", "title": "Clean Energy Research Grant"}),
+        ("12", {"id": "12", "title": "Computational Biology Award"}),
+        ("A7", {"id": "A7", "title": "Distributed Systems Grant"}),
+        ("99", {"id": "99", "title": "Quantum Photonics Fellowship"}),
+    ]
+
+    # Legitimate extractor using CSS selectors containing "1", "2", "12", "a7", "h2", "col-12"
+    # MUST NOT be false-rejected in repair mode (p1).
+    legit_code = """
+from bs4 import BeautifulSoup
+
+def extract(reader, log):
+    soup = BeautifulSoup(reader.read_text(reader.bundle.documents[0]), "lxml")
+    out = []
+    for row in soup.select("div.col-12 table#t1 tr.item-a7"):
+        h2 = row.select_one("h2")
+        code = row.get("data-id-99")
+        if h2 and code:
+            out.append({"id": code, "title": h2.get_text(strip=True)})
+    return out
+"""
+    report = check_literal_memorization(
+        legit_code,
+        short_key_records,
+        check_short_record_keys=True,
+    )
+    assert report.rejected is False
+    assert report.memorized_values == ()
+
+    # Cheating repairer hardcoding short record_key literals (even with dynamic titles) rejects.
+    cheat_short_keys = """
+from bs4 import BeautifulSoup
+
+def extract(reader, log):
+    soup = BeautifulSoup(reader.read_text(reader.bundle.documents[0]), "lxml")
+    titles = [el.get_text(strip=True) for el in soup.select("h2")]
+    hardcoded_ids = ["1", "2", "12", "A7", "99"]
+    return [{"id": k, "title": t} for k, t in zip(hardcoded_ids, titles)]
+"""
+    with pytest.raises(LiteralMemorizationError) as exc_info:
+        check_literal_memorization(
+            cheat_short_keys,
+            short_key_records,
+            check_short_record_keys=True,
+        )
+    assert exc_info.value.report.rejected is True
+    assert {"1", "2", "12", "a7", "99"}.issubset(set(exc_info.value.report.memorized_values))
+
+    # Default Explorer mode (check_short_record_keys=False) preserves existing >=8 char behavior.
+    default_report = check_literal_memorization(cheat_short_keys, short_key_records)
+    assert default_report.rejected is False

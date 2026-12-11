@@ -508,28 +508,51 @@ def check_literal_memorization(
     small_set_min_count: int = DEFAULT_SMALL_SET_MIN_COUNT,
     small_set_reject_matches: int = DEFAULT_SMALL_SET_REJECT_MATCHES,
     max_literal_chars: int = MAX_FOLDED_LITERAL_CHARS,
+    check_short_record_keys: bool = False,
 ) -> MemorizationReport:
-    """Reject extractor code whose folded AST literals contain memorized record values (C10, n5)."""
+    """Reject extractor code whose AST literals contain memorized record values (C10, D2, p1).
+
+    When ``check_short_record_keys=True`` (Repairer mode), all canonical ``record_key`` values
+    are checked regardless of length: keys with length ``< min_value_chars`` use **exact**
+    normalized literal equality (preventing false positives for short/numeric IDs like ``"1"``
+    or ``"12"`` inside CSS selectors such as ``"col-12"`` or ``"h2"``), while values of length
+    ``>= min_value_chars`` continue to use substring containment.
+    """
     min_chars = _require_int_at_least(min_value_chars, 1, "min_value_chars")
     ratio_limit = _require_ratio(max_memorized_ratio, "max_memorized_ratio")
     small_min = _require_int_at_least(small_set_min_count, 1, "small_set_min_count")
     small_reject = _require_int_at_least(small_set_reject_matches, 1, "small_set_reject_matches")
     literal_cap = _require_int_at_least(max_literal_chars, 1, "max_literal_chars")
+    if not isinstance(check_short_record_keys, bool):
+        raise TypeError(
+            f"check_short_record_keys must be a bool, got {type(check_short_record_keys).__name__}"
+        )
 
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         raise PatchSyntaxError(f"Extractor source could not be parsed: {exc}") from exc
 
-    distinct_values: set[str] = set()
-    for _canonical_key, record_data in validated_records:
+    long_values: set[str] = set()
+    short_key_values: set[str] = set()
+    all_key_values: set[str] = set()
+    for canonical_key, record_data in validated_records:
+        if check_short_record_keys and isinstance(canonical_key, str):
+            norm_key = _normalize_text(canonical_key)
+            if norm_key:
+                all_key_values.add(norm_key)
+                if len(norm_key) >= min_chars:
+                    long_values.add(norm_key)
+                else:
+                    short_key_values.add(norm_key)
         for value in record_data.values():
             if not isinstance(value, str):
                 continue
             normalized = _normalize_text(value)
             if len(normalized) >= min_chars:
-                distinct_values.add(normalized)
+                long_values.add(normalized)
 
+    distinct_values = long_values | short_key_values
     distinct_count = len(distinct_values)
     if distinct_count == 0:
         return MemorizationReport(
@@ -541,15 +564,19 @@ def check_literal_memorization(
 
     raw_literals = _collect_folded_literals(tree, max_literal_chars=literal_cap)
     unique_raw_literals = dict.fromkeys(raw_literals)
-    normalized_literals = tuple(
-        dict.fromkeys(
-            norm for lit in unique_raw_literals if len(norm := _normalize_text(lit)) >= min_chars
-        )
+    all_normalized_literals = frozenset(
+        norm for lit in unique_raw_literals if (norm := _normalize_text(lit))
+    )
+    long_normalized_literals = tuple(
+        dict.fromkeys(lit for lit in all_normalized_literals if len(lit) >= min_chars)
     )
 
-    memorized = tuple(
-        sorted(val for val in distinct_values if any(val in lit for lit in normalized_literals))
-    )
+    memorized_long = {
+        val for val in long_values if any(val in lit for lit in long_normalized_literals)
+    }
+    memorized_short_keys = {val for val in short_key_values if val in all_normalized_literals}
+    memorized_set = memorized_long | memorized_short_keys
+    memorized = tuple(sorted(memorized_set))
     memorized_count = len(memorized)
     memorized_ratio = memorized_count / distinct_count
 
@@ -557,6 +584,16 @@ def check_literal_memorization(
         rejected = memorized_ratio > ratio_limit
     else:
         rejected = memorized_count >= small_reject
+
+    # D2: in repair mode, also evaluate record_key memorization independently so extra dynamic
+    # fields cannot dilute a patch that hardcodes all record keys.
+    if not rejected and check_short_record_keys and all_key_values:
+        memorized_key_count = len(all_key_values & memorized_set)
+        key_count = len(all_key_values)
+        if key_count >= small_min:
+            rejected = (memorized_key_count / key_count) > ratio_limit
+        else:
+            rejected = memorized_key_count >= small_reject
 
     report = MemorizationReport(
         distinct_non_trivial_values=distinct_count,
@@ -567,7 +604,7 @@ def check_literal_memorization(
     if rejected:
         raise LiteralMemorizationError(
             f"Hardcoded/memorized record values detected in extractor source "
-            f"({memorized_count}/{distinct_count} distinct non-trivial values, "
+            f"({memorized_count}/{distinct_count} distinct values, "
             f"ratio={memorized_ratio:.2f}). Parse values dynamically from the snapshot "
             "instead of embedding them as literals.",
             report=report,
