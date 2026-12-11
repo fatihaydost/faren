@@ -246,3 +246,81 @@ Added before M2a execution (closing Fable plan review `A-R1`, `A-R2`, `A-R3` and
    - Every auxiliary `docker` CLI call (`image inspect`, `inspect`, `ps`, `kill`, `rm -f`) MUST carry a fixed host timeout (default `10s`) so a wedged Docker daemon never hangs app startup, `reap_orphans()`, or `finally` cleanup.
 3. **Unified Extractor ABI Pointer (supersedes §7 `read_snapshot/emit` wording):**
    - Per `ADR-002 Amendment 1` and `docs/spec/architecture.md` v1.4 §3.2, all runners (`BuiltinExtractorRunner`, `LocalTestRunner`, `DockerSandboxRunner`) share the single duck-typed `def extract(reader, log) -> list[dict]` entrypoint; the baked-in container harness (`/opt/faren/harness.py`) owns writing `/out/output.json` and `/out/logs.jsonl`.
+
+---
+
+## 9. Amendment 2 (M4b `faren-browser` Isolation, Minimal Seccomp & Dual Unix-Socket Host SSRF Proxy — 2026-12-11)
+
+Supersedes the *provisional* status of §6 based on empirical probes executed on `2026-12-11` (`Docker 29.10.1`, cgroup v2, `kernel.unprivileged_userns_clone=1`, `faren-browser:spike` Playwright / Chromium, `faren-sandbox:latest`; raw evidence in `probe_results.json` and `probe_c3_c5_results.json`).
+
+### 1. Empirical Probe Results
+
+| Probe | Configuration | Result |
+|---|---|---|
+| **A1** Default Docker seccomp + `chromium_sandbox=True` | `--network=none --cap-drop=ALL --security-opt=no-new-privileges --read-only --user 10001:10001 --pids-limit=256 --memory=1g --memory-swap=1g --cpus=1` | **FAIL** (`Chromium sandboxing failed!` — default Docker seccomp blocks `clone(CLONE_NEWUSER)`) |
+| **A2a** Tight custom seccomp (no `setns`/`pivot_root`/`chroot`, `socket()` restricted to `AF_UNIX/AF_INET/AF_INET6`) + `chromium_sandbox=True` | Same hardened flags + `--init` + `--security-opt seccomp=<tight-no-chroot.json>` | **FAIL** (proving Chromium's userns sandbox requires `chroot`) |
+| **A2b** Tight custom seccomp (Docker default base + **4 named additions: `clone`, `clone3`, `unshare`, `chroot`**; `setns` & `pivot_root` dropped; `socket()` arg0 restricted strictly to `AF_UNIX=1`, `AF_INET=2`, `AF_INET6=10`) + `chromium_sandbox=True` | Same hardened flags + `--init` + `--security-opt seccomp=<chrome-seccomp.json>` (NO `--privileged`, NO `CAP_SYS_ADMIN`) | **PASS** (`TIGHT_OK` JS evaluation with Chromium's internal user-namespace sandbox **enabled**; negative syscall checks verified `mount`, `ptrace`, `bpf`, `keyctl`, `io_uring_setup`, `userfaultfd`, and `socket(AF_NETLINK)` ALL fail with `EPERM` [`errno=1`]) |
+| **A3** Default Docker seccomp + `chromium_sandbox=False` | Same hardened flags **without** custom seccomp (Docker default seccomp applies) | **PASS** (`OK:4` in `0.622s`; retained strictly as explicit opt-in fallback for AppArmor-restricted kernels) |
+| **B1** Direct TCP egress from `faren-browser` (`--network=none`) | Direct socket tests to `1.1.1.1:80`, Docker bridge gateway `172.17.0.1:80`, host fixture `127.0.0.1:<spa_port>`, host forbidden `127.0.0.1:<forbidden_port>` | **PASS (100% blocked)**: `1.1.1.1` & `172.17.0.1` fail with `ENETUNREACH` (`errno 101`); host loopback ports fail with `ECONNREFUSED` (`errno 111`) |
+| **B2** Unix-socket Host SSRF Egress Proxy + `--proxy-bypass-list=<-loopback>` | Container-local `127.0.0.1:<ephemeral>` asyncio TCP→Unix forwarder to bind-mounted `/run/faren/egress.sock` backed by host `validate_and_resolve_url` + `FetchPolicy`; 3 fresh `BrowserContext` fetches + HTTPS `CONNECT` tunnel | **PASS**: JS SPA rendered (`SPA-1`, `SPA-2`), XHR `/api/items` captured (`200`, JSON body), HTTPS `CONNECT` (`TLS_CONNECT_OK`), steady fetch latency `0.576s`–`0.659s`. SSRF subresources (`169.254.169.254`, `10.0.0.1`, non-allowlisted `127.0.0.1:<forbidden>`) all blocked `403` at host proxy; forbidden server received **`0` requests** |
+| **B3** Reversed control channel (`C3`) + `0700` host confinement (ZERO container-writable host directories) | Host creates and listens on BOTH `egress.sock` and `control.sock` (`0666` single-file mounts) plus RO `token` (`0444`) inside a `0700` host dir; container connects OUT to `/run/faren/control.sock` and authenticates with `{"op": "hello", "token": ...}` | **PASS** (`REV_CTRL_OK`, `hello_token_ok=True`, `pong_ok=True`; zero writable host directories, eliminating host symlink-replacement and disk-fill attacks) |
+| **C** Sandboxed PDF extraction (`pdfplumber` + `pypdfium2`) | Existing `faren-sandbox:latest` (`--network=none --cap-drop=ALL --read-only --user 10001:10001 --memory=512m --pids-limit=64`) on minimal PDF fixture | **PASS**: both `pdfplumber` and `pypdfium2` extracted exact text in `0.003s` |
+
+### 2. Locked M4b `faren-browser` Architecture (`--network=none` + Reversed Dual Unix Sockets)
+
+Because `--network=none` removes the Docker bridge and gateway IP completely, `faren-browser` **replaces** the provisional §6 `--internal` Docker network design with a strictly stronger zero-network architecture:
+
+1. **Zero IP interfaces (`--network=none`) & Zombie Reaping (`--init`):** No Docker bridge, no gateway IP, no host `0.0.0.0` service reachability, no UDP/53 DNS exfiltration, no iptables/root setup, and no leaked Docker networks on crash. `--init` runs Docker's tiny init process as PID 1 to reap Chromium subprocess zombies.
+2. **Host SSRF Egress Proxy over Unix Domain Socket (`/run/faren/egress.sock`):**
+   - The host runs `HostSSRFEgressProxy` listening exclusively on `<browser_run_dir>/egress.sock` (`0666` inside `0700` `<browser_run_dir>`, bind-mounted as a single file to `/run/faren/egress.sock`).
+   - Inside the container, the baked-in daemon runs a tiny loopback-only (`127.0.0.1:<ephemeral>`) TCP→Unix-socket forwarder and launches Chromium with `--proxy-server=http://127.0.0.1:<ephemeral>` and `--proxy-bypass-list=<-loopback>` (so even `dev_loopback_allow` fixture URLs route through the Host SSRF Proxy).
+   - **Mandatory Proxy Enforcement (`C6`):**
+     - Every HTTP request and HTTPS `CONNECT` request is validated by Faren's `validate_and_resolve_url` + `FetchPolicy` (DNS-first resolution, all IPs checked against `classify_ip_blocked`, pinned IP connection, `Host` header normalization, smuggling/oversized-header rejection).
+     - **Port Policy:** `CONNECT` permits **port `443`** ONLY (plus exact `(ip, port)` pairs in `policy.dev_loopback_allow`); plain HTTP permits **port `80`** ONLY (plus exact `(ip, port)` pairs in `policy.dev_loopback_allow`).
+     - **Mandatory Per-Fetch Budgets:** Under `asyncio.Semaphore(1)`, every fetch resets mandatory host-enforced budgets: **`max_requests_per_fetch = 200`** AND **`max_bytes_per_fetch = 30 MiB`** (counting request uploads + HTTP responses + bidirectional `CONNECT` tunnel bytes combined), plus per-request cap (`policy.max_response_bytes = 10 MiB`), per-tunnel cap (`25 MiB`), `max_connections = 64`, and idle/total timeouts (`30s` / `60s`).
+     - **Socket Inode Rule:** Because `egress.sock` and `control.sock` are single-file bind mounts, if either host socket is ever recreated/rebound, `BrowserFetcher` MUST stop and recreate the `faren-browser` container so no mount ever references a stale unlinked inode.
+3. **Reversed Tokenized Control Channel over Unix Domain Socket (`/run/faren/control.sock`, `C3`):**
+   - The host creates and listens on `<browser_run_dir>/control.sock` (`0666` single-file bind mount inside `0700` `<browser_run_dir>`) — leaving **ZERO container-writable directories on the host** (preventing symlink-replacement to host sockets and host disk exhaustion).
+   - The container daemon connects OUT to `/run/faren/control.sock` at boot and sends a framed handshake `{"op": "hello", "token": "<token>"}` reading the per-boot 256-bit random token from `/run/faren/token` (RO file mount inside `0700` host parent — never in CLI argv or container env). The host validates the token with `hmac.compare_digest` before sending any fetch command.
+   - Because Chromium's HTTP/WS stack cannot connect to Unix sockets, rendered pages cannot reach the control channel even without the token.
+   - **Untrusted Control Response Bounds:** The host enforces a strict **`16 MiB` maximum control response frame size** and validates every daemon reply with strict Pydantic v2 (`extra="forbid"`) schemas before decoding or persisting any payload.
+4. **Minimal Seccomp Profile, Trade-Off Disclosure & Fallback Policy (`C4`, `C5`, `D1`):**
+   - **Default (`browser_sandbox_mode = "sandboxed"`):** Passes `--security-opt seccomp=<bundled chrome-seccomp.json>` and runs Chromium with **`chromium_sandbox=True`**. `chrome-seccomp.json` is derived strictly from Docker's default seccomp allowlist plus **4 empirically required named additions** for Chromium's unprivileged user-namespace sandbox (`clone`, `clone3`, `unshare`, `chroot` — `setns` and `pivot_root` proved unnecessary and excluded), while restricting `socket()` arg0 strictly to `AF_UNIX (1)`, `AF_INET (2)`, and `AF_INET6 (10)` (blocking `AF_NETLINK` and `AF_PACKET` even inside the nested user namespace, neutralizing netfilter attack surface). *Accepted residual trade-off:* unprivileged user namespaces still expose standard Linux userns kernel code; we accept this trade-off specifically to retain Chromium's multi-process renderer sandbox, mitigated by `--network=none`, `--cap-drop=ALL`, `--no-new-privileges`, `--read-only`, UID `10001`, and `AF_NETLINK` denial.
+   - **Explicit Opt-In Fallback (`browser_sandbox_mode = "no_sandbox_fallback"`):** On kernels/AppArmor profiles (such as Ubuntu 24.04 with `kernel.apparmor_restrict_unprivileged_userns=1`) where unprivileged userns remains blocked despite custom seccomp, fallback to `chromium_sandbox=False` is permitted **only** when explicitly enabled via `FAREN_BROWSER_ALLOW_NO_SANDBOX=1` (never silently degraded). When active, **`--security-opt seccomp=...` is OMITTED so Docker's strictly tighter default seccomp profile applies (`C4`)**, a `WARNING` is logged at startup, and `GET /api/health` surfaces `browser_sandbox_mode: "no_sandbox_fallback"` (`D1`).
+5. **BrowserContext Hardening (`D2`), Lifecycle & Instance-Scoped Orphan Reaping:**
+   - Every fetch runs in a fresh ephemeral `BrowserContext` (`try/finally` closed) with: `accept_downloads=False`, `permissions=[]`, `service_workers="block"`, resource routing aborting `image`/`media`/`font`, and strict top-level navigation validation rejecting non-`http://`/`https://` schemes (`file:`, `chrome:`, `data:`, `javascript:`).
+   - Dedicated locked-inputs image `backend/faren/browser/image/Dockerfile` built via `uv run faren browser build`, persisting its immutable `sha256:...` Image ID to `browser_image_id` (or `FAREN_BROWSER_IMAGE_DIGEST`) and always launched by verified Image ID with `--pull=never`.
+   - Labels: `--label faren.browser=1 --label faren.browser.instance=<sha256(resolved_browser_run_base_dir)[:12]>`.
+   - Global `asyncio.Semaphore(1)`, auto-recycle Chromium/container every `25` pages (configurable), and transparent restart on crash/timeout/OOM.
+
+### 3. Mandatory Runtime Flag Sets (`faren-browser`)
+
+**Default Sandboxed Mode (`chromium_sandbox=True`, custom minimal seccomp):**
+```text
+docker run -d
+  --init
+  --pull=never
+  --name faren-br-<boot_id>
+  --label faren.browser=1
+  --label faren.browser.instance=<instance_id>
+  --log-driver=none
+  --network=none
+  --cap-drop=ALL
+  --security-opt=no-new-privileges
+  --security-opt=seccomp=<chrome-seccomp.json>
+  --read-only
+  --tmpfs /tmp:rw,nosuid,size=128m
+  --shm-size=256m
+  --user 10001:10001
+  --memory=1g
+  --memory-swap=1g
+  --cpus=1
+  --pids-limit=256
+  -v <browser_run_dir>/egress.sock:/run/faren/egress.sock
+  -v <browser_run_dir>/control.sock:/run/faren/control.sock
+  -v <browser_run_dir>/token:/run/faren/token:ro
+  <verified_browser_image_id>
+```
+
+**Explicit Fallback Mode (`FAREN_BROWSER_ALLOW_NO_SANDBOX=1` — Docker default seccomp, NO custom seccomp):**
+Identical to above EXCEPT `--security-opt=seccomp=<chrome-seccomp.json>` is **omitted** (Docker's default seccomp applies) and `-e FAREN_BROWSER_NO_SANDBOX=1` is passed so the daemon launches Chromium with `chromium_sandbox=False`.
