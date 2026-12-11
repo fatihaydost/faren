@@ -1,6 +1,6 @@
 # M4b Acquisition Tiers — Implementation Plan
 
-- **Worktree / Branch:** `/home/zuko/Projects/faren-m4b` (`m4b/acquisition-tiers`, branched from `main` @ `858c88c`)
+- **Branch:** `m4b/acquisition-tiers` (branched from `main` @ `858c88c`)
 - **Spec / ADR:** `docs/spec/architecture.md` (`Approved v1.8`), `docs/adr/001-docker-sandbox-transport.md` (`Amendment 2`), `docs/design/M4b-acquisition-tiers.md`
 - **Status:** Locked (`APPROVE` by Fable 5.2 regate; `C1`–`C7`, `D1`–`D6`, `m1`–`m6`, `n1`–`n5` applied)
 - **Standing Rules:** Strict TDD (RED → GREEN), `0 skipped` tests, `ruff check` / `ruff format --check` / `mypy --strict`, `tsc --noEmit` / `vitest` / `vite build`, OpenAPI/TS zero-drift, real-browser verification (`TR` + `EN`), `L3 Docker Security` 4/4 CI green, refresh `docs/screenshots/` + `README.md` before closing milestone.
@@ -218,7 +218,7 @@
 ### Task 12 [Wave 3 — `faren-m4b`]: Real Browser Audit (`TR` + `EN`), README/Screenshot Refresh (`D6`), Fable & Opus Reviews
 - Brave CDP (`1440×900` & `360×800`, Light/Dark, `TR` & `EN`) + Firefox hydrated verification (`0` console errors, `0` external URLs, `0` overflow, `0` controls `<44px`, `0` jargon/Turkish leaks).
 - Refresh `docs/screenshots/` and `README.md` (marking `M4b` Complete, adding `uv run faren browser build` prerequisite note ~1 GB per `D6`, and showcasing multi-tier acquisition).
-- Full local gates (`0 skipped`), parallel Fable 5.2 final review + Opus 5.5 `impl-validator` + CI `4/4` green → `--no-ff` merge to `main` → update `STATUS.md` & `zukoOS`.
+- Full local gates (`0 skipped`), parallel Fable 5.2 final review + Opus 5.5 `impl-validator` + CI `4/4` green → `--no-ff` merge to `main` → update `STATUS.md`.
 
 ---
 
