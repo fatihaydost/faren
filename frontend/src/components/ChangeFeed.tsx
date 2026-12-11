@@ -5,7 +5,8 @@ import type {
   FeedbackDTO,
 } from "../api/sourcesClient";
 import { makeFeedbackKey } from "../hooks/useRadarsAndAlerts";
-import { formatFieldValue, formatTimestampTr } from "../lib/format";
+import { tx, useLocale, type Locale } from "../i18n";
+import { formatCount, formatFieldValue, formatTimestampTr } from "../lib/format";
 import {
   DEFAULT_SUSPECT_ESCALATION_THRESHOLD,
   deriveTableColumns,
@@ -70,20 +71,18 @@ interface ChangeFeedFeedbackContext {
 
 const MAX_INCIDENT_DETAIL_LENGTH = 240;
 
-const TR_COUNT_FORMATTER = new Intl.NumberFormat("tr-TR", {
-  maximumFractionDigits: 0,
-});
-
-function formatCountTr(count: number): string {
-  return TR_COUNT_FORMATTER.format(count);
-}
-
-function formatRunHeadingTimestamp(isoTimestamp: string, now?: Date): string {
-  const formatted = formatTimestampTr(isoTimestamp, now);
+function formatRunHeadingTimestamp(
+  isoTimestamp: string,
+  now?: Date,
+  locale?: Locale,
+): string {
+  const formatted = formatTimestampTr(isoTimestamp, now, locale);
   if (formatted.length === 0) {
     return formatted;
   }
-  const firstChar = formatted.charAt(0).toLocaleUpperCase("tr-TR");
+  const firstChar = formatted
+    .charAt(0)
+    .toLocaleUpperCase(locale === "en" ? "en-US" : "tr-TR");
   return `${firstChar}${formatted.slice(1)}`;
 }
 
@@ -134,6 +133,7 @@ function getEventRecordTitle(
   event: ChangeEventDTO,
   titleField: FieldDef | null,
   recordsByKey: ReadonlyMap<string, RecordDTO>,
+  locale: Locale,
 ): string {
   const recordKey =
     typeof event.record_key === "string" && event.record_key.trim().length > 0
@@ -159,7 +159,7 @@ function getEventRecordTitle(
     }
     return matchedRecord !== undefined
       ? getRecordTitle(matchedRecord, titleField)
-      : (recordKey ?? "Kayıt");
+      : (recordKey ?? tx("Kayıt", "Record", locale));
   }
 
   const fromAfter = extractTitleFromData(event.after, titleField);
@@ -173,27 +173,32 @@ function getEventRecordTitle(
   if (matchedRecord !== undefined) {
     return getRecordTitle(matchedRecord, titleField);
   }
-  return recordKey ?? "Kayıt";
+  return recordKey ?? tx("Kayıt", "Record", locale);
 }
 
-function getGroupMetaLabel(group: RunEventGroup): string {
+function getGroupMetaLabel(group: RunEventGroup, locale: Locale): string {
   if (group.events.length === 1) {
     const onlyEvent = group.events[0];
     if (onlyEvent?.kind === "bulk_summary") {
-      return "Toplu yenileme";
+      return tx("Toplu yenileme", "Bulk refresh", locale);
     }
     if (onlyEvent?.kind === "incident") {
       return getIncidentReason(onlyEvent) === "manual_rebaseline"
-        ? "Başlangıç yenileme"
-        : "Olay";
+        ? tx("Başlangıç yenileme", "Baseline refresh", locale)
+        : tx("Olay", "Incident", locale);
     }
   }
-  return `${formatCountTr(group.events.length)} değişiklik`;
+  if (locale === "en") {
+    const count = formatCount(group.events.length, locale);
+    return group.events.length === 1 ? `${count} change` : `${count} changes`;
+  }
+  return `${formatCount(group.events.length, locale)} değişiklik`;
 }
 
 function renderNewEventFields(
   event: ChangeEventDTO,
   columns: DerivedTableColumns,
+  locale: Locale,
 ): ReactNode | null {
   const data = event.after;
   if (data === null || data === undefined || columns.columns.length === 0) {
@@ -212,7 +217,7 @@ function renderNewEventFields(
     if (rawValue === null || rawValue === undefined) {
       continue;
     }
-    const formatted = formatFieldValue(rawValue, column.field);
+    const formatted = formatFieldValue(rawValue, column.field, locale);
     if (formatted === "—") {
       continue;
     }
@@ -250,6 +255,7 @@ function renderNewEventFields(
 function renderChangedFieldDiffs(
   event: ChangeEventDTO,
   schemaFieldMap: ReadonlyMap<string, FieldDef>,
+  locale: Locale,
 ): ReactNode {
   const seen = new Set<string>();
   const fieldsToRender: string[] = [];
@@ -267,7 +273,11 @@ function renderChangedFieldDiffs(
   }
 
   if (fieldsToRender.length === 0) {
-    return <p className="feed-note">Kayıt güncellendi</p>;
+    return (
+      <p className="feed-note">
+        {tx("Kayıt güncellendi", "Record updated", locale)}
+      </p>
+    );
   }
 
   return (
@@ -279,7 +289,7 @@ function renderChangedFieldDiffs(
           required: false,
           track_changes: true,
         };
-        const label = getFieldLabel(fieldDef);
+        const label = getFieldLabel(fieldDef, locale);
         const isTabular =
           fieldDef.type === "int" ||
           fieldDef.type === "float" ||
@@ -287,6 +297,7 @@ function renderChangedFieldDiffs(
         const afterFormatted = formatFieldValue(
           event.after?.[fieldName],
           fieldDef,
+          locale,
         );
 
         if (event.before === null || event.before === undefined) {
@@ -307,6 +318,7 @@ function renderChangedFieldDiffs(
         const beforeFormatted = formatFieldValue(
           event.before[fieldName],
           fieldDef,
+          locale,
         );
 
         return (
@@ -336,9 +348,15 @@ function renderRecordEvent(
   schemaFieldMap: ReadonlyMap<string, FieldDef>,
   recordsByKey: ReadonlyMap<string, RecordDTO>,
   feedbackContext: ChangeFeedFeedbackContext | null,
+  locale: Locale,
   now?: Date,
 ): ReactNode {
-  const title = getEventRecordTitle(event, columns.titleField, recordsByKey);
+  const title = getEventRecordTitle(
+    event,
+    columns.titleField,
+    recordsByKey,
+    locale,
+  );
   const rawRecordKey =
     typeof event.record_key === "string" && event.record_key.trim().length > 0
       ? event.record_key
@@ -354,19 +372,19 @@ function renderRecordEvent(
   switch (event.kind) {
     case "new":
       kindGlyph = <span className="diff-dot" aria-hidden="true" />;
-      kindLabel = "Yeni";
+      kindLabel = tx("Yeni", "New", locale);
       kindClass = "feed-kind feed-kind--new";
       itemModifier = "feed-item--new";
       break;
     case "changed":
       kindGlyph = <ArrowRightIcon />;
-      kindLabel = "Değişti";
+      kindLabel = tx("Değişti", "Changed", locale);
       kindClass = "feed-kind feed-kind--changed";
       itemModifier = "feed-item--changed";
       break;
     case "gone":
       kindGlyph = <MinusCircleIcon />;
-      kindLabel = "Kalktı";
+      kindLabel = tx("Kalktı", "Removed", locale);
       kindClass = "feed-kind feed-kind--gone";
       itemModifier = "feed-item--gone";
       break;
@@ -375,7 +393,7 @@ function renderRecordEvent(
   }
 
   const newEventFields =
-    event.kind === "new" ? renderNewEventFields(event, columns) : null;
+    event.kind === "new" ? renderNewEventFields(event, columns, locale) : null;
 
   return (
     <li
@@ -416,7 +434,7 @@ function renderRecordEvent(
                   <span className="feed-key num">{recordKey}</span>
                 </div>
               ) : null}
-              {renderChangedFieldDiffs(event, schemaFieldMap)}
+              {renderChangedFieldDiffs(event, schemaFieldMap, locale)}
             </>
           ) : null}
 
@@ -425,7 +443,9 @@ function renderRecordEvent(
               {showRecordKey ? (
                 <span className="feed-key num">{recordKey}</span>
               ) : null}
-              <span className="feed-note">Sayfada artık yok</span>
+              <span className="feed-note">
+                {tx("Sayfada artık yok", "No longer on the page", locale)}
+              </span>
             </div>
           ) : null}
 
@@ -451,7 +471,7 @@ function renderRecordEvent(
         </div>
 
         <time className="feed-time num" dateTime={event.created_at}>
-          {formatTimestampTr(event.created_at, now)}
+          {formatTimestampTr(event.created_at, now, locale)}
         </time>
       </div>
     </li>
@@ -461,17 +481,30 @@ function renderRecordEvent(
 function renderBulkSummaryEvent(
   event: ChangeEventDTO,
   onOpenRecords: () => void,
+  locale: Locale,
   now?: Date,
 ): ReactNode {
   const counts = parseBulkSummaryCounts(event);
-  const parts = [
-    `${formatCountTr(counts.goneCount)} kayıt kalktı`,
-    `${formatCountTr(counts.newCount)} yeni kayıt geldi`,
-  ];
-  if (counts.changedCount > 0) {
-    parts.push(`${formatCountTr(counts.changedCount)} kayıt değişti`);
+  let summaryLine: string;
+  if (locale === "en") {
+    const parts = [
+      `${formatCount(counts.goneCount, locale)} removed`,
+      `${formatCount(counts.newCount, locale)} added`,
+    ];
+    if (counts.changedCount > 0) {
+      parts.push(`${formatCount(counts.changedCount, locale)} updated`);
+    }
+    summaryLine = `${parts.join(", ")}. Reported as a single change.`;
+  } else {
+    const parts = [
+      `${formatCount(counts.goneCount, locale)} kayıt kalktı`,
+      `${formatCount(counts.newCount, locale)} yeni kayıt geldi`,
+    ];
+    if (counts.changedCount > 0) {
+      parts.push(`${formatCount(counts.changedCount, locale)} kayıt değişti`);
+    }
+    summaryLine = `${parts.join(", ")}. Tek değişiklik olarak bildirildi.`;
   }
-  const summaryLine = `${parts.join(", ")}. Tek değişiklik olarak bildirildi.`;
 
   return (
     <li
@@ -483,14 +516,16 @@ function renderBulkSummaryEvent(
       <div className="feed-bulk-card">
         <span className="feed-kind feed-kind--bulk">
           <LayersIcon />
-          <span>Toplu</span>
+          <span>{tx("Toplu", "Bulk", locale)}</span>
         </span>
 
         <div className="feed-body">
-          <strong className="feed-title">Dönem listesi yenilendi</strong>
+          <strong className="feed-title">
+            {tx("Dönem listesi yenilendi", "List refreshed", locale)}
+          </strong>
           <p className="feed-detail num">{summaryLine}</p>
           <time className="feed-time num" dateTime={event.created_at}>
-            {formatTimestampTr(event.created_at, now)}
+            {formatTimestampTr(event.created_at, now, locale)}
           </time>
         </div>
 
@@ -500,7 +535,7 @@ function renderBulkSummaryEvent(
             className="btn quiet"
             onClick={onOpenRecords}
           >
-            Kayıtları gör
+            {tx("Kayıtları gör", "View records", locale)}
           </button>
         </div>
       </div>
@@ -510,11 +545,15 @@ function renderBulkSummaryEvent(
 
 function renderManualRebaselineEvent(
   event: ChangeEventDTO,
+  locale: Locale,
   now?: Date,
 ): ReactNode {
   const { archivedCount, newBaselineCount } =
     parseManualRebaselineCounts(event);
-  const summaryLine = `${formatCountTr(archivedCount)} eski kayıt arşivlendi, ${formatCountTr(newBaselineCount)} kayıt yeni başlangıç noktası olarak kaydedildi.`;
+  const summaryLine =
+    locale === "en"
+      ? `${formatCount(archivedCount, locale)} previous records archived, ${formatCount(newBaselineCount, locale)} records saved as the new baseline.`
+      : `${formatCount(archivedCount, locale)} eski kayıt arşivlendi, ${formatCount(newBaselineCount, locale)} kayıt yeni başlangıç noktası olarak kaydedildi.`;
 
   return (
     <li
@@ -526,16 +565,18 @@ function renderManualRebaselineEvent(
       <div className="feed-row feed-rebaseline-row">
         <span className="feed-kind feed-kind--info">
           <FlagIcon />
-          <span>Bilgi</span>
+          <span>{tx("Bilgi", "Info", locale)}</span>
         </span>
 
         <div className="feed-body">
-          <strong className="feed-title">Başlangıç listesi yenilendi</strong>
+          <strong className="feed-title">
+            {tx("Başlangıç listesi yenilendi", "Baseline refreshed", locale)}
+          </strong>
           <p className="feed-detail num">{summaryLine}</p>
         </div>
 
         <time className="feed-time num" dateTime={event.created_at}>
-          {formatTimestampTr(event.created_at, now)}
+          {formatTimestampTr(event.created_at, now, locale)}
         </time>
       </div>
     </li>
@@ -544,11 +585,12 @@ function renderManualRebaselineEvent(
 
 function renderIncidentEvent(
   event: ChangeEventDTO,
+  locale: Locale,
   now?: Date,
 ): ReactNode {
   const reason = getIncidentReason(event);
   if (reason === "manual_rebaseline") {
-    return renderManualRebaselineEvent(event, now);
+    return renderManualRebaselineEvent(event, locale, now);
   }
 
   // p6 / D1: Never render raw English/LLM diagnostic `after.detail` for repair incidents.
@@ -563,33 +605,67 @@ function renderIncidentEvent(
 
   switch (reason) {
     case "key_drift":
-      heading = "Sitedeki tüm kayıt kimlikleri birden değişti.";
-      description =
-        "İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık; değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar korunuyor. Site eski kimliklere döndüğünde bir sonraki kontrol kaynağı yeniden sağlıklı yapar; kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilirsiniz.";
+      heading = tx(
+        "Sitedeki tüm kayıt kimlikleri birden değişti.",
+        "All record identifiers on the site changed at once.",
+        locale,
+      );
+      description = tx(
+        "İçerik aynı göründüğü için bunu toplu kalkış/ekleme saymadık; değişiklikler uygulanmadı ve bildirim gitmedi. Önceki kayıtlar korunuyor. Site eski kimliklere döndüğünde bir sonraki kontrol kaynağı yeniden sağlıklı yapar; kimlikler kalıcı olarak değiştiyse güncel listeyi yeni başlangıç noktası olarak kaydedebilirsiniz.",
+        "Because the content looks the same, we did not treat this as a bulk removal or addition; changes were not applied and no alert was sent. Previous records are preserved. If the site returns to its old identifiers, the next check will mark the source healthy again; if the change is permanent, you can save the current list as a new baseline.",
+        locale,
+      );
       break;
     case "consecutive_suspect_escalation": {
       const escalationCount =
         getPositiveSafeInt(event.after?.["consecutive_suspect_runs"]) ??
         DEFAULT_SUSPECT_ESCALATION_THRESHOLD;
-      heading = `Üst üste ${formatCountTr(escalationCount)} şüpheli kontrolde geçerli kayıt alınamadı.`;
-      description =
-        'Kaynak "İlgilenmeniz gerekiyor" durumuna geçti. Fark hesaplaması atlandı ve bildirim gönderilmedi; önceki kayıtlar korunuyor. Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar.';
+      heading =
+        locale === "en"
+          ? `No valid records were retrieved in ${formatCount(escalationCount, locale)} consecutive uncertain checks.`
+          : `Üst üste ${formatCount(escalationCount, locale)} şüpheli kontrolde geçerli kayıt alınamadı.`;
+      description = tx(
+        'Kaynak "İlgilenmeniz gerekiyor" durumuna geçti. Fark hesaplaması atlandı ve bildirim gönderilmedi; önceki kayıtlar korunuyor. Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar.',
+        'The source moved to "Needs attention". Diffing was skipped and no alert was sent; previous records are preserved. Once the page returns to its expected structure, the next check will mark the source Healthy again.',
+        locale,
+      );
       break;
     }
     case "repair_exhausted":
-      heading = "Otomatik onarım tamamlanamadı.";
-      description =
-        'Çıkarıcı otomatik onarım denemelerinde düzeltilemediği için kaynak "İlgilenmeniz gerekiyor" durumuna geçti. Fark hesaplaması atlandı ve bildirim gönderilmedi; önceki kayıtlar korunuyor.';
+      heading = tx(
+        "Otomatik onarım tamamlanamadı.",
+        "Automatic repair could not finish.",
+        locale,
+      );
+      description = tx(
+        'Çıkarıcı otomatik onarım denemelerinde düzeltilemediği için kaynak "İlgilenmeniz gerekiyor" durumuna geçti. Fark hesaplaması atlandı ve bildirim gönderilmedi; önceki kayıtlar korunuyor.',
+        'The extractor could not be repaired automatically, so the source moved to "Needs attention". Diffing was skipped and no alert was sent; previous records are preserved.',
+        locale,
+      );
       break;
     case "repair_budget_exhausted":
-      heading = "Günlük otomatik onarım sınırına ulaşıldı.";
-      description =
-        'Günlük onarım hakkı dolduğu için yeni otomatik onarım başlatılmadı ve kaynak "İlgilenmeniz gerekiyor" durumuna geçti. Önceki kayıtlar korunuyor.';
+      heading = tx(
+        "Günlük otomatik onarım sınırına ulaşıldı.",
+        "Daily automatic repair limit reached.",
+        locale,
+      );
+      description = tx(
+        'Günlük onarım hakkı dolduğu için yeni otomatik onarım başlatılmadı ve kaynak "İlgilenmeniz gerekiyor" durumuna geçti. Önceki kayıtlar korunuyor.',
+        'No new automatic repair was started because the daily limit was reached, and the source moved to "Needs attention". Previous records are preserved.',
+        locale,
+      );
       break;
     case "unknown":
-      heading = "Bu kaynak ilgilenmenizi gerektiriyor.";
-      description =
-        "Son kontrolde beklenen kayıtlar doğrulanamadığı için değişiklikler uygulanmadı; önceki kayıtlar korunuyor. Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar.";
+      heading = tx(
+        "Bu kaynak ilgilenmenizi gerektiriyor.",
+        "This source needs your attention.",
+        locale,
+      );
+      description = tx(
+        "Son kontrolde beklenen kayıtlar doğrulanamadığı için değişiklikler uygulanmadı; önceki kayıtlar korunuyor. Sayfa beklenen yapıya döndüğünde bir sonraki kontrol kaynağı yeniden Sağlıklı yapar.",
+        "Expected records could not be verified on the latest check, so changes were not applied and previous records are preserved. Once the page returns to its expected structure, the next check will mark the source Healthy again.",
+        locale,
+      );
       break;
   }
 
@@ -604,7 +680,7 @@ function renderIncidentEvent(
       <div className="feed-row feed-incident-row">
         <span className="feed-kind feed-kind--incident">
           <AlertOctagonIcon />
-          <span>Olay</span>
+          <span>{tx("Olay", "Incident", locale)}</span>
         </span>
 
         <div className="feed-body">
@@ -617,7 +693,7 @@ function renderIncidentEvent(
         </div>
 
         <time className="feed-time num" dateTime={event.created_at}>
-          {formatTimestampTr(event.created_at, now)}
+          {formatTimestampTr(event.created_at, now, locale)}
         </time>
       </div>
     </li>
@@ -628,6 +704,7 @@ function renderLoadMoreControl(
   hasMore: boolean,
   isLoadingMore: boolean,
   onLoadMore: (() => void) | undefined,
+  locale: Locale,
 ): ReactNode | null {
   if (!hasMore || onLoadMore === undefined) {
     return null;
@@ -643,7 +720,9 @@ function renderLoadMoreControl(
           disabled={isLoadingMore}
           aria-busy={isLoadingMore}
         >
-          {isLoadingMore ? "Yükleniyor…" : "Daha fazla yükle"}
+          {isLoadingMore
+            ? tx("Yükleniyor…", "Loading…", locale)
+            : tx("Daha fazla yükle", "Load more", locale)}
         </button>
       </div>
     </div>
@@ -665,6 +744,7 @@ export function ChangeFeed({
   onDeleteFeedback,
   now,
 }: ChangeFeedProps) {
+  const { locale } = useLocale();
   const feedbackContext: ChangeFeedFeedbackContext | null =
     feedbackByKey !== undefined &&
     onSubmitFeedback !== undefined &&
@@ -681,23 +761,40 @@ export function ChangeFeed({
     hasMore,
     isLoadingMore,
     onLoadMore,
+    locale,
   );
 
   if (events.length === 0) {
     if (detail.baseline_established) {
       return (
-        <section className="feed" aria-label="Değişiklik akışı">
+        <section
+          className="feed"
+          aria-label={tx("Değişiklik akışı", "Change feed", locale)}
+        >
           <div className="empty-state feed-empty" data-empty="silent-baseline">
             <span className="empty-state-icon">
               <FlagIcon />
             </span>
             <p className="empty-state-body">
-              <strong>Henüz değişiklik yok.</strong> İlk kontrolde{" "}
-              <span className="num">
-                {formatCountTr(detail.active_record_count)}
-              </span>{" "}
-              kayıt başlangıç listesi olarak kaydedildi ve bildirim gönderilmedi.
-              Bundan sonra değişen her şey burada görünür.
+              {locale === "en" ? (
+                <>
+                  <strong>No changes yet.</strong> The initial check saved{" "}
+                  <span className="num">
+                    {formatCount(detail.active_record_count, locale)}
+                  </span>{" "}
+                  records as the baseline without sending an alert. Any future
+                  changes will appear here.
+                </>
+              ) : (
+                <>
+                  <strong>Henüz değişiklik yok.</strong> İlk kontrolde{" "}
+                  <span className="num">
+                    {formatCount(detail.active_record_count, locale)}
+                  </span>{" "}
+                  kayıt başlangıç listesi olarak kaydedildi ve bildirim
+                  gönderilmedi. Bundan sonra değişen her şey burada görünür.
+                </>
+              )}
             </p>
           </div>
           {loadMoreControl}
@@ -710,17 +807,34 @@ export function ChangeFeed({
       detail.last_run_at.trim().length > 0;
 
     return (
-      <section className="feed" aria-label="Değişiklik akışı">
+      <section
+        className="feed"
+        aria-label={tx("Değişiklik akışı", "Change feed", locale)}
+      >
         <div className="empty-state feed-empty" data-empty="pre-first-run">
           <span className="empty-state-icon">
             <InboxIcon />
           </span>
           <p className="empty-state-body">
             {hasRunBefore ? (
+              locale === "en" ? (
+                <>
+                  <strong>Baseline not created yet.</strong> The first
+                  successful check saves the initial list silently; changes will
+                  appear here on subsequent checks.
+                </>
+              ) : (
+                <>
+                  <strong>Başlangıç listesi henüz oluşmadı.</strong> İlk
+                  başarılı kontrol başlangıç listesini sessizce kaydeder;
+                  değişiklikler sonraki kontrollerden itibaren burada görünür.
+                </>
+              )
+            ) : locale === "en" ? (
               <>
-                <strong>Başlangıç listesi henüz oluşmadı.</strong> İlk başarılı
-                kontrol başlangıç listesini sessizce kaydeder; değişiklikler
-                sonraki kontrollerden itibaren burada görünür.
+                <strong>Not checked yet.</strong> The first check saves the
+                initial list silently; changes will appear here after the first
+                check.
               </>
             ) : (
               <>
@@ -736,7 +850,11 @@ export function ChangeFeed({
     );
   }
 
-  const columns = deriveTableColumns(detail.record_schema, detail.record_key);
+  const columns = deriveTableColumns(
+    detail.record_schema,
+    detail.record_key,
+    locale,
+  );
   const schemaFieldMap = new Map<string, FieldDef>();
   for (const field of detail.record_schema?.fields ?? []) {
     schemaFieldMap.set(field.name, field);
@@ -752,7 +870,10 @@ export function ChangeFeed({
   const groups = groupEventsByRun(events);
 
   return (
-    <section className="feed" aria-label="Değişiklik akışı">
+    <section
+      className="feed"
+      aria-label={tx("Değişiklik akışı", "Change feed", locale)}
+    >
       {groups.map((group) => (
         <div
           key={group.runId}
@@ -761,10 +882,10 @@ export function ChangeFeed({
         >
           <div className="feed-group-head">
             <time className="feed-group-time num" dateTime={group.createdAt}>
-              {formatRunHeadingTimestamp(group.createdAt, now)}
+              {formatRunHeadingTimestamp(group.createdAt, now, locale)}
             </time>
             <span className="feed-group-meta num">
-              {getGroupMetaLabel(group)}
+              {getGroupMetaLabel(group, locale)}
             </span>
           </div>
 
@@ -780,12 +901,18 @@ export function ChangeFeed({
                     schemaFieldMap,
                     recordsByKey,
                     feedbackContext,
+                    locale,
                     now,
                   );
                 case "bulk_summary":
-                  return renderBulkSummaryEvent(event, onOpenRecords, now);
+                  return renderBulkSummaryEvent(
+                    event,
+                    onOpenRecords,
+                    locale,
+                    now,
+                  );
                 case "incident":
-                  return renderIncidentEvent(event, now);
+                  return renderIncidentEvent(event, locale, now);
               }
             })}
           </ul>

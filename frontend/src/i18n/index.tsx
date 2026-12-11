@@ -15,6 +15,7 @@ export const LOCALE_STORAGE_KEY = "faren.locale";
 type LocaleListener = () => void;
 
 let activeLocale: Locale = "tr";
+let hasExplicitLocale = false;
 const listeners = new Set<LocaleListener>();
 
 function normalizeLocale(raw: string | null | undefined): Locale | null {
@@ -104,6 +105,7 @@ export function setActiveLocale(
   next: Locale,
   options: { readonly persist?: boolean } = {},
 ): void {
+  hasExplicitLocale = true;
   const persist = options.persist ?? false;
   if (persist && typeof window !== "undefined") {
     try {
@@ -117,6 +119,22 @@ export function setActiveLocale(
   }
   if (activeLocale !== next) {
     activeLocale = next;
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+}
+
+/**
+ * Resets locale state back to default uninitialized Turkish (intended for test cleanup).
+ */
+export function resetLocaleState(fallback: Locale = "tr"): void {
+  hasExplicitLocale = false;
+  if (typeof document !== "undefined" && document.documentElement !== null) {
+    document.documentElement.lang = fallback;
+  }
+  if (activeLocale !== fallback) {
+    activeLocale = fallback;
     for (const listener of listeners) {
       listener();
     }
@@ -161,8 +179,16 @@ export function LocaleProvider({
   children,
 }: LocaleProviderProps) {
   useEffect(() => {
-    const resolved = initialLocale ?? detectInitialLocale();
-    setActiveLocale(resolved, { persist: false });
+    if (initialLocale !== undefined) {
+      setActiveLocale(initialLocale, { persist: false });
+    } else if (!hasExplicitLocale) {
+      setActiveLocale(detectInitialLocale(), { persist: false });
+    } else if (
+      typeof document !== "undefined" &&
+      document.documentElement !== null
+    ) {
+      document.documentElement.lang = getActiveLocale();
+    }
   }, [initialLocale]);
 
   const locale = useSyncExternalStore<Locale>(

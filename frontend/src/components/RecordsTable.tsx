@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { useLocale, type Locale } from "../i18n";
 import {
   formatDateTr,
   formatFieldValue,
@@ -106,9 +107,10 @@ function renderFieldDiffValue(
   field: FieldDef,
   latestDiff: RecordLatestDiff,
   currentValue: unknown,
+  locale: Locale,
 ): ReactNode {
   const afterRaw = getFieldAfterValue(field.name, latestDiff, currentValue);
-  const afterFormatted = formatFieldValue(afterRaw, field);
+  const afterFormatted = formatFieldValue(afterRaw, field, locale);
 
   if (latestDiff.before === null) {
     return <strong className="diff-new">{afterFormatted}</strong>;
@@ -117,6 +119,7 @@ function renderFieldDiffValue(
   const beforeFormatted = formatFieldValue(
     latestDiff.before[field.name],
     field,
+    locale,
   );
   if (beforeFormatted === afterFormatted) {
     return afterFormatted;
@@ -136,6 +139,7 @@ function renderFieldDiffValue(
 function renderRowTitle(
   row: RowPresentation,
   titleField: FieldDef | null,
+  locale: Locale,
 ): ReactNode {
   if (row.isGone) {
     return <s className="row-title row-title--gone">{row.title}</s>;
@@ -152,6 +156,7 @@ function renderRowTitle(
           titleField,
           row.latestDiff,
           row.record.data[titleField.name],
+          locale,
         )}
       </span>
     );
@@ -160,12 +165,15 @@ function renderRowTitle(
   return <span className="row-title">{row.title}</span>;
 }
 
-function renderRowStateBadge(row: RowPresentation): ReactNode | null {
+function renderRowStateBadge(
+  row: RowPresentation,
+  locale: Locale,
+): ReactNode | null {
   if (row.isGone) {
     return (
       <span className="row-state row-state--gone">
         <MinusCircleIcon />
-        <span>Kalktı</span>
+        <span>{locale === "en" ? "Removed" : "Kalktı"}</span>
       </span>
     );
   }
@@ -174,7 +182,7 @@ function renderRowStateBadge(row: RowPresentation): ReactNode | null {
     return (
       <span className="row-state row-state--new">
         <span className="diff-dot" aria-hidden="true" />
-        <span>Yeni</span>
+        <span>{locale === "en" ? "New" : "Yeni"}</span>
       </span>
     );
   }
@@ -183,7 +191,7 @@ function renderRowStateBadge(row: RowPresentation): ReactNode | null {
     return (
       <span className="row-state row-state--changed">
         <ArrowRightIcon />
-        <span>Değişti</span>
+        <span>{locale === "en" ? "Changed" : "Değişti"}</span>
       </span>
     );
   }
@@ -194,14 +202,15 @@ function renderRowStateBadge(row: RowPresentation): ReactNode | null {
 function renderRowPrimaryBlock(
   row: RowPresentation,
   columns: DerivedTableColumns,
+  locale: Locale,
 ): ReactNode {
-  const stateBadge = renderRowStateBadge(row);
+  const stateBadge = renderRowStateBadge(row, locale);
   const showRecordKey =
     columns.titleField !== null || row.title !== row.record.record_key;
 
   return (
     <div className="row-primary">
-      {renderRowTitle(row, columns.titleField)}
+      {renderRowTitle(row, columns.titleField, locale)}
       {showRecordKey || stateBadge !== null ? (
         <div className="row-meta">
           {showRecordKey ? (
@@ -223,17 +232,29 @@ function isColumnChanged(row: RowPresentation, column: TableColumn): boolean {
   );
 }
 
-function renderColumnValue(row: RowPresentation, column: TableColumn): ReactNode {
+function renderColumnValue(
+  row: RowPresentation,
+  column: TableColumn,
+  locale: Locale,
+): ReactNode {
   const currentValue = row.record.data[column.name];
 
   if (isColumnChanged(row, column) && row.latestDiff !== null) {
-    return renderFieldDiffValue(column.field, row.latestDiff, currentValue);
+    return renderFieldDiffValue(
+      column.field,
+      row.latestDiff,
+      currentValue,
+      locale,
+    );
   }
 
-  return formatFieldValue(currentValue, column.field);
+  return formatFieldValue(currentValue, column.field, locale);
 }
 
-function renderExternalLink(row: RowPresentation): ReactNode | null {
+function renderExternalLink(
+  row: RowPresentation,
+  locale: Locale,
+): ReactNode | null {
   if (row.safeUrl === null) {
     return null;
   }
@@ -244,7 +265,11 @@ function renderExternalLink(row: RowPresentation): ReactNode | null {
       href={row.safeUrl}
       target="_blank"
       rel="noopener noreferrer"
-      aria-label={`${row.title} bağlantısını yeni sekmede aç`}
+      aria-label={
+        locale === "en"
+          ? `Open ${row.title} link in a new tab`
+          : `${row.title} bağlantısını yeni sekmede aç`
+      }
     >
       <ExternalLinkIcon />
     </a>
@@ -271,8 +296,21 @@ function renderEmptyFilterMessage(
   searchQuery: string | undefined,
   filterMode: RecordsFilterMode | undefined,
   hasMore: boolean,
+  locale: Locale,
 ): { readonly title: string; readonly detail: string } {
   if (typeof searchQuery === "string" && searchQuery.trim().length > 0) {
+    if (locale === "en") {
+      return hasMore
+        ? {
+            title: "No loaded records match your search.",
+            detail:
+              "Use Load more to inspect remaining records or clear the filter.",
+          }
+        : {
+            title: "No records match your search.",
+            detail: "Try a different keyword or clear the filter.",
+          };
+    }
     return hasMore
       ? {
           title: "Yüklenen kayıtlar içinde aramanızla eşleşen kayıt yok.",
@@ -286,6 +324,18 @@ function renderEmptyFilterMessage(
   }
 
   if (filterMode === "changed") {
+    if (locale === "en") {
+      return hasMore
+        ? {
+            title: "No loaded records changed in the latest check.",
+            detail:
+              "Use Load more to inspect remaining records or switch the filter to All.",
+          }
+        : {
+            title: "No records changed in the latest check.",
+            detail: "Switch the filter to All to view every record.",
+          };
+    }
     return hasMore
       ? {
           title: "Yüklenen kayıtlar içinde son kontrolde değişen kayıt yok.",
@@ -299,6 +349,18 @@ function renderEmptyFilterMessage(
   }
 
   if (filterMode === "gone") {
+    if (locale === "en") {
+      return hasMore
+        ? {
+            title: "No loaded records were removed.",
+            detail:
+              "Use Load more to inspect remaining records or switch the filter to All.",
+          }
+        : {
+            title: "No removed records.",
+            detail: "Switch the filter to All to view every record.",
+          };
+    }
     return hasMore
       ? {
           title: "Yüklenen kayıtlar içinde kalkan kayıt yok.",
@@ -311,6 +373,18 @@ function renderEmptyFilterMessage(
         };
   }
 
+  if (locale === "en") {
+    return hasMore
+      ? {
+          title: "No loaded records match this filter.",
+          detail:
+            "Use Load more to inspect remaining records or clear the filter.",
+        }
+      : {
+          title: "No records match this filter.",
+          detail: "Clear the filter to view every record.",
+        };
+  }
   return hasMore
     ? {
         title: "Yüklenen kayıtlar içinde bu filtreyle eşleşen kayıt yok.",
@@ -327,6 +401,7 @@ function renderLoadMoreControl(
   hasMore: boolean,
   isLoadingMore: boolean,
   onLoadMore: (() => void) | undefined,
+  locale: Locale,
 ): ReactNode | null {
   if (!hasMore || onLoadMore === undefined) {
     return null;
@@ -341,7 +416,13 @@ function renderLoadMoreControl(
         disabled={isLoadingMore}
         aria-busy={isLoadingMore}
       >
-        {isLoadingMore ? "Yükleniyor…" : "Daha fazla yükle"}
+        {isLoadingMore
+          ? locale === "en"
+            ? "Loading…"
+            : "Yükleniyor…"
+          : locale === "en"
+            ? "Load more"
+            : "Daha fazla yükle"}
       </button>
     </div>
   );
@@ -349,6 +430,7 @@ function renderLoadMoreControl(
 
 function renderStaleFooter(
   lastHealthyAt: string | null,
+  locale: Locale,
   now?: Date,
 ): ReactNode {
   return (
@@ -356,13 +438,24 @@ function renderStaleFooter(
       <ClockIcon />
       <span>
         {lastHealthyAt !== null ? (
-          <>
-            Bu kayıtlar{" "}
-            <time dateTime={lastHealthyAt}>
-              {formatTimestampTr(lastHealthyAt, now)}
-            </time>{" "}
-            itibarıyla son sağlıklı kontrolden
-          </>
+          locale === "en" ? (
+            <>
+              These records are from the last healthy check on{" "}
+              <time dateTime={lastHealthyAt}>
+                {formatTimestampTr(lastHealthyAt, now, locale)}
+              </time>
+            </>
+          ) : (
+            <>
+              Bu kayıtlar{" "}
+              <time dateTime={lastHealthyAt}>
+                {formatTimestampTr(lastHealthyAt, now, locale)}
+              </time>{" "}
+              itibarıyla son sağlıklı kontrolden
+            </>
+          )
+        ) : locale === "en" ? (
+          "These records are from the last healthy check"
         ) : (
           "Bu kayıtlar son sağlıklı kontrolden"
         )}
@@ -388,6 +481,7 @@ export function RecordsTable({
   onTriggerRun,
   now,
 }: RecordsTableProps) {
+  const { locale, tx } = useLocale();
   const effectiveIsStale =
     Boolean(isStale) || operationalState.isStale || detail.is_stale;
 
@@ -410,14 +504,25 @@ export function RecordsTable({
       const canTriggerRun =
         onTriggerRun !== undefined && detail.graduation_state !== "exploring";
       return (
-        <section className="records-section" aria-label="Kayıt listesi">
+        <section
+          className="records-section"
+          aria-label={tx("Kayıt listesi", "Records list")}
+        >
           <div className="empty-state" data-empty="pre-first-run">
             <span className="empty-state-icon">
               <InboxIcon />
             </span>
             <p className="empty-state-body">
-              <strong>Bu kaynakta henüz kayıt yok.</strong> İlk kontrol
-              sayfadaki listeyi başlangıç olarak kaydeder, bildirim göndermez.
+              <strong>
+                {tx(
+                  "Bu kaynakta henüz kayıt yok.",
+                  "No records for this source yet.",
+                )}
+              </strong>{" "}
+              {tx(
+                "İlk kontrol sayfadaki listeyi başlangıç olarak kaydeder, bildirim göndermez.",
+                "The first check saves the current list as a baseline without sending alerts.",
+              )}
             </p>
             {canTriggerRun ? (
               <button
@@ -429,7 +534,9 @@ export function RecordsTable({
               >
                 <RefreshIcon className={isRunning ? "spin" : undefined} />
                 <span>
-                  {isRunning ? "Kontrol ediliyor…" : "Şimdi kontrol et"}
+                  {isRunning
+                    ? tx("Kontrol ediliyor…", "Checking…")
+                    : tx("Şimdi kontrol et", "Check now")}
                 </span>
               </button>
             ) : null}
@@ -443,15 +550,20 @@ export function RecordsTable({
         searchQuery,
         filterMode,
         hasMore,
+        locale,
       );
       const loadMoreControl = renderLoadMoreControl(
         hasMore,
         isLoadingMore,
         onLoadMore,
+        locale,
       );
 
       return (
-        <section className="records-section" aria-label="Kayıt listesi">
+        <section
+          className="records-section"
+          aria-label={tx("Kayıt listesi", "Records list")}
+        >
           <div className="empty-state" data-empty="no-match">
             <span className="empty-state-icon">
               <SearchIcon />
@@ -465,7 +577,7 @@ export function RecordsTable({
                 className="btn quiet"
                 onClick={onClearFilters}
               >
-                Filtreyi temizle
+                {tx("Filtreyi temizle", "Clear filter")}
               </button>
             ) : null}
           </div>
@@ -477,26 +589,41 @@ export function RecordsTable({
     }
 
     return (
-      <section className="records-section" aria-label="Kayıt listesi">
+      <section
+        className="records-section"
+        aria-label={tx("Kayıt listesi", "Records list")}
+      >
         <div className="empty-state" data-empty="empty">
           <span className="empty-state-icon">
             <InboxIcon />
           </span>
           <p className="empty-state-body">
-            <strong>Bu kaynakta gösterilecek kayıt yok.</strong> Yeni bir
-            kontrol yapıldığında kayıtlar burada listelenir.
+            <strong>
+              {tx(
+                "Bu kaynakta gösterilecek kayıt yok.",
+                "No records to display for this source.",
+              )}
+            </strong>{" "}
+            {tx(
+              "Yeni bir kontrol yapıldığında kayıtlar burada listelenir.",
+              "Records will appear here after the next check.",
+            )}
           </p>
         </div>
         {effectiveIsStale ? (
           <div className="table-footer">
-            {renderStaleFooter(lastHealthyAt, now)}
+            {renderStaleFooter(lastHealthyAt, locale, now)}
           </div>
         ) : null}
       </section>
     );
   }
 
-  const columns = deriveTableColumns(detail.record_schema, detail.record_key);
+  const columns = deriveTableColumns(
+    detail.record_schema,
+    detail.record_key,
+    locale,
+  );
   const showFirstSeenColumn = !columns.columns.some(
     (column) => column.name === "first_seen",
   );
@@ -513,11 +640,15 @@ export function RecordsTable({
     hasMore,
     isLoadingMore,
     onLoadMore,
+    locale,
   );
   const showFooter = effectiveIsStale || loadMoreControl !== null;
 
   return (
-    <section className="records-section" aria-label="Kayıt listesi">
+    <section
+      className="records-section"
+      aria-label={tx("Kayıt listesi", "Records list")}
+    >
       <div className="tbl-wrap">
         <table className="tbl">
           <thead>
@@ -534,12 +665,12 @@ export function RecordsTable({
               ))}
               {showFirstSeenColumn ? (
                 <th scope="col" className="col-seen">
-                  İlk görülme
+                  {tx("İlk görülme", "First seen")}
                 </th>
               ) : null}
               {columns.urlField !== null ? (
                 <th scope="col" className="col-action">
-                  <span className="sr-only">Bağlantı</span>
+                  <span className="sr-only">{tx("Bağlantı", "Link")}</span>
                 </th>
               ) : null}
             </tr>
@@ -556,7 +687,7 @@ export function RecordsTable({
                 data-accent={row.hasMarkAccent ? "mark" : undefined}
               >
                 <td className="col-title">
-                  {renderRowPrimaryBlock(row, columns)}
+                  {renderRowPrimaryBlock(row, columns, locale)}
                 </td>
 
                 {columns.columns.map((column) => {
@@ -576,7 +707,7 @@ export function RecordsTable({
                       key={column.name}
                       className={cellClasses.length > 0 ? cellClasses : undefined}
                     >
-                      {renderColumnValue(row, column)}
+                      {renderColumnValue(row, column, locale)}
                     </td>
                   );
                 })}
@@ -585,7 +716,7 @@ export function RecordsTable({
                   <td className="col-seen num">
                     {row.record.first_seen.trim().length > 0 ? (
                       <time dateTime={row.record.first_seen}>
-                        {formatDateTr(row.record.first_seen)}
+                        {formatDateTr(row.record.first_seen, locale)}
                       </time>
                     ) : (
                       "—"
@@ -594,7 +725,9 @@ export function RecordsTable({
                 ) : null}
 
                 {columns.urlField !== null ? (
-                  <td className="col-action">{renderExternalLink(row)}</td>
+                  <td className="col-action">
+                    {renderExternalLink(row, locale)}
+                  </td>
                 ) : null}
               </tr>
             ))}
@@ -602,7 +735,10 @@ export function RecordsTable({
         </table>
       </div>
 
-      <ul className="cards" aria-label="Kayıt listesi (mobil)">
+      <ul
+        className="cards"
+        aria-label={tx("Kayıt listesi (mobil)", "Records list (mobile)")}
+      >
         {rows.map((row) => (
           <li
             key={row.record.record_key}
@@ -614,9 +750,11 @@ export function RecordsTable({
           >
             <div className="card-head">
               <div className="card-title-block">
-                {renderRowPrimaryBlock(row, columns)}
+                {renderRowPrimaryBlock(row, columns, locale)}
               </div>
-              {columns.urlField !== null ? renderExternalLink(row) : null}
+              {columns.urlField !== null
+                ? renderExternalLink(row, locale)
+                : null}
             </div>
 
             {columns.columns.length > 0 ? (
@@ -644,7 +782,7 @@ export function RecordsTable({
                     >
                       <dt className="card-field-label">{column.label}</dt>
                       <dd className={valueClasses}>
-                        {renderColumnValue(row, column)}
+                        {renderColumnValue(row, column, locale)}
                       </dd>
                     </div>
                   );
@@ -657,7 +795,9 @@ export function RecordsTable({
 
       {showFooter ? (
         <div className="table-footer">
-          {effectiveIsStale ? renderStaleFooter(lastHealthyAt, now) : null}
+          {effectiveIsStale
+            ? renderStaleFooter(lastHealthyAt, locale, now)
+            : null}
           {loadMoreControl}
         </div>
       ) : null}

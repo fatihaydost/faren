@@ -1,16 +1,16 @@
 import { afterEach } from "vitest";
 
-import { LOCALE_STORAGE_KEY, setActiveLocale } from "../i18n";
+import { LOCALE_STORAGE_KEY, resetLocaleState } from "../i18n";
 
 Object.defineProperty(window.navigator, "language", {
   value: "tr-TR",
   configurable: true,
 });
 
-setActiveLocale("tr", { persist: false });
+resetLocaleState("tr");
 
 afterEach(() => {
-  setActiveLocale("tr", { persist: false });
+  resetLocaleState("tr");
   try {
     window.localStorage.removeItem(LOCALE_STORAGE_KEY);
   } catch {
