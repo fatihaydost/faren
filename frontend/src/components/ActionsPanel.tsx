@@ -398,9 +398,11 @@ export function ActionsPanel({
                       <code className="action-tool-badge">
                         {action.server_name_snapshot} · {action.tool_name}
                       </code>
-                      <span className="xray-muted num">
-                        <ClockIcon />{" "}
-                        {formatTimestampTr(action.created_at, now, locale)}
+                      <span className="xray-muted action-card-time num">
+                        <ClockIcon />
+                        <span>
+                          {formatTimestampTr(action.created_at, now, locale)}
+                        </span>
                       </span>
                       {action.status === "pending" ? (
                         <span className="xray-muted num">
