@@ -361,14 +361,54 @@ describe("M6b HITL Action Approval Queue & User-Defined Skills", () => {
       ).toBeInTheDocument();
     });
 
-    // Two-step delete sends "{}" body
+    // Two-step delete sends "{}" body and clears stale export preview (W4)
     fireEvent.click(screen.getByRole("button", { name: /^Sil$/i }));
     fireEvent.click(screen.getByRole("button", { name: /Silmeyi onayla/i }));
     await waitFor(() => {
       expect(deleteBodies).toEqual(["{}"]);
     });
+    expect(
+      document.querySelector(
+        '[data-skill-export-preview="scholarship-priority"]',
+      ),
+    ).not.toBeInTheDocument();
 
     // Standalone SkillsTab renders cleanly with empty radars default
     expect(SkillsTab).toBeDefined();
+  });
+
+  it("does not label canonically equal executed arguments as edited (W2)", async () => {
+    const executedSame = makePendingAction({
+      status: "executed",
+      proposed_args_json: '{"title": "Fellowship 2026", "priority": "high"}',
+      executed_args_json: '{"priority":"high","title":"Fellowship 2026"}',
+      decided_at: "2026-12-12T10:02:00Z",
+      executed_at: "2026-12-12T10:02:01Z",
+      result_preview: '{"ok": true}',
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/actions?")) {
+        return makeJsonResponse({ items: [executedSame], pending_count: 0 });
+      }
+      return makeJsonResponse({ detail: "Not found" }, 404);
+    });
+
+    render(
+      <LocaleProvider initialLocale="en">
+        <ActionsPanel now={new Date("2026-12-12T10:06:00Z")} />
+      </LocaleProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Executed$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/^Executed arguments$/i)).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByText(/Executed arguments \(edited\)/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Originally proposed arguments/i),
+    ).not.toBeInTheDocument();
   });
 });

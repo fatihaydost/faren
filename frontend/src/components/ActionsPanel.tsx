@@ -31,6 +31,30 @@ export interface ActionsPanelProps {
   readonly now?: Date;
 }
 
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeJsonValue(item));
+  }
+  if (typeof value === "object" && value !== null) {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[key] = canonicalizeJsonValue(
+        (value as Record<string, unknown>)[key],
+      );
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function canonicalJsonKey(raw: string): string {
+  try {
+    return JSON.stringify(canonicalizeJsonValue(JSON.parse(raw)));
+  } catch {
+    return raw.trim();
+  }
+}
+
 function prettyJsonObject(raw: string): string {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -92,6 +116,8 @@ export function ActionsPanel({
 
   // Deterministic initial default filter: user controls switching, never auto-jumps (m2).
   const [filterMode, setFilterMode] = useState<ActionFilterMode>("pending");
+  const filterModeRef = useRef<ActionFilterMode>(filterMode);
+  filterModeRef.current = filterMode;
   const [actions, setActions] = useState<readonly PendingActionDTO[]>([]);
   const [pendingCount, setPendingCount] = useState<number>(0);
   const [loading, setLoading] = useState(false);
@@ -214,14 +240,14 @@ export function ActionsPanel({
             ),
           );
         }
-        loadActions(filterMode);
+        loadActions(filterModeRef.current);
       })
       .catch((err: unknown) => {
         const status = err instanceof ApiError ? err.status : null;
         const detail = err instanceof ApiError ? err.detail : null;
         setError(formatActionErrorMessage(status, detail, localeRef.current));
         setBusyActionId(null);
-        loadActions(filterMode);
+        loadActions(filterModeRef.current);
       });
   };
 
@@ -242,14 +268,14 @@ export function ActionsPanel({
             `Rejected "${rejected.title}"; no external tool was executed.`,
           ),
         );
-        loadActions(filterMode);
+        loadActions(filterModeRef.current);
       })
       .catch((err: unknown) => {
         const status = err instanceof ApiError ? err.status : null;
         const detail = err instanceof ApiError ? err.detail : null;
         setError(formatActionErrorMessage(status, detail, localeRef.current));
         setBusyActionId(null);
-        loadActions(filterMode);
+        loadActions(filterModeRef.current);
       });
   };
 
@@ -381,8 +407,9 @@ export function ActionsPanel({
               prettyJsonObject(action.proposed_args_json);
             const noteDraft = noteDraftById[action.action_id] ?? "";
             const wasEdited =
-              action.executed_args_json !== null &&
-              action.executed_args_json !== action.proposed_args_json;
+              typeof action.executed_args_json === "string" &&
+              canonicalJsonKey(action.executed_args_json) !==
+                canonicalJsonKey(action.proposed_args_json ?? "{}");
 
             return (
               <article

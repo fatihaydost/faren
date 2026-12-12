@@ -296,6 +296,14 @@ export function SkillsTab({ radars = [], now }: SkillsTabProps) {
       .then((updated) => {
         setEditingId(null);
         setSavingEdit(false);
+        setExportById((prev) => {
+          if (prev[skillId] === undefined) {
+            return prev;
+          }
+          const next = { ...prev };
+          delete next[skillId];
+          return next;
+        });
         setNotice(
           tx(
             `"${updated.name}" güncellendi.`,
@@ -359,6 +367,14 @@ export function SkillsTab({ radars = [], now }: SkillsTabProps) {
       .then(() => {
         setConfirmDeleteId(null);
         setDeletingId(null);
+        setExportById((prev) => {
+          if (prev[skillId] === undefined) {
+            return prev;
+          }
+          const next = { ...prev };
+          delete next[skillId];
+          return next;
+        });
         setNotice(tx("Yetenek silindi.", "Skill deleted."));
         loadSkills();
       })

@@ -69,8 +69,8 @@ afterEach(() => {
   resetLocaleState();
 });
 
-describe("M6a SettingsView MCP tab, 3-tab a11y, secrets mcp_token & default-deny runner", () => {
-  it("navigates all 3 Settings tabs with ArrowRight/ArrowLeft/Home/End and shows MCP secret refs", async () => {
+describe("M6a SettingsView MCP tab, 4-tab a11y, secrets mcp_token & default-deny runner", () => {
+  it("navigates all 4 Settings tabs with ArrowRight/ArrowLeft/Home/End and shows MCP secret refs", async () => {
     const secretsList: SecretMetadataDTO[] = [
       makeSecret({
         secret_id: "sec_1",

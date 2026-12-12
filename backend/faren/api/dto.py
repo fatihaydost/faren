@@ -2031,6 +2031,9 @@ class SkillUpdateRequest(BaseModel):
     def _require_at_least_one_field(self) -> SkillUpdateRequest:
         if not self.model_fields_set:
             raise ValueError("Provide at least one Skill field to update")
+        for field_name in self.model_fields_set:
+            if field_name != "scope_radar_id" and getattr(self, field_name) is None:
+                raise ValueError(f"Field {field_name!r} must not be null")
         return self
 
 

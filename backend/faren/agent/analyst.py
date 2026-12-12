@@ -1026,7 +1026,8 @@ def _ground_action_proposals(
             )
         except ValueError:
             continue
-        stripped_title = strip_url_like_text(candidate.title)
+        scrubbed_title = redact_secrets(candidate.title, secrets)
+        stripped_title = strip_url_like_text(scrubbed_title)
         safe_title = sanitize_single_line_summary(
             stripped_title,
             secrets=secrets,
@@ -1034,7 +1035,8 @@ def _ground_action_proposals(
         )
         if not safe_title:
             continue
-        stripped_rationale = strip_url_like_text(candidate.rationale)
+        scrubbed_rationale = redact_secrets(candidate.rationale, secrets)
+        stripped_rationale = strip_url_like_text(scrubbed_rationale)
         safe_rationale = sanitize_single_line_summary(
             stripped_rationale,
             secrets=secrets,

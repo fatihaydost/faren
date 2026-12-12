@@ -300,6 +300,14 @@ async def test_m6b_api_localhost_guard_skills_and_hitl_loopback_e2e(tmp_path: Pa
                 assert upd2.status_code == 200
                 assert upd2.json()["scope_radar_id"] is None
 
+                # PUT with explicit null on non-nullable field returns 422 (W3)
+                bad_null = await c.put(
+                    f"/api/skills/{skill_id}",
+                    headers=_LOCAL_HEADERS,
+                    json={"name": None},
+                )
+                assert bad_null.status_code == 422
+
                 # Export Markdown -> duplicate import returns 409 -> delete -> import 201!
                 exp_resp = await c.get(
                     f"/api/skills/{skill_id}/export",
