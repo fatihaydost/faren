@@ -69,8 +69,8 @@ afterEach(() => {
   resetLocaleState();
 });
 
-describe("M6a SettingsView MCP tab, 4-tab a11y, secrets mcp_token & default-deny runner", () => {
-  it("navigates all 4 Settings tabs with ArrowRight/ArrowLeft/Home/End and shows MCP secret refs", async () => {
+describe("M6a SettingsView MCP tab, 5-tab a11y, secrets mcp_token & default-deny runner", () => {
+  it("navigates all 5 Settings tabs with ArrowRight/ArrowLeft/Home/End and shows MCP secret refs", async () => {
     const secretsList: SecretMetadataDTO[] = [
       makeSecret({
         secret_id: "sec_1",
@@ -117,6 +117,18 @@ describe("M6a SettingsView MCP tab, 4-tab a11y, secrets mcp_token & default-deny
       if (url.startsWith("/api/skills")) {
         return makeJsonResponse({ items: [] });
       }
+      if (url.startsWith("/api/preference-rules")) {
+        return makeJsonResponse({ items: [] });
+      }
+      if (url === "/api/telegram/status") {
+        return makeJsonResponse({
+          configured: false,
+          enabled: false,
+          masked_chat_id: null,
+          last_sent_at: null,
+          last_error: null,
+        });
+      }
       return makeJsonResponse({ detail: "Not found" }, 404);
     });
 
@@ -130,6 +142,7 @@ describe("M6a SettingsView MCP tab, 4-tab a11y, secrets mcp_token & default-deny
     const modelsTab = screen.getByRole("tab", { name: /Models/i });
     const mcpTab = screen.getByRole("tab", { name: /MCP Servers/i });
     const skillsTab = screen.getByRole("tab", { name: /Skills/i });
+    const prefsTab = screen.getByRole("tab", { name: /Preferences/i });
 
     await waitFor(() => {
       expect(screen.getByText("catalog_mcp_token")).toBeInTheDocument();
@@ -140,7 +153,7 @@ describe("M6a SettingsView MCP tab, 4-tab a11y, secrets mcp_token & default-deny
     expect(within(secretCard).getByText("MCP Token")).toBeInTheDocument();
     expect(within(secretCard).getByText("1 MCP")).toBeInTheDocument();
 
-    // 4-tab ArrowRight cycle: secrets -> models -> mcp -> skills -> secrets
+    // 5-tab ArrowRight cycle: secrets -> models -> mcp -> skills -> preferences -> secrets
     fireEvent.keyDown(secretsTab, { key: "ArrowRight" });
     expect(modelsTab).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(modelsTab, { key: "ArrowRight" });
@@ -148,10 +161,14 @@ describe("M6a SettingsView MCP tab, 4-tab a11y, secrets mcp_token & default-deny
     fireEvent.keyDown(mcpTab, { key: "ArrowRight" });
     expect(skillsTab).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(skillsTab, { key: "ArrowRight" });
+    expect(prefsTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(prefsTab, { key: "ArrowRight" });
     expect(secretsTab).toHaveAttribute("aria-selected", "true");
 
-    // End -> skills, ArrowLeft -> mcp
+    // End -> preferences, ArrowLeft -> skills -> mcp
     fireEvent.keyDown(secretsTab, { key: "End" });
+    expect(prefsTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(prefsTab, { key: "ArrowLeft" });
     expect(skillsTab).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(skillsTab, { key: "ArrowLeft" });
     expect(mcpTab).toHaveAttribute("aria-selected", "true");

@@ -2175,3 +2175,129 @@ export function formatSkillErrorMessage(
 
   return localizeApiErrorDetailTr(status, detail, fallback, locale);
 }
+
+/**
+ * Localizes M7 Preference Rule API errors cleanly in TR/EN.
+ */
+export function formatPreferenceErrorMessage(
+  status: number | null,
+  detail: string | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string {
+  const fallback = tx(
+    "Tercih kuralı işlemi tamamlanamadı.",
+    "Could not complete the preference rule request.",
+    locale,
+  );
+  const normalized = normalizeErrorDetail(detail);
+  if (status === 404) {
+    if (normalized && /radar/i.test(normalized)) {
+      return tx(
+        "Seçilen radar bulunamadı.",
+        "Selected radar was not found.",
+        locale,
+      );
+    }
+    return tx(
+      "Tercih kuralı bulunamadı.",
+      "Preference rule was not found.",
+      locale,
+    );
+  }
+  if (status === 409) {
+    return tx(
+      "Çalışma alanı tercih kuralı sınırına (200) ulaşıldı; önce eski kuralları silin.",
+      "Workspace preference rule limit (200) reached; remove older rules first.",
+      locale,
+    );
+  }
+  if (status === 422) {
+    if (normalized && /pattern/i.test(normalized)) {
+      return tx(
+        "Anahtar ifade 2 ile 160 karakter arasında olmalı ve kontrol karakteri içermemelidir.",
+        "Pattern must be 2 to 160 characters without control characters.",
+        locale,
+      );
+    }
+    if (normalized && /weight/i.test(normalized)) {
+      return tx(
+        "Öncelik ağırlığı 0,01 ile 1,00 arasında olmalıdır.",
+        "Boost weight must be between 0.01 and 1.00.",
+        locale,
+      );
+    }
+    if (normalized && /field_name/i.test(normalized)) {
+      return tx(
+        "Alan adı yalnızca harf, rakam, nokta, tire ve alt çizgi içerebilir.",
+        "Field name may only contain letters, digits, dots, hyphens, and underscores.",
+        locale,
+      );
+    }
+    return tx(
+      "Tercih kuralı alanları geçersiz; girdileri kontrol edin.",
+      "Preference rule fields are invalid; check your inputs.",
+      locale,
+    );
+  }
+  return localizeApiErrorDetailTr(status, detail, fallback, locale);
+}
+
+/**
+ * Localizes M7 Telegram API errors cleanly in TR/EN.
+ */
+export function formatTelegramErrorMessage(
+  status: number | null,
+  detail: string | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string {
+  const fallback = tx(
+    "Telegram bildirim işlemi tamamlanamadı.",
+    "Could not complete the Telegram notification request.",
+    locale,
+  );
+  if (status === 409) {
+    return tx(
+      "Telegram yapılandırılmamış; ~/.config/faren/.env dosyasında TELEGRAM_BOT_TOKEN ve TELEGRAM_CHAT_ID tanımlayın.",
+      "Telegram is not configured; set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in ~/.config/faren/.env.",
+      locale,
+    );
+  }
+  if (status === 502) {
+    return tx(
+      "Telegram API'sine ulaşılamadı veya istek reddedildi; bot bilgilerini kontrol edin.",
+      "Could not reach Telegram API or request was rejected; check bot credentials.",
+      locale,
+    );
+  }
+  return localizeApiErrorDetailTr(status, detail, fallback, locale);
+}
+
+/**
+ * Localizes M7 Starter Template Skill install errors cleanly in TR/EN.
+ */
+export function formatTemplateErrorMessage(
+  status: number | null,
+  detail: string | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string {
+  const fallback = tx(
+    "Başlangıç yeteneği kurulamadı.",
+    "Could not install the starter skill.",
+    locale,
+  );
+  if (status === 404) {
+    return tx(
+      "Seçilen şablon bulunamadı.",
+      "Selected starter template was not found.",
+      locale,
+    );
+  }
+  if (status === 409) {
+    return tx(
+      "Bu başlangıç yeteneği zaten kurulu.",
+      "This starter skill is already installed.",
+      locale,
+    );
+  }
+  return localizeApiErrorDetailTr(status, detail, fallback, locale);
+}
