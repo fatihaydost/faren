@@ -26,6 +26,15 @@ from faren.actions.models import (
     validate_mcp_session_id,
     validate_mcp_tool_name,
 )
+from faren.actions.queue import (
+    DEFAULT_PENDING_ACTION_TTL_DAYS,
+    ActionConflictError,
+    ActionForbiddenError,
+    ActionNotFoundError,
+    ActionQueueError,
+    ActionQueueService,
+    ActionValidationError,
+)
 from faren.actions.registry import (
     McpPolicyForbiddenError,
     McpRegistryError,
@@ -39,6 +48,7 @@ from faren.actions.registry import (
 )
 
 __all__ = [
+    "DEFAULT_PENDING_ACTION_TTL_DAYS",
     "MCP_AUTH_PREFIX_RE",
     "MCP_DISCOVERED_TOOLS_MAX_BYTES",
     "MCP_MAX_DISCOVERED_TOOLS",
@@ -49,6 +59,12 @@ __all__ = [
     "MCP_TOOL_DESCRIPTION_MAX_CHARS",
     "MCP_TOOL_NAME_RE",
     "MCP_TOOL_SCHEMA_MAX_BYTES",
+    "ActionConflictError",
+    "ActionForbiddenError",
+    "ActionNotFoundError",
+    "ActionQueueError",
+    "ActionQueueService",
+    "ActionValidationError",
     "McpClientError",
     "McpClientManager",
     "McpDiscoveredTool",
