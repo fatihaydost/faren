@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
@@ -847,5 +848,61 @@ async def test_starter_templates_valid_fetch_tiers_and_builtin_install(tmp_path:
         state_map = {t.template_id: installed for t, installed in after}
         assert state_map["scholarships_grants"] is True
         assert state_map["price_stock_watch"] is False
+    finally:
+        await db.close()
+
+
+def test_render_telegram_alert_drops_percent_encoded_secret_url() -> None:
+    """m2 defense-in-depth: percent-encoded secret tokens in link URLs are dropped."""
+    secret_val = "s3cr3t/tok=99"
+    alert = AlertRow(
+        alert_id="alt_pct_1",
+        brief_id=None,
+        radar_id=None,
+        source_id="src_1",
+        run_id=None,
+        severity="high",
+        title="Grant notice",
+        body="Summary body",
+        links=[
+            {
+                "label": "Leaky encoded link",
+                "url": "https://example.org/item?k=s3cr3t%2Ftok%3D99",
+                "source_id": "src_1",
+                "record_key": "k1",
+            },
+            {
+                "label": "Safe link",
+                "url": "https://example.org/grants/clean-2026",
+                "source_id": "src_1",
+                "record_key": "k2",
+            },
+        ],
+        probation_badge=None,
+        read_at=None,
+        created_at=_TS,
+    )
+    rendered = render_telegram_alert_message(alert=alert, locale="en", secrets=(secret_val,))
+    assert "s3cr3t" not in rendered
+    assert "s3cr3t%2Ftok%3D99" not in rendered
+    assert "https://example.org/grants/clean-2026" in rendered
+
+
+@pytest.mark.asyncio
+async def test_telegram_service_close_reraises_assertion_error(tmp_path: Path) -> None:
+    """m3 C6 parity: close() re-raises AssertionError from completed background delivery tasks."""
+    db = Database(tmp_path / "m7_tg_close.db")
+    await db.initialize()
+    try:
+        tg = TelegramService(db=db, config=None, now_fn=lambda: _TS)
+
+        async def _boom() -> None:
+            raise AssertionError("forbidden transport called")
+
+        task: asyncio.Task[None] = asyncio.create_task(_boom())
+        tg._tasks.add(task)
+        await asyncio.sleep(0)
+        with pytest.raises(AssertionError, match="forbidden transport called"):
+            await tg.close()
     finally:
         await db.close()

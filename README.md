@@ -69,9 +69,9 @@ When enabled MCP tools are configured with **Requires approval**, change summari
 ![Non-blocking Action Approval Queue displaying a pending editable JSON proposal alongside a live executed MCP action](docs/screenshots/hitl-actions-en-light.png)
 
 ### Curated Starter Templates
-Start tracking common real-world pages in seconds from **`+ New Source`** with Faren's built-in **Starter Templates** (*Scholarships & Grants*, *Job Postings*, *Product Price Drops*, and *Official Announcements*). Selecting a template prefills the goal and recommended acquisition tier (`static_http` or `browser`, automatically falling back when headless Chromium is unavailable) and lets you install its paired Markdown+YAML skill in one click.
+Start tracking common real-world pages in seconds from **`+ Add source`** with Faren's built-in **Starter Templates** (*Scholarships & Grants*, *Price & Stock Watch*, *Competitor Catalog & Releases*, and *Municipal & Official Announcements*). Selecting a template prefills the goal and recommended acquisition tier (`static_http` or `browser`, automatically falling back when headless Chromium is unavailable) and lets you install its paired Markdown+YAML skill in one click.
 
-![New Source modal displaying curated Starter Templates with one-click skill installation](docs/screenshots/starter-templates-en-light.png)
+![Add source modal displaying curated Starter Templates with one-click skill installation](docs/screenshots/starter-templates-en-light.png)
 
 ### Preference Learning Loop & Telegram Push Alerts
 Vote `👍 / 👎` on change summaries in the web UI or straight from Telegram inline buttons. Under **Settings → Preferences**, distill repeated feedback into deterministic **`$0` `mute` / `boost` rules** (suppressing muted changes *before* calling the Analyst and feeding bounded recent feedback notes into change summaries) and manage optional **Telegram** push notifications with masked chat ID status, one-click test delivery, and inline callback sync.

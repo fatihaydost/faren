@@ -179,7 +179,9 @@ export function PreferencesTab({ radars = [], now }: PreferencesTabProps) {
         setNewField("");
         setCreatingRule(false);
         setRulesNotice(
-          tx("Tercih kuralı eklendi.", "Preference rule added."),
+          localeRef.current === "en"
+            ? "Preference rule added."
+            : "Tercih kuralı eklendi.",
         );
       })
       .catch((err: unknown) => {
@@ -209,14 +211,12 @@ export function PreferencesTab({ radars = [], now }: PreferencesTabProps) {
         setDistilling(false);
         setRulesNotice(
           createdList.length > 0
-            ? tx(
-                `${res.analyzed_feedback_count} geri bildirim incelendi, ${createdList.length} yeni kural çıkarıldı.`,
-                `Analyzed ${res.analyzed_feedback_count} feedback entries and created ${createdList.length} new rule(s).`,
-              )
-            : tx(
-                `${res.analyzed_feedback_count} geri bildirim incelendi; yeni tekrarlayan kalıp bulunmadı.`,
-                `Analyzed ${res.analyzed_feedback_count} feedback entries; no new recurring patterns found.`,
-              ),
+            ? localeRef.current === "en"
+              ? `Analyzed ${res.analyzed_feedback_count} feedback entries and created ${createdList.length} new rule(s).`
+              : `${res.analyzed_feedback_count} geri bildirim incelendi, ${createdList.length} yeni kural çıkarıldı.`
+            : localeRef.current === "en"
+              ? `Analyzed ${res.analyzed_feedback_count} feedback entries; no new recurring patterns found.`
+              : `${res.analyzed_feedback_count} geri bildirim incelendi; yeni tekrarlayan kalıp bulunmadı.`,
         );
       })
       .catch((err: unknown) => {
@@ -261,7 +261,11 @@ export function PreferencesTab({ radars = [], now }: PreferencesTabProps) {
         setRules((prev) => prev.filter((item) => item.rule_id !== ruleId));
         setConfirmDeleteId(null);
         setBusyRuleId(null);
-        setRulesNotice(tx("Tercih kuralı silindi.", "Preference rule deleted."));
+        setRulesNotice(
+          localeRef.current === "en"
+            ? "Preference rule deleted."
+            : "Tercih kuralı silindi.",
+        );
       })
       .catch((err: unknown) => {
         const status = err instanceof ApiError ? err.status : null;
@@ -287,14 +291,12 @@ export function PreferencesTab({ radars = [], now }: PreferencesTabProps) {
         setTgBusy(false);
         setTgNotice(
           updated.enabled
-            ? tx(
-                "Telegram bildirimleri açıldı.",
-                "Telegram push alerts enabled.",
-              )
-            : tx(
-                "Telegram bildirimleri kapatıldı.",
-                "Telegram push alerts disabled.",
-              ),
+            ? localeRef.current === "en"
+              ? "Telegram push alerts enabled."
+              : "Telegram bildirimleri açıldı."
+            : localeRef.current === "en"
+              ? "Telegram push alerts disabled."
+              : "Telegram bildirimleri kapatıldı.",
         );
       })
       .catch((err: unknown) => {
@@ -318,10 +320,9 @@ export function PreferencesTab({ radars = [], now }: PreferencesTabProps) {
             : prev,
         );
         setTgNotice(
-          tx(
-            "Test mesajı Telegram sohbetinize gönderildi.",
-            "Test message sent to your Telegram chat.",
-          ),
+          localeRef.current === "en"
+            ? "Test message sent to your Telegram chat."
+            : "Test mesajı Telegram sohbetinize gönderildi.",
         );
       })
       .catch((err: unknown) => {

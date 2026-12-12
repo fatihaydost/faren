@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -306,6 +306,9 @@ def render_telegram_alert_message(
         if not isinstance(raw_url, str) or not is_safe_clickable_http_url(raw_url):
             continue
         if redact_secrets(raw_url, secrets) != raw_url:
+            continue
+        decoded_url = unquote(raw_url)
+        if redact_secrets(decoded_url, secrets) != decoded_url:
             continue
         if raw_url in seen_urls:
             continue
@@ -1092,8 +1095,12 @@ class TelegramService:
         if still_pending:
             await asyncio.gather(*still_pending, return_exceptions=True)
         for task in done:
-            with contextlib.suppress(BaseException):
+            try:
                 task.result()
+            except AssertionError:
+                raise
+            except BaseException:
+                pass
 
 
 __all__ = [

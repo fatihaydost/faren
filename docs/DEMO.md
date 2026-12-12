@@ -45,10 +45,10 @@ This walkthrough exercises the full Faren v1.0 loop locally against the built-in
 
 ## Minute 0–2: Starter Templates & Explore → Schema Lock
 
-1. Click **`+ New Source`** (`+ Yeni Kaynak`) in the sidebar.
-2. In the **Starter Templates** strip, click **Scholarships & Grants** (*Burslar ve Hibeler*):
+1. Click **`+ Add source`** (`+ Kaynak ekle`) in the sidebar.
+2. In the **Starter Templates** strip, click **Scholarships & Grants** (*Burs & Hibe İlanları*):
    - Observe the goal and page reading mode (`static_http`) prefill automatically.
-   - Click **Install Skill** to install the curated `scholarships-grants` Markdown+YAML skill (`is_builtin=true`; clicking a second time transitions cleanly to the `Installed` chip).
+   - Click **Install starter skill** to install the curated `scholarships-grants-triage` Markdown+YAML skill (`is_builtin=true`; clicking a second time transitions cleanly to the `Installed` chip).
 3. Enter the local fixture URL `http://127.0.0.1:8765/announcements` and name it **Scholarship Board**, then click **Start Explore**.
 4. Wait for the Explorer agent to inspect the page, run its candidate extractor inside the `--network=none` Docker sandbox, and present sample records.
 5. Click **Approve & Lock Schema**. Future checks will enforce the locked fields and record key automatically.
@@ -81,13 +81,14 @@ This walkthrough exercises the full Faren v1.0 loop locally against the built-in
 2. Run the Radar (or click **Check now**). The change-triggered Analyst wakes up, applies your installed **Scholarships & Grants** skill, produces a consolidated briefing and web alert with host-verified links, and pushes a plain-text Telegram summary if Telegram is enabled.
 3. **Give `👍 / 👎` feedback** on an alert item (or tap the inline `👍 / 👎` button in Telegram):
    - Go to **Settings → Preferences** (`Ayarlar → Tercihler`).
-   - Click **Suggest rules from feedback** (`Geri bildirimden kural öner`) — runs deterministically at **`$0`** by default — or create a manual **`mute`** / **`boost`** rule (for example, mute `"Sponsored"`).
+   - Click **Distill from feedback** (`Geri bildirimden kural çıkar`) — runs deterministically at **`$0`** by default — or create a manual **`mute`** / **`boost`** rule (for example, mute `"Sponsored"`).
    - When all changes in a subsequent check match `mute` rules, Faren suppresses the brief and Telegram alert **before** calling the Analyst (`$0.00` LLM).
 4. **Human-in-the-Loop MCP Actions (optional):**
    - Under **Settings → MCP Servers**, register a Streamable HTTP MCP server, click **Discover**, and set a write tool to **`Requires approval`** (tools always start **`Disabled`**).
    - When the Analyst proposes a follow-up action, open the **Actions** panel, inspect or edit the JSON arguments, and click **Approve & run** (or **Reject** to skip safely).
 5. **Telegram Delivery (optional):**
-   - Under **Settings → Preferences**, inspect the masked chat ID status, toggle **Enable Telegram alerts**, click **Send test**, and click **Sync feedback** to pull inline `👍 / 👎` votes back into Faren without overwriting existing web feedback notes.
+   - Under **Settings → Preferences**, inspect the masked chat ID status, toggle **Enable Telegram alerts**, and click **Send test message** to verify delivery.
+   - Inline `👍 / 👎` feedback callbacks sync automatically when Faren's background scheduler is running (`uv run faren`), or on demand via `POST /api/telegram/poll-callbacks` (preserving any existing web feedback notes).
 
 ---
 
