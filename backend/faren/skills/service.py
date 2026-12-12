@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict
 
-from faren.agent.dom_inspector import escape_untrusted_delimiters
+from faren.delimiters import escape_untrusted_delimiters
 from faren.ids import new_ulid
 from faren.llm.redaction import redact_secrets
 from faren.skills.markdown import (

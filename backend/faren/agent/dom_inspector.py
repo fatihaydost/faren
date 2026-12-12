@@ -25,6 +25,13 @@ from bs4 import (
 )
 from soupsieve import SelectorSyntaxError
 
+from faren.delimiters import (
+    UNTRUSTED_END,
+    UNTRUSTED_FEEDBACK_END,
+    UNTRUSTED_FEEDBACK_START,
+    UNTRUSTED_START,
+    escape_untrusted_delimiters,
+)
 from faren.errors import ModelCorrectableError
 from faren.fetch.http_fetcher import is_pdf_magic
 from faren.records.models import is_valid_http_url
@@ -36,29 +43,9 @@ MAX_INSPECT_SELECTOR_CHARS: int = 256
 MAX_INSPECT_OUTPUT_CHARS: int = 4_000
 MAX_INSPECT_SERIALIZE_CHARS: int = 250_000
 INSPECT_TIMEOUT_S: float = 2.0
-UNTRUSTED_START: str = "<<<UNTRUSTED_SNAPSHOT_DATA>>>"
-UNTRUSTED_END: str = "<<<END_UNTRUSTED_SNAPSHOT_DATA>>>"
-UNTRUSTED_FEEDBACK_START: str = "<<<UNTRUSTED_FEEDBACK_NOTES>>>"
-UNTRUSTED_FEEDBACK_END: str = "<<<END_UNTRUSTED_FEEDBACK_NOTES>>>"
 DOM_PARSE_CACHE_MAX_ENTRIES: int = 4
 
-_ESCAPED_DELIMITER_TOKEN: str = "[ESCAPED_DELIMITER]"
 _TRUNCATION_MARKER: str = "\n<!-- truncated -->"
-
-# Bounded-quantifier O(N) pattern (zero unbounded backtracking / ReDoS):
-# - Matches raw <<<...>>>, HTML entity &lt;&lt;&lt;...&gt;&gt;&gt;, lxml-mangled <...> / </...>,
-#   whitespace/hyphen separator variants, and bare UNTRUSTED_SNAPSHOT_DATA /
-#   UNTRUSTED_FEEDBACK_NOTES tokens (M7 C1).
-# - Minimum match length is 21 chars ("UNTRUSTEDSNAPSHOTDATA") / 22 chars
-#   ("UNTRUSTEDFEEDBACKNOTES"), strictly greater than len("[ESCAPED_DELIMITER]") == 19,
-#   so escaping never expands text length and is idempotent.
-_UNTRUSTED_DELIMITER_RE: re.Pattern[str] = re.compile(
-    r"(?:(?:<<<|&lt;&lt;&lt;|</?)\s{0,8})?"
-    r"(?:END[\s_-]{0,8})?"
-    r"UNTRUSTED[\s_-]{0,8}(?:SNAPSHOT[\s_-]{0,8}DATA|FEEDBACK[\s_-]{0,8}NOTES)"
-    r"(?:\s{0,8}(?:>>>|&gt;&gt;&gt;|>))?",
-    re.IGNORECASE,
-)
 
 _NON_TEXT_STRINGS: tuple[type[NavigableString], ...] = (
     Comment,
@@ -259,17 +246,6 @@ class DomParseCache:
     def __len__(self) -> int:
         with self._lock:
             return len(self._entries)
-
-
-def escape_untrusted_delimiters(text: str) -> str:
-    """Neutralize untrusted snapshot delimiter breakout attempts in linear time.
-
-    Replaces case-insensitive raw, whitespace/separator-mutated, HTML-entity-encoded, and
-    tag-mangled delimiter variants with a bracketed sentinel strictly shorter than the
-    shortest match, so nested/overlapping constructions cannot reconstruct a delimiter,
-    output never grows, and repeated calls are strictly idempotent.
-    """
-    return _UNTRUSTED_DELIMITER_RE.sub(_ESCAPED_DELIMITER_TOKEN, text)
 
 
 def wrap_untrusted_snapshot(text: str) -> str:
