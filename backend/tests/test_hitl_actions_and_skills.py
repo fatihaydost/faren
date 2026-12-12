@@ -42,7 +42,7 @@ from faren.events import ActionPendingEvent, SSEEvent
 from faren.fetch.ssrf import FetchPolicy
 from faren.llm.models import AttemptRecord, RouterResult
 from faren.radar.models import ChangeEvent
-from faren.records.models import FieldDef, Record, RecordSchema
+from faren.records.models import Expectations, FieldDef, Record, RecordSchema
 from faren.skills.markdown import (
     SkillMarkdownError,
     parse_skill_markdown,
@@ -56,7 +56,7 @@ from faren.skills.service import (
     SkillValidationError,
     format_skills_context_for_analyst_tx,
 )
-from faren.sources.models import BuiltinExtractorRef, Expectations, FetchPlan, SourceSpec
+from faren.sources.models import BuiltinExtractorRef, FetchPlan, SourceSpec
 from faren.storage.db import Database
 from faren.storage.repositories import (
     AuditLogRepository,

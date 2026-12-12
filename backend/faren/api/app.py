@@ -24,7 +24,8 @@ from pydantic.json_schema import models_json_schema
 
 from faren import __version__
 from faren.actions.mcp_client import McpClientManager
-from faren.actions.registry import ToolRegistry
+from faren.actions.queue import ActionQueueService
+from faren.actions.registry import McpServerLockRegistry, ToolRegistry
 from faren.agent.analyst import AnalystService
 from faren.agent.health_canary import HealthCanary
 from faren.agent.repairer import RepairerService
@@ -33,7 +34,10 @@ from faren.agent.service import (
     FAREN_GLOBAL_DAILY_TOKEN_BUDGET_ENV,
     ExploreService,
 )
+from faren.api.actions_router import create_actions_router
 from faren.api.dto import (
+    ActionApproveRequest,
+    ActionRejectRequest,
     AlertDTO,
     AlertLinkDTO,
     AlertReadAllRequest,
@@ -77,6 +81,8 @@ from faren.api.dto import (
     ModelConfigRoleUpdateResponse,
     ModelConfigsListResponse,
     ModelTargetDTO,
+    PendingActionDTO,
+    PendingActionsListResponse,
     PreferencesDTO,
     PreferencesUpdateRequest,
     ProbationStatusResponse,
@@ -104,6 +110,13 @@ from faren.api.dto import (
     SecretMetadataDTO,
     SecretsListResponse,
     SecretUpdateRequest,
+    SkillCreateRequest,
+    SkillDeleteResponse,
+    SkillDTO,
+    SkillExportResponse,
+    SkillImportRequest,
+    SkillsListResponse,
+    SkillUpdateRequest,
     SnapshotBundleSummaryDTO,
     SnapshotDocMetaDTO,
     SnapshotPreviewResponse,
@@ -134,6 +147,7 @@ from faren.api.security import (
     validate_port_allowlist,
 )
 from faren.api.settings_router import build_effective_router_config, create_settings_router
+from faren.api.skills_router import create_skills_router
 from faren.api.sources_router import create_sources_router
 from faren.api.sse import EventBus, create_sse_router
 from faren.api.xray_router import create_xray_router
@@ -186,6 +200,7 @@ from faren.sandbox.image_builder import (
     FAREN_SANDBOX_IMAGE_DIGEST_ENV,
     SANDBOX_IMAGE_ID_FILENAME,
 )
+from faren.skills.service import SkillService
 from faren.sources.builtin_extractors import create_default_builtin_registry
 from faren.sources.locks import SourceLockRegistry
 from faren.sources.orchestrator import SourceRunOrchestrator
@@ -324,6 +339,17 @@ _API_DTO_MODELS: tuple[type[Any], ...] = (
     McpToolTestRequest,
     McpToolCallDTO,
     McpToolCallsListResponse,
+    PendingActionDTO,
+    PendingActionsListResponse,
+    ActionApproveRequest,
+    ActionRejectRequest,
+    SkillDTO,
+    SkillsListResponse,
+    SkillCreateRequest,
+    SkillUpdateRequest,
+    SkillDeleteResponse,
+    SkillExportResponse,
+    SkillImportRequest,
 )
 
 
@@ -1115,6 +1141,7 @@ def create_app(
                     event_bus=bus,
                     secrets_provider=redaction_registry.snapshot,
                 )
+                mcp_locks = McpServerLockRegistry()
                 mcp_client = McpClientManager(
                     policy=active_policy,
                     secret_resolver=secret_resolver,
@@ -1127,6 +1154,17 @@ def create_app(
                     client=mcp_client,
                     policy=active_policy,
                     self_bind_port=valid_bind_port,
+                    secrets_provider=redaction_registry.snapshot,
+                    locks=mcp_locks,
+                )
+                action_queue_service = ActionQueueService(
+                    db=db,
+                    client=mcp_client,
+                    locks=mcp_locks,
+                    secrets_provider=redaction_registry.snapshot,
+                )
+                skill_service = SkillService(
+                    db=db,
                     secrets_provider=redaction_registry.snapshot,
                 )
                 radar_batch_service = RadarBatchService(
@@ -1213,12 +1251,33 @@ def create_app(
                         recovered_briefs,
                     )
 
+                # M6b I4: Exact pending_actions startup sequence:
+                # (1) sweep orphaned 'executing' -> (2) expire overdue 'pending' -> (3) 90d prune.
+                (
+                    swept_actions,
+                    expired_actions,
+                    pruned_actions,
+                ) = await action_queue_service.startup_maintenance(
+                    retention_days=DEFAULT_RETENTION_DAYS
+                )
+                if swept_actions > 0 or expired_actions > 0 or pruned_actions > 0:
+                    logger.info(
+                        "Startup pending_actions maintenance: swept %d orphaned executing, "
+                        "expired %d overdue, pruned %d terminal (> %d days)",
+                        swept_actions,
+                        expired_actions,
+                        pruned_actions,
+                        DEFAULT_RETENTION_DAYS,
+                    )
+
                 fastapi_app.state.db = db
                 fastapi_app.state.secret_store = secret_store
                 fastapi_app.state.redaction_registry = redaction_registry
                 fastapi_app.state.spec_manager = spec_manager
                 fastapi_app.state.mcp_client = mcp_client
                 fastapi_app.state.tool_registry = tool_registry
+                fastapi_app.state.action_queue_service = action_queue_service
+                fastapi_app.state.skill_service = skill_service
                 fastapi_app.state.model_config_lock = asyncio.Lock()
                 fastapi_app.state.openrouter_api_key = openrouter_api_key
                 fastapi_app.state.instance_lock = instance_lock
@@ -1373,6 +1432,8 @@ def create_app(
                             exc_info=True,
                         )
                 fastapi_app.state.explore_service = None
+                fastapi_app.state.skill_service = None
+                fastapi_app.state.action_queue_service = None
                 fastapi_app.state.tool_registry = None
                 fastapi_app.state.mcp_client = None
                 fastapi_app.state.spec_manager = None
@@ -1430,6 +1491,8 @@ def create_app(
     app.state.spec_manager = None
     app.state.mcp_client = None
     app.state.tool_registry = None
+    app.state.action_queue_service = None
+    app.state.skill_service = None
     app.state.model_config_lock = None
     app.state.openrouter_api_key = None
     app.state.instance_lock = None
@@ -1519,6 +1582,8 @@ def create_app(
     app.include_router(create_radars_router())
     app.include_router(create_settings_router())
     app.include_router(create_mcp_router())
+    app.include_router(create_actions_router())
+    app.include_router(create_skills_router())
 
     return app
 

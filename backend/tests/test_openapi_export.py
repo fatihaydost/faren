@@ -52,6 +52,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "repair.completed": "#/components/schemas/RepairCompletedEvent",
         "analyst.completed": "#/components/schemas/AnalystCompletedEvent",
         "spec.updated": "#/components/schemas/SpecUpdatedEvent",
+        "action.pending": "#/components/schemas/ActionPendingEvent",
         "run.finished": "#/components/schemas/RunFinishedEvent",
     }
     expected_payload_by_event = {
@@ -67,6 +68,7 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "RepairCompletedEvent": "#/components/schemas/RepairCompletedPayload",
         "AnalystCompletedEvent": "#/components/schemas/AnalystCompletedPayload",
         "SpecUpdatedEvent": "#/components/schemas/SpecUpdatedPayload",
+        "ActionPendingEvent": "#/components/schemas/ActionPendingPayload",
         "RunFinishedEvent": "#/components/schemas/RunFinishedPayload",
     }
 
@@ -131,6 +133,17 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "FeedbackDTO",
         "FeedbackCreateRequest",
         "FeedbackListResponse",
+        "PendingActionDTO",
+        "PendingActionsListResponse",
+        "ActionApproveRequest",
+        "ActionRejectRequest",
+        "SkillDTO",
+        "SkillsListResponse",
+        "SkillCreateRequest",
+        "SkillUpdateRequest",
+        "SkillDeleteResponse",
+        "SkillExportResponse",
+        "SkillImportRequest",
         "RecordSchema",
         "FieldDef",
         "Expectations",
@@ -158,6 +171,14 @@ def test_openapi_schema_exposes_discriminated_sse_union_and_cursor_paginated_dto
         "/api/alerts/read-all",
         "/api/feedback",
         "/api/feedback/{feedback_id}",
+        "/api/actions",
+        "/api/actions/{action_id}",
+        "/api/actions/{action_id}/approve",
+        "/api/actions/{action_id}/reject",
+        "/api/skills",
+        "/api/skills/{skill_id}",
+        "/api/skills/{skill_id}/export",
+        "/api/skills/import",
     ):
         assert expected_path in schema["paths"], f"Missing OpenAPI path {expected_path!r}"
     assert "delete" in schema["paths"]["/api/sources/{source_id}"]
