@@ -38,6 +38,7 @@ SSEEventType = Literal[
     "repair.completed",
     "analyst.completed",
     "spec.updated",
+    "action.pending",
     "run.finished",
 ]
 RepairTriggerEventReason = Literal["extract_error", "empty_drift", "key_drift", "manual"]
@@ -360,6 +361,32 @@ class SpecUpdatedPayload(BaseModel):
         return _reject_bool_and_non_finite(value)
 
 
+class ActionPendingPayload(BaseModel):
+    """Typed payload for ``action.pending`` SSE events (M6b HITL queue, I1)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    action_id: str = Field(..., min_length=1)
+    brief_id: str | None = None
+    server_id: str | None = None
+    server_name: str = Field(..., min_length=1, max_length=120)
+    tool_name: str = Field(..., min_length=1, max_length=128)
+    title: str = Field(..., min_length=1, max_length=160)
+    expires_at: UtcDatetime
+
+    @field_validator("action_id", "server_name", "tool_name", "title")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "value")
+
+    @field_validator("brief_id", "server_id")
+    @classmethod
+    def _validate_optional_ids(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "identifier")
+        return value
+
+
 class RunFinishedPayload(BaseModel):
     """Typed payload for ``run.finished`` SSE events."""
 
@@ -545,6 +572,28 @@ class SpecUpdatedEvent(_SourceSSEEvent):
     payload: SpecUpdatedPayload
 
 
+class ActionPendingEvent(_BaseSSEEvent):
+    """Typed ``action.pending`` SSE event envelope (radar-scoped and/or source-scoped, M6b I1)."""
+
+    source_id: str | None = None
+    run_id: str | None = None
+    type: Literal["action.pending"] = "action.pending"
+    payload: ActionPendingPayload
+
+    @field_validator("source_id", "run_id")
+    @classmethod
+    def _validate_optional_ids(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name or "identifier")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_scope(self) -> ActionPendingEvent:
+        if self.radar_id is None and self.source_id is None:
+            raise ValueError("ActionPendingEvent requires at least one of radar_id or source_id")
+        return self
+
+
 class RunFinishedEvent(_DomainSSEEvent):
     """Typed ``run.finished`` SSE event envelope."""
 
@@ -565,6 +614,7 @@ SSEEvent = Annotated[
     | RepairCompletedEvent
     | AnalystCompletedEvent
     | SpecUpdatedEvent
+    | ActionPendingEvent
     | RunFinishedEvent,
     Field(discriminator="type"),
 ]
@@ -947,6 +997,41 @@ def make_spec_updated_event(
     )
 
 
+def make_action_pending_event(
+    *,
+    action_id: str,
+    server_name: str,
+    tool_name: str,
+    title: str,
+    expires_at: datetime,
+    brief_id: str | None = None,
+    server_id: str | None = None,
+    radar_id: str | None = None,
+    source_id: str | None = None,
+    run_id: str | None = None,
+    now: datetime | None = None,
+    event_id: str | None = None,
+) -> ActionPendingEvent:
+    """Build a typed ``action.pending`` SSE event envelope (M6b I1)."""
+    ts, resolved_id = _resolve_ts_and_event_id(now=now, event_id=event_id)
+    return ActionPendingEvent(
+        event_id=resolved_id,
+        ts=ts,
+        radar_id=radar_id,
+        source_id=source_id,
+        run_id=run_id,
+        payload=ActionPendingPayload(
+            action_id=action_id,
+            brief_id=brief_id,
+            server_id=server_id,
+            server_name=server_name,
+            tool_name=tool_name,
+            title=title,
+            expires_at=validate_utc_datetime(expires_at),
+        ),
+    )
+
+
 def persist_sse_event_in_tx(
     conn: sqlite3.Connection,
     event: SSEEvent,
@@ -1015,6 +1100,8 @@ def make_run_finished_event(
 
 
 __all__ = [
+    "ActionPendingEvent",
+    "ActionPendingPayload",
     "AnalystCompletedEvent",
     "AnalystCompletedPayload",
     "AnalystCompletedStatus",
@@ -1051,6 +1138,7 @@ __all__ = [
     "SpecUpdatedEvent",
     "SpecUpdatedPayload",
     "SystemHeartbeatEvent",
+    "make_action_pending_event",
     "make_analyst_completed_event",
     "make_diff_computed_event",
     "make_explore_updated_event",
