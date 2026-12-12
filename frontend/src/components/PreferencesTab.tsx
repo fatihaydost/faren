@@ -334,10 +334,114 @@ export function PreferencesTab({ radars = [], now }: PreferencesTabProps) {
 
   return (
     <div className="settings-stack" data-preferences-tab="true">
+      <section className="xray-card telegram-card" data-telegram-card="true">
+        <div className="pref-section-head">
+          <div>
+            <h2 className="telegram-card-title">
+              <BellIcon />
+              <span>{tx("Telegram Bildirimleri", "Telegram Alerts")}</span>
+            </h2>
+            <p className="xray-muted">
+              {tx(
+                "Onaylı değişiklikleri yalnızca doğrulanmış bağlantılar ve tek tık 👍/👎 düğmeleriyle düz metin olarak Telegram'a iletin.",
+                "Forward confirmed updates to Telegram as plain text with verified links and one-tap 👍/👎 feedback buttons.",
+              )}
+            </p>
+          </div>
+          {telegram ? (
+            <span className="xray-chip" data-telegram-configured={String(telegram.configured)}>
+              <ShieldCheckIcon />
+              <span>
+                {telegram.configured
+                  ? tx("Yapılandırıldı", "Configured")
+                  : tx("Yapılandırılmadı", "Not configured")}
+              </span>
+            </span>
+          ) : null}
+        </div>
+
+        {tgError !== null ? (
+          <div className="explore-alert explore-alert--danger" role="alert">
+            <AlertOctagonIcon />
+            <p className="explore-alert-text">{tgError}</p>
+          </div>
+        ) : null}
+
+        {tgNotice !== null ? (
+          <div className="explore-alert explore-alert--info" role="status">
+            <CheckCircleIcon />
+            <p className="explore-alert-text">{tgNotice}</p>
+          </div>
+        ) : null}
+
+        {tgLoading ? (
+          <p className="xray-muted">
+            {tx("Telegram durumu yükleniyor…", "Loading Telegram status…")}
+          </p>
+        ) : telegram ? (
+          <div className="telegram-status-body">
+            {telegram.configured ? (
+              <p className="xray-muted">
+                {tx("Sohbet kimliği:", "Chat ID:")}{" "}
+                <code className="num">{telegram.masked_chat_id ?? "****"}</code>
+                {telegram.last_sent_at ? (
+                  <>
+                    {" · "}
+                    {tx("Son gönderim:", "Last sent:")}{" "}
+                    <span className="num">
+                      {formatTimestampTr(telegram.last_sent_at, now, locale)}
+                    </span>
+                  </>
+                ) : null}
+              </p>
+            ) : (
+              <p className="xray-muted">
+                {tx(
+                  "Etkinleştirmek için ~/.config/faren/.env dosyasına TELEGRAM_BOT_TOKEN ve TELEGRAM_CHAT_ID ekleyip sunucuyu yeniden başlatın.",
+                  "To enable, add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to ~/.config/faren/.env and restart the server.",
+                )}
+              </p>
+            )}
+
+            {telegram.last_error ? (
+              <p className="xray-muted" data-telegram-last-error="true">
+                {tx("Son teslimat uyarısı:", "Last delivery note:")}{" "}
+                {telegram.last_error}
+              </p>
+            ) : null}
+
+            <div className="telegram-actions">
+              <button
+                type="button"
+                className={telegram.enabled ? "btn quiet" : "btn primary"}
+                disabled={tgBusy || !telegram.configured}
+                data-action="toggle-telegram"
+                onClick={handleToggleTelegram}
+              >
+                {telegram.enabled
+                  ? tx("Telegram bildirimlerini kapat", "Disable Telegram alerts")
+                  : tx("Telegram bildirimlerini aç", "Enable Telegram alerts")}
+              </button>
+              <button
+                type="button"
+                className="btn quiet"
+                disabled={tgBusy || !telegram.configured}
+                data-action="send-telegram-test"
+                onClick={handleSendTelegramTest}
+              >
+                {tx("Test mesajı gönder", "Send test message")}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </section>
+
       <section className="xray-card">
         <div className="pref-section-head">
           <div>
-            <h2>{tx("Tercihler ve Bildirimler", "Preferences & Alerts")}</h2>
+            <h2 className="pref-section-title">
+              {tx("Tercihler ve Bildirimler", "Preferences & Alerts")}
+            </h2>
             <p className="xray-muted">
               {tx(
                 "Sessize alma ve anahtar kelime kuralları değişikliği $0 maliyetle eler; öne çıkarma kuralları önemli kayıtları üste taşır.",
@@ -585,108 +689,6 @@ export function PreferencesTab({ radars = [], now }: PreferencesTabProps) {
             })}
           </div>
         )}
-      </section>
-
-      <section className="xray-card telegram-card" data-telegram-card="true">
-        <div className="pref-section-head">
-          <div>
-            <h3 className="telegram-card-title">
-              <BellIcon />
-              <span>{tx("Telegram Bildirimleri", "Telegram Alerts")}</span>
-            </h3>
-            <p className="xray-muted">
-              {tx(
-                "Onaylı değişiklikleri yalnızca doğrulanmış bağlantılar ve tek tık 👍/👎 düğmeleriyle düz metin olarak Telegram'a iletin.",
-                "Forward confirmed updates to Telegram as plain text with verified links and one-tap 👍/👎 feedback buttons.",
-              )}
-            </p>
-          </div>
-          {telegram ? (
-            <span className="xray-chip" data-telegram-configured={String(telegram.configured)}>
-              <ShieldCheckIcon />
-              <span>
-                {telegram.configured
-                  ? tx("Yapılandırıldı", "Configured")
-                  : tx("Yapılandırılmadı", "Not configured")}
-              </span>
-            </span>
-          ) : null}
-        </div>
-
-        {tgError !== null ? (
-          <div className="explore-alert explore-alert--danger" role="alert">
-            <AlertOctagonIcon />
-            <p className="explore-alert-text">{tgError}</p>
-          </div>
-        ) : null}
-
-        {tgNotice !== null ? (
-          <div className="explore-alert explore-alert--info" role="status">
-            <CheckCircleIcon />
-            <p className="explore-alert-text">{tgNotice}</p>
-          </div>
-        ) : null}
-
-        {tgLoading ? (
-          <p className="xray-muted">
-            {tx("Telegram durumu yükleniyor…", "Loading Telegram status…")}
-          </p>
-        ) : telegram ? (
-          <div className="telegram-status-body">
-            {telegram.configured ? (
-              <p className="xray-muted">
-                {tx("Sohbet kimliği:", "Chat ID:")}{" "}
-                <code className="num">{telegram.masked_chat_id ?? "****"}</code>
-                {telegram.last_sent_at ? (
-                  <>
-                    {" · "}
-                    {tx("Son gönderim:", "Last sent:")}{" "}
-                    <span className="num">
-                      {formatTimestampTr(telegram.last_sent_at, now, locale)}
-                    </span>
-                  </>
-                ) : null}
-              </p>
-            ) : (
-              <p className="xray-muted">
-                {tx(
-                  "Etkinleştirmek için ~/.config/faren/.env dosyasına TELEGRAM_BOT_TOKEN ve TELEGRAM_CHAT_ID ekleyip sunucuyu yeniden başlatın.",
-                  "To enable, add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to ~/.config/faren/.env and restart the server.",
-                )}
-              </p>
-            )}
-
-            {telegram.last_error ? (
-              <p className="xray-muted" data-telegram-last-error="true">
-                {tx("Son teslimat uyarısı:", "Last delivery note:")}{" "}
-                {telegram.last_error}
-              </p>
-            ) : null}
-
-            <div className="telegram-actions">
-              <button
-                type="button"
-                className={telegram.enabled ? "btn quiet" : "btn primary"}
-                disabled={tgBusy || !telegram.configured}
-                data-action="toggle-telegram"
-                onClick={handleToggleTelegram}
-              >
-                {telegram.enabled
-                  ? tx("Telegram bildirimlerini kapat", "Disable Telegram alerts")
-                  : tx("Telegram bildirimlerini aç", "Enable Telegram alerts")}
-              </button>
-              <button
-                type="button"
-                className="btn quiet"
-                disabled={tgBusy || !telegram.configured}
-                data-action="send-telegram-test"
-                onClick={handleSendTelegramTest}
-              >
-                {tx("Test mesajı gönder", "Send test message")}
-              </button>
-            </div>
-          </div>
-        ) : null}
       </section>
     </div>
   );

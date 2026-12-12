@@ -5001,7 +5001,8 @@
 }
 
 .template-card--selected {
-  border-color: var(--accent);
+  border-color: var(--bi-primary);
+  box-shadow: 0 0 0 1px var(--bi-primary);
 }
 
 .template-card-select {
@@ -5053,6 +5054,13 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.pref-section-title {
+  margin: 0 0 4px 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .pref-form {
