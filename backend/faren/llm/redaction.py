@@ -42,6 +42,7 @@ _PROVIDER_KEY_RE: re.Pattern[str] = re.compile(
     r"(?<![A-Za-z0-9._-])"
     r"(?:sk-or-v1-[A-Za-z0-9._-]+|sk-or-[A-Za-z0-9._-]+|sk-proj-[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{20,})"
 )
+_TELEGRAM_BOT_PATH_RE: re.Pattern[str] = re.compile(r"(?i)(/bot)\d{5,15}:[A-Za-z0-9_-]{20,}")
 
 _FACTORY_LOCK = threading.Lock()
 _ACTIVE_FACTORY_SECRETS: dict[int, tuple[str, ...]] = {}
@@ -109,6 +110,7 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
     scrubbed = _SECRET_HEADER_UNQUOTED_RE.sub(rf"\g<prefix>{REDACTED_TOKEN}", scrubbed)
     scrubbed = _BEARER_TOKEN_RE.sub(rf"\1{REDACTED_TOKEN}", scrubbed)
     scrubbed = _PROVIDER_KEY_RE.sub(REDACTED_TOKEN, scrubbed)
+    scrubbed = _TELEGRAM_BOT_PATH_RE.sub(rf"\1{REDACTED_TOKEN}", scrubbed)
     return scrubbed
 
 

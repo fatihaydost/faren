@@ -51,7 +51,7 @@ from faren.storage.repositories import (
 )
 from faren.storage.secrets import SecretKind
 from faren.time import UtcDatetime
-from faren.urls import is_valid_http_url
+from faren.urls import is_safe_clickable_http_url
 
 RunRowStatus = Literal[
     "running",
@@ -893,8 +893,10 @@ class BriefItemScoreDTO(BaseModel):
     @field_validator("url")
     @classmethod
     def _validate_url(cls, value: str | None) -> str | None:
-        if value is not None and not is_valid_http_url(value):
-            raise ValueError(f"BriefItemScoreDTO url must be http:// or https://: {value!r}")
+        if value is not None and not is_safe_clickable_http_url(value):
+            raise ValueError(
+                f"BriefItemScoreDTO url must be a safe clickable http:// or https:// URL: {value!r}"
+            )
         return value
 
 
@@ -1143,8 +1145,10 @@ class AlertLinkDTO(BaseModel):
     @field_validator("url")
     @classmethod
     def _validate_url(cls, value: str) -> str:
-        if not is_valid_http_url(value):
-            raise ValueError(f"AlertLinkDTO url must be http:// or https://: {value!r}")
+        if not is_safe_clickable_http_url(value):
+            raise ValueError(
+                f"AlertLinkDTO url must be a safe clickable http:// or https:// URL: {value!r}"
+            )
         return value
 
 

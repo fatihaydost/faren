@@ -40,15 +40,65 @@ _EVENT_SORT_RANK: dict[str, int] = {"new": 0, "changed": 1, "gone": 2}
 _LINE_BREAK_RE: re.Pattern[str] = re.compile(r"[\r\n\t\v\f\x85\u2028\u2029]+")
 _ASCII_CONTROL_CHAR_RE: re.Pattern[str] = re.compile(r"[\x00-\x1f\x7f]+")
 _EXTRA_INVISIBLE_CHARS: frozenset[str] = frozenset({"\u034f", "\u180e"})
+
+# Unambiguous curated TLDs for pathless bare-domain stripping (M7 P1 / I1):
+# intentionally excludes common 2-letter English prose words (it, in, to, no, at, be, us, me, so)
+# and file/code extensions (js, ts, py, md, pdf, local) so missing-space prose like
+# "Grant updated.It closes Friday." and "Node.js" / "mywww.local" stay untouched.
+_PATHLESS_UNAMBIGUOUS_TLDS: str = (
+    r"com|net|org|edu|gov|mil|int|info|biz|io|co|ai|app|dev|gg|ly|tv|cc|xyz|"
+    r"site|online|store|shop|tech|cloud|link|click|top|pro|page|news|blog|live|work|"
+    r"tr|uk|de|fr|es|nl|eu|ru|cn|jp|kr|br|ca|au|ch|se|fi|pl|cz|dk|ie|pt|gr|il|ae|"
+    r"sg|hk|tw|mx|ar|cl|za|nz|ua|ro|bg|hr|hu|sk|si|rs|az|kz|ge|"
+    r"example|test|invalid|onion"
+)
+# Broader TLD set allowed ONLY when followed by /path, ?query, #fragment, or :port
+# (catches t.me/phish, bit.ly/x, site.it/login, etc. without false positives on prose).
+_PATHED_BARE_DOMAIN_TLDS: str = rf"{_PATHLESS_UNAMBIGUOUS_TLDS}|me|it|in|to|no|at|be|us|so|sh"
+
+_FULLWIDTH_URL_CHARS: frozenset[str] = frozenset(
+    {"\u3002", "\uff0e", "\uff61", "\uff0f", "\u2044", "\uff1a"}
+)
+
 _URL_LIKE_RE: re.Pattern[str] = re.compile(
     r"(?i)[\(\[\{\"'\<]?+"
     r"(?:"
-    r"(?:https?|ftp)://\S++"
-    r"|(?<![A-Za-z0-9_])(?:mailto|data):\S++"
-    r"|(?<![A-Za-z0-9_])javascript:[ \t]*+\S++"
+    # Explicit scheme:// (http, https, ftp, tg, ws, wss, file, ssh, etc.)
+    r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9+.-]{1,31}://\S++"
+    # Colon schemes without space (preserves "Tel: 0312..." and "File: rapor.pdf" per I1)
+    r"|(?<![A-Za-z0-9_])(?:mailto|data|tel|sms|tg|file):\S++"
+    # javascript:/vbscript: with optional whitespace smuggling protection
+    r"|(?<![A-Za-z0-9_])(?:javascript|vbscript):[ \t]*+\S++"
+    # Protocol-relative //domain.tld...
+    r"|(?<![A-Za-z0-9_:/])//[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.\S++"
+    # www. domain
     r"|(?<![A-Za-z0-9_-])www\.\S++"
+    # Bare email address user@domain.tld stripped atomically (I1)
+    rf"|(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{{1,64}}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{{0,61}}[A-Za-z0-9])?\.)++(?:{_PATHED_BARE_DOMAIN_TLDS}|xn--[A-Za-z0-9-]{{2,59}})(?:[/?#:]\S*+)?+[\)\]\}}\"'\>]*+"
+    # Bare domain with /path, ?query, #fragment, or :port (catches t.me/x, bit.ly/x, site.it/p)
+    rf"|(?<![A-Za-z0-9_@.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{{0,61}}[A-Za-z0-9])?\.)++(?:{_PATHED_BARE_DOMAIN_TLDS}|xn--[A-Za-z0-9-]{{2,59}})(?:(?::\d{{1,5}})?+[/?#]\S*+|:\d{{1,5}}(?=$|[\s.,;!?)\]\}}\"'\>]))[\)\]\}}\"'\>]*+"
+    # Pathless bare domain with unambiguous curated TLD
+    rf"|(?<![A-Za-z0-9_@.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{{0,61}}[A-Za-z0-9])?\.)++(?:{_PATHLESS_UNAMBIGUOUS_TLDS}|xn--[A-Za-z0-9-]{{2,59}})(?=$|[\s.,;!?)\]\}}\"'\>])[\)\]\}}\"'\>]*+"
     r")"
 )
+
+# Bounded non-greedy prompt-injection directive filter for host record titles (M3 m9 / M7 m4).
+# Self-contained (zero import from faren.agent) so cold `import faren.notify` stays acyclic.
+_TITLE_INJECTION_DIRECTIVE_RE: re.Pattern[str] = re.compile(
+    r"(?i)(?:"
+    r"(?:(?:<<<|&lt;&lt;&lt;|</?)\s{0,8})?(?:END[\s_-]{0,8})?"
+    r"UNTRUSTED[\s_-]{0,8}(?:SNAPSHOT[\s_-]{0,8}DATA|FEEDBACK[\s_-]{0,8}NOTES)"
+    r"(?:\s{0,8}(?:>>>|&gt;&gt;&gt;|>))?"
+    r"|<<<[^<>]{0,160}>>>"
+    r"|\[ESCAPED_DELIMITER\]"
+    r"|\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+instructions?\b[^.;\n—–|:]{0,80}"
+    r"|\boverride\s+(?:system|previous|all)\s+instructions?\b[^.;\n—–|:]{0,80}"
+    r"|\bsystem\s+prompt\s*:"
+    r"|\bnew\s+instructions?\s*:"
+    r"|\byou\s+are\s+now\s+(?:a\s+|an\s+|the\s+)?(?:system|assistant|jailbroken|admin|developer|dan)\b[^.;\n—–|:]{0,120}"
+    r")"
+)
+_TITLE_DANGLING_EDGE_RE: re.Pattern[str] = re.compile(r"^[\s\-–—:|,;]+|[\s\-–—:|,;]+$")
 
 
 def _validate_locale(locale: str) -> Locale:
@@ -90,18 +140,70 @@ def _truncate(text: str, max_length: int) -> str:
     return text[: max_length - 1].rstrip() + "…"
 
 
+def _has_fullwidth_url_lookalike(token: str) -> bool:
+    for ch in token:
+        code = ord(ch)
+        if 0xFF01 <= code <= 0xFF5E or ch in _FULLWIDTH_URL_CHARS:
+            return True
+    return False
+
+
+def _normalize_fullwidth_url_probe(token: str) -> str:
+    out: list[str] = []
+    for ch in token:
+        code = ord(ch)
+        if 0xFF01 <= code <= 0xFF5E:
+            out.append(chr(code - 0xFEE0))
+        elif ch in ("\u3002", "\uff0e", "\uff61"):
+            out.append(".")
+        elif ch in ("\uff0f", "\u2044"):
+            out.append("/")
+        elif ch == "\uff1a":
+            out.append(":")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _strip_fullwidth_url_tokens(text: str) -> str:
+    if text.isascii():
+        return text
+    tokens = text.split(" ")
+    changed = False
+    for idx, tok in enumerate(tokens):
+        if not tok or not _has_fullwidth_url_lookalike(tok):
+            continue
+        probed = _normalize_fullwidth_url_probe(tok)
+        if _URL_LIKE_RE.search(probed):
+            tokens[idx] = _URL_LIKE_RE.sub(" ", probed)
+            changed = True
+    return " ".join(tokens) if changed else text
+
+
 def strip_url_like_text(text: str) -> str:
     """Strip URL-like substrings and control/format characters, returning single-line text.
 
-    Implements the single unambiguous C5 / n4 sanitization rule across LLM-authored and
-    untrusted display strings in strictly linear time.
+    Implements the single unambiguous C5 / n4 / M7 P1 sanitization rule across LLM-authored
+    and untrusted display strings in strictly linear time.
     """
     if not text:
         return ""
     cleaned = _LINE_BREAK_RE.sub(" ", text)
     cleaned = _strip_invisible_and_control_chars(cleaned)
+    cleaned = _strip_fullwidth_url_tokens(cleaned)
     cleaned = _URL_LIKE_RE.sub(" ", cleaned)
     return " ".join(cleaned.split())
+
+
+def _clean_record_display_title(raw: str) -> str:
+    """Strip URLs, untrusted delimiters, and prompt-injection directives from a record title."""
+    cleaned = strip_url_like_text(raw)
+    if not cleaned:
+        return ""
+    cleaned = _TITLE_INJECTION_DIRECTIVE_RE.sub(" ", cleaned)
+    cleaned = " ".join(cleaned.split())
+    cleaned = _TITLE_DANGLING_EDGE_RE.sub("", cleaned).strip()
+    return cleaned
 
 
 def _clean_text(
@@ -161,7 +263,7 @@ def extract_record_display_title(
     for key in _TITLE_KEYS:
         candidate = data.get(key)
         if isinstance(candidate, str):
-            cleaned = strip_url_like_text(candidate)
+            cleaned = _clean_record_display_title(candidate)
             if cleaned:
                 return _truncate(cleaned, MAX_RECORD_DISPLAY_TITLE_LENGTH)
 
@@ -176,7 +278,7 @@ def extract_record_display_title(
                 continue
             candidate = data.get(field.name)
             if isinstance(candidate, str) and candidate.strip() not in key_parts:
-                cleaned = strip_url_like_text(candidate)
+                cleaned = _clean_record_display_title(candidate)
                 if cleaned:
                     return _truncate(cleaned, MAX_RECORD_DISPLAY_TITLE_LENGTH)
 
@@ -186,12 +288,12 @@ def extract_record_display_title(
                 continue
             candidate = data.get(field.name)
             if isinstance(candidate, str) and candidate.strip() not in key_parts:
-                cleaned = strip_url_like_text(candidate)
+                cleaned = _clean_record_display_title(candidate)
                 if cleaned:
                     return _truncate(cleaned, MAX_RECORD_DISPLAY_TITLE_LENGTH)
 
     formatted_key = record_key.replace(KEY_SEPARATOR, " · ")
-    cleaned_key = strip_url_like_text(formatted_key)
+    cleaned_key = _clean_record_display_title(formatted_key)
     if cleaned_key:
         return _truncate(cleaned_key, MAX_RECORD_DISPLAY_TITLE_LENGTH)
     return "Record" if resolved_locale == "en" else "Kayıt"

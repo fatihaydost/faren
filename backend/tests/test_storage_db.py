@@ -87,10 +87,11 @@ async def test_database_enables_wal_foreign_keys_and_runs_on_single_writer_threa
             "0007_m5_xray_secrets_audit.sql",
             "0008_m6a_mcp_servers.sql",
             "0009_m6b_hitl_actions_skills.sql",
+            "0010_m7_preferences_telegram.sql",
         ]
         assert db_path.exists()
         assert await db.journal_mode() == "wal"
-        assert await db.schema_version() == "0009_m6b_hitl_actions_skills.sql"
+        assert await db.schema_version() == "0010_m7_preferences_telegram.sql"
 
         def read_pragmas(conn: sqlite3.Connection) -> tuple[int, int]:
             fk_row = conn.execute("PRAGMA foreign_keys;").fetchone()
@@ -202,8 +203,9 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "0007_m5_xray_secrets_audit.sql",
             "0008_m6a_mcp_servers.sql",
             "0009_m6b_hitl_actions_skills.sql",
+            "0010_m7_preferences_telegram.sql",
         ]
-        assert await db.schema_version() == "0009_m6b_hitl_actions_skills.sql"
+        assert await db.schema_version() == "0010_m7_preferences_telegram.sql"
 
         def inspect_initial_state(
             conn: sqlite3.Connection,
@@ -255,9 +257,9 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "mcp_tool_calls",
             "pending_actions",
             "skills",
+            "preference_rules",
+            "telegram_callback_tokens",
         }
-        for deferred_table in ("preference_rules",):
-            assert deferred_table not in tables
 
         assert metadata["schema_ready"] == "1"
         assert [version for version, _ in migrations] == [
@@ -270,6 +272,7 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "0007_m5_xray_secrets_audit.sql",
             "0008_m6a_mcp_servers.sql",
             "0009_m6b_hitl_actions_skills.sql",
+            "0010_m7_preferences_telegram.sql",
         ]
         for _, applied_at_raw in migrations:
             assert len(applied_at_raw) == 27
