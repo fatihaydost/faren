@@ -86,10 +86,11 @@ async def test_database_enables_wal_foreign_keys_and_runs_on_single_writer_threa
             "0006_repair_attempts.sql",
             "0007_m5_xray_secrets_audit.sql",
             "0008_m6a_mcp_servers.sql",
+            "0009_m6b_hitl_actions_skills.sql",
         ]
         assert db_path.exists()
         assert await db.journal_mode() == "wal"
-        assert await db.schema_version() == "0008_m6a_mcp_servers.sql"
+        assert await db.schema_version() == "0009_m6b_hitl_actions_skills.sql"
 
         def read_pragmas(conn: sqlite3.Connection) -> tuple[int, int]:
             fk_row = conn.execute("PRAGMA foreign_keys;").fetchone()
@@ -200,8 +201,9 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "0006_repair_attempts.sql",
             "0007_m5_xray_secrets_audit.sql",
             "0008_m6a_mcp_servers.sql",
+            "0009_m6b_hitl_actions_skills.sql",
         ]
-        assert await db.schema_version() == "0008_m6a_mcp_servers.sql"
+        assert await db.schema_version() == "0009_m6b_hitl_actions_skills.sql"
 
         def inspect_initial_state(
             conn: sqlite3.Connection,
@@ -251,11 +253,10 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "app_settings",
             "mcp_servers",
             "mcp_tool_calls",
-        }
-        for deferred_table in (
-            "skills",
             "pending_actions",
-        ):
+            "skills",
+        }
+        for deferred_table in ("preference_rules",):
             assert deferred_table not in tables
 
         assert metadata["schema_ready"] == "1"
@@ -268,6 +269,7 @@ async def test_migrations_apply_in_order_and_are_idempotent(tmp_path: Path) -> N
             "0006_repair_attempts.sql",
             "0007_m5_xray_secrets_audit.sql",
             "0008_m6a_mcp_servers.sql",
+            "0009_m6b_hitl_actions_skills.sql",
         ]
         for _, applied_at_raw in migrations:
             assert len(applied_at_raw) == 27

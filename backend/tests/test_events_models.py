@@ -106,6 +106,7 @@ EXPECTED_SSE_EVENT_TYPES: tuple[str, ...] = (
     "repair.completed",
     "analyst.completed",
     "spec.updated",
+    "action.pending",
     "run.finished",
 )
 
@@ -712,8 +713,8 @@ def test_sse_event_rejects_unknown_type_wrong_version_and_invalid_ulid() -> None
             f'"payload": {{"spec_version": 1, "trigger": "manual"}}}}'
         )
 
-    # Unknown or deferred (post-M4a) event types are rejected.
-    for unknown_type in ("unknown.event", "action.pending"):
+    # Unknown or deferred event types are rejected.
+    for unknown_type in ("unknown.event", "future.deferred"):
         with pytest.raises(ValidationError):
             parse_sse_event(
                 {

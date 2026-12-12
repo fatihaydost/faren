@@ -4785,6 +4785,164 @@
   min-width: 0;
 }
 
+/* M6b: Non-Blocking HITL Action Approval Queue & User-Defined Skills */
+.actions-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.actions-head-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.actions-filter-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  align-self: flex-start;
+}
+
+.actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.action-card,
+.skill-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.action-card-head,
+.skill-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.action-card-title-group,
+.skill-card-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.action-card-title,
+.skill-card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.action-card-meta,
+.skill-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.action-card-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mcp-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.mcp-checkbox-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.action-tool-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hair);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.action-card-rationale,
+.skill-card-desc,
+.skill-card-preview {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.skill-card-preview {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hair);
+  background: var(--bg);
+  color: var(--text);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.action-pending-editor,
+.action-result-block,
+.skill-edit-form,
+.skill-export-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.action-args-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.action-card-buttons,
+.skills-form-actions,
+.skill-card-actions,
+.skill-delete-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.actions-empty {
+  padding: 20px;
+}
+
 /* Forced-Colors (Windows High Contrast) fallback (M1b m9) */
 @media (forced-colors: active) {
   .search,
@@ -4801,7 +4959,10 @@
   .mcp-tool-row,
   .mcp-args-textarea,
   .mcp-result-pre,
-  .mcp-status-chip {
+  .mcp-status-chip,
+  .action-card,
+  .skill-card,
+  .action-tool-badge {
     border: 1px solid CanvasText;
   }
 
@@ -4827,16 +4988,25 @@
     z-index: 30;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     height: 60px;
     min-height: 60px;
-    padding: 0 12px;
+    padding: 0 10px;
     border-bottom: 1px solid var(--hair);
     background-color: var(--bg);
   }
 
+  .mbar-switcher {
+    min-width: 0;
+    flex: 1 1 0;
+  }
+
   .mbar-alerts {
-    padding: 0 8px;
+    padding: 0 6px;
+  }
+
+  .mbar-actions {
+    padding: 0 6px;
   }
 
   .mbar .live {
@@ -5180,7 +5350,16 @@
   }
 
   .mcp-tools-head .btn,
-  .mcp-test-actions .btn {
+  .mcp-test-actions .btn,
+  .action-card-buttons .btn,
+  .skills-form-actions .btn,
+  .skill-card-actions .btn,
+  .skill-delete-confirm .btn {
     width: 100%;
+  }
+
+  .actions-filter-bar {
+    width: 100%;
+    display: flex;
   }
 }

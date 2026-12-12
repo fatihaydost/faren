@@ -4,6 +4,74 @@
  */
 
 export interface paths {
+    "/api/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Actions */
+        get: operations["list_actions_api_actions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/actions/{action_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Action */
+        get: operations["get_action_api_actions__action_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/actions/{action_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve Action */
+        post: operations["approve_action_api_actions__action_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/actions/{action_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reject Action */
+        post: operations["reject_action_api_actions__action_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/alerts": {
         parameters: {
             query?: never;
@@ -422,6 +490,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Skills */
+        get: operations["list_skills_api_skills_get"];
+        put?: never;
+        /** Create Skill */
+        post: operations["create_skill_api_skills_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Skill Markdown */
+        post: operations["import_skill_markdown_api_skills_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{skill_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Skill */
+        get: operations["get_skill_api_skills__skill_id__get"];
+        /** Update Skill */
+        put: operations["update_skill_api_skills__skill_id__put"];
+        post?: never;
+        /** Delete Skill */
+        delete: operations["delete_skill_api_skills__skill_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/skills/{skill_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Skill Markdown */
+        get: operations["export_skill_markdown_api_skills__skill_id__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sources": {
         parameters: {
             query?: never;
@@ -801,6 +940,95 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * ActionApproveRequest
+         * @description Request payload for ``POST /api/actions/{action_id}/approve`` (accepts ``{}``).
+         */
+        ActionApproveRequest: {
+            /** Arguments */
+            arguments?: {
+                [key: string]: unknown;
+            } | null;
+            /** Decision Note */
+            decision_note?: string | null;
+        };
+        /**
+         * ActionPendingEvent
+         * @description Typed ``action.pending`` SSE event envelope (radar-scoped and/or source-scoped, M6b I1).
+         */
+        ActionPendingEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["ActionPendingPayload"];
+            /**
+             * Radar Id
+             * @default null
+             */
+            radar_id: string | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: string | null;
+            /**
+             * Source Id
+             * @default null
+             */
+            source_id: string | null;
+            /**
+             * Ts
+             * Format: date-time
+             */
+            ts: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "action.pending";
+            /**
+             * V
+             * @default 1
+             * @constant
+             */
+            v: 1;
+        };
+        /**
+         * ActionPendingPayload
+         * @description Typed payload for ``action.pending`` SSE events (M6b HITL queue, I1).
+         */
+        ActionPendingPayload: {
+            /** Action Id */
+            action_id: string;
+            /**
+             * Brief Id
+             * @default null
+             */
+            brief_id: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Server Id
+             * @default null
+             */
+            server_id: string | null;
+            /** Server Name */
+            server_name: string;
+            /** Title */
+            title: string;
+            /** Tool Name */
+            tool_name: string;
+        };
+        /**
+         * ActionRejectRequest
+         * @description Request payload for ``POST /api/actions/{action_id}/reject`` (accepts ``{}``).
+         */
+        ActionRejectRequest: {
+            /** Decision Note */
+            decision_note?: string | null;
+        };
         /**
          * AlertDTO
          * @description Host-templated Web alert returned by ``GET /api/alerts`` and ``POST /api/alerts/{id}/read``.
@@ -2318,6 +2546,77 @@ export interface components {
             selector: string;
         };
         /**
+         * PendingActionDTO
+         * @description Public HITL pending/executed/rejected/expired action record (M6b I1/m2).
+         */
+        PendingActionDTO: {
+            /** Action Id */
+            action_id: string;
+            /** Brief Id */
+            brief_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Decided At */
+            decided_at?: string | null;
+            /** Decision Note */
+            decision_note?: string | null;
+            /** Error Message */
+            error_message?: string | null;
+            /** Executed Args Json */
+            executed_args_json?: string | null;
+            /** Executed At */
+            executed_at?: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Proposed Args Json
+             * @default {}
+             */
+            proposed_args_json: string;
+            /** Radar Id */
+            radar_id?: string | null;
+            /**
+             * Rationale
+             * @default
+             */
+            rationale: string;
+            /** Result Preview */
+            result_preview?: string | null;
+            /** Server Id */
+            server_id?: string | null;
+            /** Server Name Snapshot */
+            server_name_snapshot: string;
+            /** Source Id */
+            source_id?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "executing" | "executed" | "failed" | "rejected" | "expired";
+            /** Title */
+            title: string;
+            /** Tool Call Id */
+            tool_call_id?: string | null;
+            /** Tool Name */
+            tool_name: string;
+        };
+        /**
+         * PendingActionsListResponse
+         * @description Collection payload returned by ``GET /api/actions`` including live ``pending_count``.
+         */
+        PendingActionsListResponse: {
+            /** Items */
+            items: components["schemas"]["PendingActionDTO"][];
+            /** Pending Count */
+            pending_count: number;
+        };
+        /**
          * PreferencesDTO
          * @description Workspace preferences returned by ``GET /api/preferences``.
          */
@@ -3115,7 +3414,7 @@ export interface components {
             status: "ok" | "fetch_error" | "extract_error" | "quarantined" | "needs_attention" | "interrupted" | "sandbox_unavailable";
         };
         /** SSEEvent */
-        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["ExploreUpdatedEvent"] | components["schemas"]["GraduationChangedEvent"] | components["schemas"]["RepairStartedEvent"] | components["schemas"]["RepairCompletedEvent"] | components["schemas"]["AnalystCompletedEvent"] | components["schemas"]["SpecUpdatedEvent"] | components["schemas"]["RunFinishedEvent"];
+        SSEEvent: components["schemas"]["SystemHeartbeatEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["FetchCompletedEvent"] | components["schemas"]["ExtractCompletedEvent"] | components["schemas"]["DiffComputedEvent"] | components["schemas"]["HealthChangedEvent"] | components["schemas"]["ExploreUpdatedEvent"] | components["schemas"]["GraduationChangedEvent"] | components["schemas"]["RepairStartedEvent"] | components["schemas"]["RepairCompletedEvent"] | components["schemas"]["AnalystCompletedEvent"] | components["schemas"]["SpecUpdatedEvent"] | components["schemas"]["ActionPendingEvent"] | components["schemas"]["RunFinishedEvent"];
         /**
          * SecretCreateRequest
          * @description Write-only creation payload for ``POST /api/secrets``.
@@ -3193,6 +3492,135 @@ export interface components {
         SecretsListResponse: {
             /** Items */
             items: components["schemas"]["SecretMetadataDTO"][];
+        };
+        /**
+         * SkillCreateRequest
+         * @description Creation payload for ``POST /api/skills``.
+         */
+        SkillCreateRequest: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Instructions */
+            instructions: string;
+            /** Name */
+            name: string;
+            /** Scope Radar Id */
+            scope_radar_id?: string | null;
+            /** Slug */
+            slug: string;
+            /** Tags */
+            tags?: string[];
+        };
+        /**
+         * SkillDTO
+         * @description Public user-defined (or built-in) Markdown+YAML Skill DTO (M6b H4).
+         */
+        SkillDTO: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Instructions */
+            instructions: string;
+            /**
+             * Is Builtin
+             * @default false
+             */
+            is_builtin: boolean;
+            /** Name */
+            name: string;
+            /** Scope Radar Id */
+            scope_radar_id?: string | null;
+            /** Skill Id */
+            skill_id: string;
+            /** Slug */
+            slug: string;
+            /** Tags */
+            tags?: string[];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * SkillDeleteResponse
+         * @description Response payload for ``DELETE /api/skills/{skill_id}``.
+         */
+        SkillDeleteResponse: {
+            /** Deleted */
+            deleted: boolean;
+            /** Skill Id */
+            skill_id: string;
+        };
+        /**
+         * SkillExportResponse
+         * @description Portable YAML-frontmatter Markdown export returned by ``GET /api/skills/{id}/export``.
+         */
+        SkillExportResponse: {
+            /** Markdown */
+            markdown: string;
+            /** Skill Id */
+            skill_id: string;
+            /** Slug */
+            slug: string;
+        };
+        /**
+         * SkillImportRequest
+         * @description Import payload for ``POST /api/skills/import``.
+         */
+        SkillImportRequest: {
+            /** Markdown */
+            markdown: string;
+            /** Scope Radar Id */
+            scope_radar_id?: string | null;
+        };
+        /**
+         * SkillUpdateRequest
+         * @description Partial update payload for ``PUT /api/skills/{skill_id}`` (C3 ``model_fields_set``).
+         */
+        SkillUpdateRequest: {
+            /** Description */
+            description?: string | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Instructions */
+            instructions?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Scope Radar Id */
+            scope_radar_id?: string | null;
+            /** Slug */
+            slug?: string | null;
+            /** Tags */
+            tags?: string[] | null;
+        };
+        /**
+         * SkillsListResponse
+         * @description Collection payload returned by ``GET /api/skills``.
+         */
+        SkillsListResponse: {
+            /** Items */
+            items: components["schemas"]["SkillDTO"][];
         };
         /**
          * SnapshotBundleSummaryDTO
@@ -3892,6 +4320,140 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_actions_api_actions_get: {
+        parameters: {
+            query?: {
+                status?: ("pending" | "executing" | "executed" | "failed" | "rejected" | "expired") | null;
+                radar_id?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingActionsListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_action_api_actions__action_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingActionDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_action_api_actions__action_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActionApproveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingActionDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_action_api_actions__action_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActionRejectRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingActionDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_alerts_api_alerts_get: {
         parameters: {
             query?: {
@@ -5071,6 +5633,232 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SecretDeleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_skills_api_skills_get: {
+        parameters: {
+            query?: {
+                enabled?: boolean | null;
+                scope_radar_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillsListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_skill_api_skills_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_skill_markdown_api_skills_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_skill_api_skills__skill_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_skill_api_skills__skill_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_skill_api_skills__skill_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDeleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_skill_markdown_api_skills__skill_id__export_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                skill_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillExportResponse"];
                 };
             };
             /** @description Validation Error */

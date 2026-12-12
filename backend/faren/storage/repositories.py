@@ -68,6 +68,14 @@ AppLocale = Literal["tr", "en"]
 McpToolPolicy = Literal["disabled", "read_only", "require_approval"]
 McpToolInvocationKind = Literal["test", "read", "approved_action"]
 McpToolCallStatus = Literal["ok", "error", "timeout", "blocked"]
+PendingActionStatus = Literal[
+    "pending",
+    "executing",
+    "executed",
+    "failed",
+    "rejected",
+    "expired",
+]
 
 UI_LOCALE_SETTING_KEY: str = "ui_locale"
 DEFAULT_UI_LOCALE: AppLocale = "tr"
@@ -76,11 +84,19 @@ AUDIT_LOG_DETAIL_MAX_BYTES: int = 8_192
 RUN_EVENTS_RETENTION_DAYS: int = 90
 AUDIT_LOG_RETENTION_DAYS: int = 90
 MCP_TOOL_CALLS_RETENTION_DAYS: int = 90
+PENDING_ACTION_RETENTION_DAYS: int = 90
 MCP_TOOL_CALL_ARGS_MAX_BYTES: int = 8_192
 MCP_TOOL_CALL_RESULT_MAX_BYTES: int = 16_384
 MCP_TOOL_CALL_ERROR_MAX_BYTES: int = 1_024
 MCP_SERVER_LAST_ERROR_MAX_CHARS: int = 500
 MCP_SERVER_DISCOVERED_TOOLS_MAX_BYTES: int = 262_144
+PENDING_ACTION_TITLE_MAX_CHARS: int = 160
+PENDING_ACTION_RATIONALE_MAX_CHARS: int = 500
+PENDING_ACTION_DECISION_NOTE_MAX_CHARS: int = 500
+SKILL_SLUG_MAX_CHARS: int = 64
+SKILL_NAME_MAX_CHARS: int = 120
+SKILL_DESCRIPTION_MAX_CHARS: int = 500
+SKILL_INSTRUCTIONS_MAX_CHARS: int = 4_000
 
 DEFAULT_STALE_RUN_ERROR_MESSAGE: str = (
     "Run interrupted by unexpected process termination before completion"
@@ -5353,6 +5369,704 @@ class McpToolCallRepository:
         return int(cursor.rowcount)
 
 
+_PENDING_ACTION_SELECT_COLUMNS: str = (
+    "action_id, radar_id, source_id, brief_id, server_id, server_name_snapshot, tool_name, "
+    "title, rationale, proposed_args_json, executed_args_json, status, tool_call_id, "
+    "result_preview, error_message, decision_note, expires_at, created_at, decided_at, executed_at"
+)
+_VALID_PENDING_ACTION_STATUSES: frozenset[str] = frozenset(
+    {"pending", "executing", "executed", "failed", "rejected", "expired"}
+)
+
+
+class PendingActionRow(BaseModel):
+    """Persisted HITL pending/executed/rejected/expired action row (M6b H2)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    action_id: str
+    radar_id: str | None = None
+    source_id: str | None = None
+    brief_id: str | None = None
+    server_id: str | None = None
+    server_name_snapshot: str
+    tool_name: str
+    title: str
+    rationale: str = ""
+    proposed_args_json: str = "{}"
+    executed_args_json: str | None = None
+    status: PendingActionStatus = "pending"
+    tool_call_id: str | None = None
+    result_preview: str | None = None
+    error_message: str | None = None
+    decision_note: str | None = None
+    expires_at: UtcDatetime
+    created_at: UtcDatetime
+    decided_at: UtcDatetime | None = None
+    executed_at: UtcDatetime | None = None
+
+    @model_validator(mode="after")
+    def _validate_row(self) -> PendingActionRow:
+        _require_non_blank(self.action_id, "action_id")
+        _require_non_blank(self.server_name_snapshot, "server_name_snapshot")
+        _require_non_blank(self.tool_name, "tool_name")
+        _require_non_blank(self.title, "title")
+        if len(self.title) > PENDING_ACTION_TITLE_MAX_CHARS:
+            raise ValueError(f"title exceeds {PENDING_ACTION_TITLE_MAX_CHARS} characters")
+        if len(self.rationale) > PENDING_ACTION_RATIONALE_MAX_CHARS:
+            raise ValueError(f"rationale exceeds {PENDING_ACTION_RATIONALE_MAX_CHARS} characters")
+        if (
+            self.decision_note is not None
+            and len(self.decision_note) > PENDING_ACTION_DECISION_NOTE_MAX_CHARS
+        ):
+            raise ValueError(
+                f"decision_note exceeds {PENDING_ACTION_DECISION_NOTE_MAX_CHARS} characters"
+            )
+        if len(self.proposed_args_json.encode("utf-8")) > MCP_TOOL_CALL_ARGS_MAX_BYTES:
+            raise ValueError(
+                f"proposed_args_json exceeds {MCP_TOOL_CALL_ARGS_MAX_BYTES} UTF-8 bytes"
+            )
+        if (
+            self.executed_args_json is not None
+            and len(self.executed_args_json.encode("utf-8")) > MCP_TOOL_CALL_ARGS_MAX_BYTES
+        ):
+            raise ValueError(
+                f"executed_args_json exceeds {MCP_TOOL_CALL_ARGS_MAX_BYTES} UTF-8 bytes"
+            )
+        if (
+            self.result_preview is not None
+            and len(self.result_preview.encode("utf-8")) > MCP_TOOL_CALL_RESULT_MAX_BYTES
+        ):
+            raise ValueError(f"result_preview exceeds {MCP_TOOL_CALL_RESULT_MAX_BYTES} UTF-8 bytes")
+        if (
+            self.error_message is not None
+            and len(self.error_message.encode("utf-8")) > MCP_TOOL_CALL_ERROR_MAX_BYTES
+        ):
+            raise ValueError(f"error_message exceeds {MCP_TOOL_CALL_ERROR_MAX_BYTES} UTF-8 bytes")
+        return self
+
+
+def _row_to_pending_action(row: sqlite3.Row) -> PendingActionRow:
+    raw_status = str(row["status"])
+    if raw_status not in _VALID_PENDING_ACTION_STATUSES:
+        raise ValueError(f"Invalid pending_action status in database: {raw_status!r}")
+    status = cast(PendingActionStatus, raw_status)
+    return PendingActionRow(
+        action_id=str(row["action_id"]),
+        radar_id=str(row["radar_id"]) if row["radar_id"] is not None else None,
+        source_id=str(row["source_id"]) if row["source_id"] is not None else None,
+        brief_id=str(row["brief_id"]) if row["brief_id"] is not None else None,
+        server_id=str(row["server_id"]) if row["server_id"] is not None else None,
+        server_name_snapshot=str(row["server_name_snapshot"]),
+        tool_name=str(row["tool_name"]),
+        title=str(row["title"]),
+        rationale=str(row["rationale"]),
+        proposed_args_json=str(row["proposed_args_json"]),
+        executed_args_json=(
+            str(row["executed_args_json"]) if row["executed_args_json"] is not None else None
+        ),
+        status=status,
+        tool_call_id=str(row["tool_call_id"]) if row["tool_call_id"] is not None else None,
+        result_preview=str(row["result_preview"]) if row["result_preview"] is not None else None,
+        error_message=str(row["error_message"]) if row["error_message"] is not None else None,
+        decision_note=str(row["decision_note"]) if row["decision_note"] is not None else None,
+        expires_at=parse_sqlite_utc(str(row["expires_at"])),
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+        decided_at=parse_sqlite_utc(str(row["decided_at"]))
+        if row["decided_at"] is not None
+        else None,
+        executed_at=parse_sqlite_utc(str(row["executed_at"]))
+        if row["executed_at"] is not None
+        else None,
+    )
+
+
+class PendingActionRepository:
+    """Transactional CRUD, CAS claim, expiry, orphan sweep, and retention for pending_actions."""
+
+    @staticmethod
+    def insert(conn: sqlite3.Connection, action: PendingActionRow) -> PendingActionRow:
+        """Persist a new HITL pending action row inside the caller's transaction."""
+        validated = PendingActionRow.model_validate(action.model_dump())
+        conn.execute(
+            """
+            INSERT INTO pending_actions (
+                action_id,
+                radar_id,
+                source_id,
+                brief_id,
+                server_id,
+                server_name_snapshot,
+                tool_name,
+                title,
+                rationale,
+                proposed_args_json,
+                executed_args_json,
+                status,
+                tool_call_id,
+                result_preview,
+                error_message,
+                decision_note,
+                expires_at,
+                created_at,
+                decided_at,
+                executed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                validated.action_id,
+                validated.radar_id,
+                validated.source_id,
+                validated.brief_id,
+                validated.server_id,
+                validated.server_name_snapshot,
+                validated.tool_name,
+                validated.title,
+                validated.rationale,
+                validated.proposed_args_json,
+                validated.executed_args_json,
+                validated.status,
+                validated.tool_call_id,
+                validated.result_preview,
+                validated.error_message,
+                validated.decision_note,
+                format_sqlite_utc(validated.expires_at),
+                format_sqlite_utc(validated.created_at),
+                format_sqlite_utc(validated.decided_at)
+                if validated.decided_at is not None
+                else None,
+                format_sqlite_utc(validated.executed_at)
+                if validated.executed_at is not None
+                else None,
+            ),
+        )
+        return validated
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, action_id: str) -> PendingActionRow | None:
+        """Return a pending action row by ``action_id``, or ``None`` if not found."""
+        _require_non_blank(action_id, "action_id")
+        row = conn.execute(
+            f"SELECT {_PENDING_ACTION_SELECT_COLUMNS} FROM pending_actions WHERE action_id = ?",
+            (action_id,),
+        ).fetchone()
+        return _row_to_pending_action(row) if row is not None else None
+
+    @staticmethod
+    def count_pending(conn: sqlite3.Connection) -> int:
+        """Return the current count of ``status='pending'`` actions across the workspace."""
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM pending_actions WHERE status = 'pending'"
+        ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    @staticmethod
+    def list_filtered(
+        conn: sqlite3.Connection,
+        *,
+        status: PendingActionStatus | None = None,
+        radar_id: str | None = None,
+        limit: int = 50,
+    ) -> list[PendingActionRow]:
+        """List actions newest-first with optional ``status`` and ``radar_id`` filters."""
+        if isinstance(limit, bool) or limit < 1 or limit > 100:
+            raise ValueError("limit must be an integer between 1 and 100")
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            if status not in _VALID_PENDING_ACTION_STATUSES:
+                raise ValueError(f"Invalid pending_action status filter: {status!r}")
+            clauses.append("status = ?")
+            params.append(status)
+        if radar_id is not None:
+            _require_non_blank(radar_id, "radar_id")
+            clauses.append("radar_id = ?")
+            params.append(radar_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(
+            f"""
+            SELECT {_PENDING_ACTION_SELECT_COLUMNS}
+            FROM pending_actions
+            {where_sql}
+            ORDER BY created_at DESC, action_id DESC
+            LIMIT ?
+            """,
+            (*params, limit),
+        ).fetchall()
+        return [_row_to_pending_action(row) for row in rows]
+
+    @staticmethod
+    def claim_for_execution(
+        conn: sqlite3.Connection,
+        *,
+        action_id: str,
+        executed_args_json: str,
+        decision_note: str | None,
+        now: datetime,
+    ) -> PendingActionRow | None:
+        """Atomically CAS ``pending -> executing`` only while unexpired (C1/H2)."""
+        _require_non_blank(action_id, "action_id")
+        if len(executed_args_json.encode("utf-8")) > MCP_TOOL_CALL_ARGS_MAX_BYTES:
+            raise ValueError(
+                f"executed_args_json exceeds {MCP_TOOL_CALL_ARGS_MAX_BYTES} UTF-8 bytes"
+            )
+        if (
+            decision_note is not None
+            and len(decision_note) > PENDING_ACTION_DECISION_NOTE_MAX_CHARS
+        ):
+            raise ValueError(
+                f"decision_note exceeds {PENDING_ACTION_DECISION_NOTE_MAX_CHARS} characters"
+            )
+        now_iso = format_sqlite_utc(validate_utc_datetime(now))
+        cursor = conn.execute(
+            """
+            UPDATE pending_actions
+            SET status = 'executing',
+                executed_args_json = ?,
+                decision_note = ?,
+                decided_at = ?
+            WHERE action_id = ?
+              AND status = 'pending'
+              AND expires_at > ?
+            """,
+            (executed_args_json, decision_note, now_iso, action_id, now_iso),
+        )
+        if int(cursor.rowcount) != 1:
+            return None
+        return PendingActionRepository.get(conn, action_id)
+
+    @staticmethod
+    def settle_execution(
+        conn: sqlite3.Connection,
+        *,
+        action_id: str,
+        status: Literal["executed", "failed"],
+        tool_call_id: str | None,
+        result_preview: str | None,
+        error_message: str | None,
+        executed_at: datetime,
+    ) -> PendingActionRow | None:
+        """Settle an ``executing`` action to ``executed`` or ``failed`` (H2)."""
+        _require_non_blank(action_id, "action_id")
+        if (
+            result_preview is not None
+            and len(result_preview.encode("utf-8")) > MCP_TOOL_CALL_RESULT_MAX_BYTES
+        ):
+            raise ValueError(f"result_preview exceeds {MCP_TOOL_CALL_RESULT_MAX_BYTES} UTF-8 bytes")
+        if (
+            error_message is not None
+            and len(error_message.encode("utf-8")) > MCP_TOOL_CALL_ERROR_MAX_BYTES
+        ):
+            raise ValueError(f"error_message exceeds {MCP_TOOL_CALL_ERROR_MAX_BYTES} UTF-8 bytes")
+        executed_iso = format_sqlite_utc(validate_utc_datetime(executed_at))
+        cursor = conn.execute(
+            """
+            UPDATE pending_actions
+            SET status = ?,
+                tool_call_id = ?,
+                result_preview = ?,
+                error_message = ?,
+                executed_at = ?
+            WHERE action_id = ?
+              AND status = 'executing'
+            """,
+            (status, tool_call_id, result_preview, error_message, executed_iso, action_id),
+        )
+        if int(cursor.rowcount) != 1:
+            return None
+        return PendingActionRepository.get(conn, action_id)
+
+    @staticmethod
+    def reject_pending(
+        conn: sqlite3.Connection,
+        *,
+        action_id: str,
+        decision_note: str | None,
+        decided_at: datetime,
+    ) -> PendingActionRow | None:
+        """Atomically transition an unexpired ``pending`` action to ``rejected`` (C1/H3)."""
+        _require_non_blank(action_id, "action_id")
+        if (
+            decision_note is not None
+            and len(decision_note) > PENDING_ACTION_DECISION_NOTE_MAX_CHARS
+        ):
+            raise ValueError(
+                f"decision_note exceeds {PENDING_ACTION_DECISION_NOTE_MAX_CHARS} characters"
+            )
+        decided_iso = format_sqlite_utc(validate_utc_datetime(decided_at))
+        cursor = conn.execute(
+            """
+            UPDATE pending_actions
+            SET status = 'rejected',
+                decision_note = ?,
+                decided_at = ?
+            WHERE action_id = ?
+              AND status = 'pending'
+              AND expires_at > ?
+            """,
+            (decision_note, decided_iso, action_id, decided_iso),
+        )
+        if int(cursor.rowcount) != 1:
+            return None
+        return PendingActionRepository.get(conn, action_id)
+
+    @staticmethod
+    def expire_overdue(
+        conn: sqlite3.Connection,
+        *,
+        now: datetime,
+        secrets: Sequence[str] = (),
+    ) -> int:
+        """Transition overdue ``pending`` actions to ``expired`` with audit rows (C1/r1).
+
+        Checks the partial index ``idx_pending_actions_pending_expires`` first and returns ``0``
+        without writing when no overdue rows exist so routine ``GET`` calls perform zero writes.
+        """
+        now_utc = validate_utc_datetime(now)
+        now_iso = format_sqlite_utc(now_utc)
+        rows = conn.execute(
+            """
+            SELECT action_id
+            FROM pending_actions
+            WHERE status = 'pending'
+              AND expires_at <= ?
+            ORDER BY expires_at ASC, action_id ASC
+            """,
+            (now_iso,),
+        ).fetchall()
+        if not rows:
+            return 0
+        expired_ids = [str(row["action_id"]) for row in rows]
+        conn.execute(
+            """
+            UPDATE pending_actions
+            SET status = 'expired',
+                decided_at = ?
+            WHERE status = 'pending'
+              AND expires_at <= ?
+            """,
+            (now_iso, now_iso),
+        )
+        for aid in expired_ids:
+            AuditLogRepository.insert(
+                conn,
+                actor="system",
+                action="action.expired",
+                resource_type="pending_action",
+                resource_id=aid,
+                detail={"reason": "ttl_expired"},
+                created_at=now_utc,
+                secrets=secrets,
+            )
+        return len(expired_ids)
+
+    @staticmethod
+    def fail_orphaned_executing(
+        conn: sqlite3.Connection,
+        *,
+        now: datetime,
+        error_message: str = "interrupted_by_shutdown",
+        secrets: Sequence[str] = (),
+    ) -> int:
+        """Sweep orphaned ``executing`` actions to ``failed`` on startup (H2/I4)."""
+        now_utc = validate_utc_datetime(now)
+        now_iso = format_sqlite_utc(now_utc)
+        _require_non_blank(error_message, "error_message")
+        rows = conn.execute(
+            """
+            SELECT action_id
+            FROM pending_actions
+            WHERE status = 'executing'
+            ORDER BY created_at ASC, action_id ASC
+            """
+        ).fetchall()
+        if not rows:
+            return 0
+        orphan_ids = [str(row["action_id"]) for row in rows]
+        conn.execute(
+            """
+            UPDATE pending_actions
+            SET status = 'failed',
+                error_message = ?,
+                executed_at = ?
+            WHERE status = 'executing'
+            """,
+            (error_message, now_iso),
+        )
+        for aid in orphan_ids:
+            AuditLogRepository.insert(
+                conn,
+                actor="system",
+                action="action.failed",
+                resource_type="pending_action",
+                resource_id=aid,
+                detail={"reason": error_message},
+                created_at=now_utc,
+                secrets=secrets,
+            )
+        return len(orphan_ids)
+
+    @staticmethod
+    def prune_terminal_older_than(conn: sqlite3.Connection, *, cutoff: datetime) -> int:
+        """Delete strictly terminal ``pending_actions`` older than ``cutoff`` UTC (I4)."""
+        cutoff_iso = format_sqlite_utc(validate_utc_datetime(cutoff))
+        cursor = conn.execute(
+            """
+            DELETE FROM pending_actions
+            WHERE status IN ('executed', 'failed', 'rejected', 'expired')
+              AND created_at < ?
+            """,
+            (cutoff_iso,),
+        )
+        return int(cursor.rowcount)
+
+
+class SkillSlugConflictError(Exception):
+    """Raised when creating/updating/importing a ``Skill`` collides on ``skills.slug``."""
+
+
+_SKILL_SELECT_COLUMNS: str = (
+    "skill_id, slug, name, description, instructions, tags_json, scope_radar_id, "
+    "enabled, is_builtin, created_at, updated_at"
+)
+
+
+class SkillRow(BaseModel):
+    """Persisted Markdown+YAML Skill row in ``skills`` (M6b H4)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    skill_id: str
+    slug: str
+    name: str
+    description: str = ""
+    instructions: str
+    tags_json: str = "[]"
+    scope_radar_id: str | None = None
+    enabled: bool = True
+    is_builtin: bool = False
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_row(self) -> SkillRow:
+        _require_non_blank(self.skill_id, "skill_id")
+        _require_non_blank(self.slug, "slug")
+        _require_non_blank(self.name, "name")
+        _require_non_blank(self.instructions, "instructions")
+        if len(self.slug) > SKILL_SLUG_MAX_CHARS:
+            raise ValueError(f"slug exceeds {SKILL_SLUG_MAX_CHARS} characters")
+        if len(self.name) > SKILL_NAME_MAX_CHARS:
+            raise ValueError(f"name exceeds {SKILL_NAME_MAX_CHARS} characters")
+        if len(self.description) > SKILL_DESCRIPTION_MAX_CHARS:
+            raise ValueError(f"description exceeds {SKILL_DESCRIPTION_MAX_CHARS} characters")
+        if len(self.instructions) > SKILL_INSTRUCTIONS_MAX_CHARS:
+            raise ValueError(f"instructions exceeds {SKILL_INSTRUCTIONS_MAX_CHARS} characters")
+        if self.scope_radar_id is not None:
+            _require_non_blank(self.scope_radar_id, "scope_radar_id")
+        return self
+
+
+def _row_to_skill(row: sqlite3.Row) -> SkillRow:
+    return SkillRow(
+        skill_id=str(row["skill_id"]),
+        slug=str(row["slug"]),
+        name=str(row["name"]),
+        description=str(row["description"]),
+        instructions=str(row["instructions"]),
+        tags_json=str(row["tags_json"]),
+        scope_radar_id=str(row["scope_radar_id"]) if row["scope_radar_id"] is not None else None,
+        enabled=bool(int(row["enabled"])),
+        is_builtin=bool(int(row["is_builtin"])),
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+        updated_at=parse_sqlite_utc(str(row["updated_at"])),
+    )
+
+
+class SkillRepository:
+    """Transactional CRUD and bounded Analyst lookup repository for ``skills`` (M6b H4)."""
+
+    @staticmethod
+    def create(conn: sqlite3.Connection, skill: SkillRow) -> SkillRow:
+        """Insert a new Skill row; raises ``SkillSlugConflictError`` on duplicate slug."""
+        validated = SkillRow.model_validate(skill.model_dump())
+        try:
+            conn.execute(
+                """
+                INSERT INTO skills (
+                    skill_id,
+                    slug,
+                    name,
+                    description,
+                    instructions,
+                    tags_json,
+                    scope_radar_id,
+                    enabled,
+                    is_builtin,
+                    created_at,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    validated.skill_id,
+                    validated.slug,
+                    validated.name,
+                    validated.description,
+                    validated.instructions,
+                    validated.tags_json,
+                    validated.scope_radar_id,
+                    1 if validated.enabled else 0,
+                    1 if validated.is_builtin else 0,
+                    format_sqlite_utc(validated.created_at),
+                    format_sqlite_utc(validated.updated_at),
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "skills.slug" in str(exc) or "UNIQUE constraint failed: skills.slug" in str(exc):
+                raise SkillSlugConflictError(
+                    f"Skill slug {validated.slug!r} already exists"
+                ) from exc
+            raise
+        return validated
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, skill_id: str) -> SkillRow | None:
+        """Return a Skill row by ``skill_id``, or ``None`` if not found."""
+        _require_non_blank(skill_id, "skill_id")
+        row = conn.execute(
+            f"SELECT {_SKILL_SELECT_COLUMNS} FROM skills WHERE skill_id = ?",
+            (skill_id,),
+        ).fetchone()
+        return _row_to_skill(row) if row is not None else None
+
+    @staticmethod
+    def get_by_slug(conn: sqlite3.Connection, slug: str) -> SkillRow | None:
+        """Return a Skill row by ``slug``, or ``None`` if not found."""
+        _require_non_blank(slug, "slug")
+        row = conn.execute(
+            f"SELECT {_SKILL_SELECT_COLUMNS} FROM skills WHERE slug = ?",
+            (slug,),
+        ).fetchone()
+        return _row_to_skill(row) if row is not None else None
+
+    @staticmethod
+    def list_all(
+        conn: sqlite3.Connection,
+        *,
+        enabled: bool | None = None,
+        scope_radar_id: str | None = None,
+    ) -> list[SkillRow]:
+        """List Skills ordered by ``name ASC, skill_id ASC`` with optional filters."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if enabled is not None:
+            clauses.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        if scope_radar_id is not None:
+            _require_non_blank(scope_radar_id, "scope_radar_id")
+            clauses.append("scope_radar_id = ?")
+            params.append(scope_radar_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = conn.execute(
+            f"""
+            SELECT {_SKILL_SELECT_COLUMNS}
+            FROM skills
+            {where_sql}
+            ORDER BY name ASC, skill_id ASC
+            """,
+            tuple(params),
+        ).fetchall()
+        return [_row_to_skill(row) for row in rows]
+
+    @staticmethod
+    def list_for_analyst(
+        conn: sqlite3.Connection,
+        *,
+        radar_id: str | None,
+        limit: int = 5,
+    ) -> list[SkillRow]:
+        """Return up to ``limit`` enabled skills matching ``radar_id`` (Radar-scoped first, C3)."""
+        if isinstance(limit, bool) or limit < 1 or limit > 20:
+            raise ValueError("limit must be an integer between 1 and 20")
+        if radar_id is None:
+            rows = conn.execute(
+                f"""
+                SELECT {_SKILL_SELECT_COLUMNS}
+                FROM skills
+                WHERE enabled = 1
+                  AND scope_radar_id IS NULL
+                ORDER BY name ASC, skill_id ASC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        else:
+            _require_non_blank(radar_id, "radar_id")
+            rows = conn.execute(
+                f"""
+                SELECT {_SKILL_SELECT_COLUMNS}
+                FROM skills
+                WHERE enabled = 1
+                  AND (scope_radar_id = ? OR scope_radar_id IS NULL)
+                ORDER BY CASE WHEN scope_radar_id IS NOT NULL THEN 0 ELSE 1 END ASC,
+                         name ASC,
+                         skill_id ASC
+                LIMIT ?
+                """,
+                (radar_id, limit),
+            ).fetchall()
+        return [_row_to_skill(row) for row in rows]
+
+    @staticmethod
+    def update(conn: sqlite3.Connection, skill: SkillRow) -> SkillRow:
+        """Update an existing Skill row; raises ``SkillSlugConflictError`` or ``LookupError``."""
+        validated = SkillRow.model_validate(skill.model_dump())
+        try:
+            cursor = conn.execute(
+                """
+                UPDATE skills
+                SET slug = ?,
+                    name = ?,
+                    description = ?,
+                    instructions = ?,
+                    tags_json = ?,
+                    scope_radar_id = ?,
+                    enabled = ?,
+                    is_builtin = ?,
+                    updated_at = ?
+                WHERE skill_id = ?
+                """,
+                (
+                    validated.slug,
+                    validated.name,
+                    validated.description,
+                    validated.instructions,
+                    validated.tags_json,
+                    validated.scope_radar_id,
+                    1 if validated.enabled else 0,
+                    1 if validated.is_builtin else 0,
+                    format_sqlite_utc(validated.updated_at),
+                    validated.skill_id,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "skills.slug" in str(exc) or "UNIQUE constraint failed: skills.slug" in str(exc):
+                raise SkillSlugConflictError(
+                    f"Skill slug {validated.slug!r} already exists"
+                ) from exc
+            raise
+        if int(cursor.rowcount) == 0:
+            raise LookupError(f"Skill not found: {validated.skill_id}")
+        return validated
+
+    @staticmethod
+    def delete(conn: sqlite3.Connection, skill_id: str) -> bool:
+        """Delete a Skill row by ``skill_id``; returns True if deleted."""
+        _require_non_blank(skill_id, "skill_id")
+        cursor = conn.execute("DELETE FROM skills WHERE skill_id = ?", (skill_id,))
+        return int(cursor.rowcount) > 0
+
+
 __all__ = [
     "AUDIT_LOG_DETAIL_MAX_BYTES",
     "AUDIT_LOG_RETENTION_DAYS",
@@ -5365,8 +6079,16 @@ __all__ = [
     "MCP_TOOL_CALL_ARGS_MAX_BYTES",
     "MCP_TOOL_CALL_ERROR_MAX_BYTES",
     "MCP_TOOL_CALL_RESULT_MAX_BYTES",
+    "PENDING_ACTION_DECISION_NOTE_MAX_CHARS",
+    "PENDING_ACTION_RATIONALE_MAX_CHARS",
+    "PENDING_ACTION_RETENTION_DAYS",
+    "PENDING_ACTION_TITLE_MAX_CHARS",
     "RUN_EVENTS_RETENTION_DAYS",
     "RUN_EVENT_PAYLOAD_MAX_BYTES",
+    "SKILL_DESCRIPTION_MAX_CHARS",
+    "SKILL_INSTRUCTIONS_MAX_CHARS",
+    "SKILL_NAME_MAX_CHARS",
+    "SKILL_SLUG_MAX_CHARS",
     "UI_LOCALE_SETTING_KEY",
     "AlertRepository",
     "AlertRow",
@@ -5398,6 +6120,9 @@ __all__ = [
     "McpToolCallStatus",
     "McpToolInvocationKind",
     "McpToolPolicy",
+    "PendingActionRepository",
+    "PendingActionRow",
+    "PendingActionStatus",
     "ProbationOutcome",
     "ProbationVerificationRepository",
     "ProbationVerificationRow",
@@ -5420,6 +6145,9 @@ __all__ = [
     "RunRepository",
     "RunRow",
     "RunRowStatus",
+    "SkillRepository",
+    "SkillRow",
+    "SkillSlugConflictError",
     "SnapshotRepository",
     "SnapshotRow",
     "SourceRepository",

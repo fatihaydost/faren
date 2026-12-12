@@ -43,6 +43,7 @@ from faren.storage.repositories import (
     McpToolCallStatus,
     McpToolInvocationKind,
     McpToolPolicy,
+    PendingActionStatus,
     ProbationOutcome,
     RadarStatus,
     RepairAttemptStatus,
@@ -1920,7 +1921,153 @@ class McpToolCallsListResponse(BaseModel):
     items: list[McpToolCallDTO]
 
 
+class PendingActionDTO(BaseModel):
+    """Public HITL pending/executed/rejected/expired action record (M6b I1/m2)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    action_id: str = Field(..., min_length=1)
+    radar_id: str | None = None
+    source_id: str | None = None
+    brief_id: str | None = None
+    server_id: str | None = None
+    server_name_snapshot: str = Field(..., min_length=1, max_length=120)
+    tool_name: str = Field(..., min_length=1, max_length=128)
+    title: str = Field(..., min_length=1, max_length=160)
+    rationale: str = ""
+    proposed_args_json: str = "{}"
+    executed_args_json: str | None = None
+    status: PendingActionStatus
+    tool_call_id: str | None = None
+    result_preview: str | None = None
+    error_message: str | None = None
+    decision_note: str | None = None
+    expires_at: UtcDatetime
+    created_at: UtcDatetime
+    decided_at: UtcDatetime | None = None
+    executed_at: UtcDatetime | None = None
+
+
+class PendingActionsListResponse(BaseModel):
+    """Collection payload returned by ``GET /api/actions`` including live ``pending_count``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[PendingActionDTO]
+    pending_count: int = Field(..., ge=0)
+
+
+class ActionApproveRequest(BaseModel):
+    """Request payload for ``POST /api/actions/{action_id}/approve`` (accepts ``{}``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    arguments: dict[str, Any] | None = None
+    decision_note: str | None = Field(default=None, max_length=500)
+
+
+class ActionRejectRequest(BaseModel):
+    """Request payload for ``POST /api/actions/{action_id}/reject`` (accepts ``{}``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    decision_note: str | None = Field(default=None, max_length=500)
+
+
+class SkillDTO(BaseModel):
+    """Public user-defined (or built-in) Markdown+YAML Skill DTO (M6b H4)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    skill_id: str = Field(..., min_length=1)
+    slug: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = ""
+    instructions: str = Field(..., min_length=1, max_length=4000)
+    tags: list[str] = Field(default_factory=list)
+    scope_radar_id: str | None = None
+    enabled: bool = True
+    is_builtin: bool = False
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+
+class SkillsListResponse(BaseModel):
+    """Collection payload returned by ``GET /api/skills``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[SkillDTO]
+
+
+class SkillCreateRequest(BaseModel):
+    """Creation payload for ``POST /api/skills``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    slug: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    instructions: str = Field(..., min_length=1, max_length=4000)
+    tags: list[str] = Field(default_factory=list, max_length=10)
+    scope_radar_id: str | None = None
+    enabled: bool = True
+
+
+class SkillUpdateRequest(BaseModel):
+    """Partial update payload for ``PUT /api/skills/{skill_id}`` (C3 ``model_fields_set``)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    slug: str | None = Field(default=None, min_length=1, max_length=64)
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    instructions: str | None = Field(default=None, min_length=1, max_length=4000)
+    tags: list[str] | None = Field(default=None, max_length=10)
+    scope_radar_id: str | None = None
+    enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def _require_at_least_one_field(self) -> SkillUpdateRequest:
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one Skill field to update")
+        for field_name in self.model_fields_set:
+            if field_name != "scope_radar_id" and getattr(self, field_name) is None:
+                raise ValueError(f"Field {field_name!r} must not be null")
+        return self
+
+
+class SkillDeleteResponse(BaseModel):
+    """Response payload for ``DELETE /api/skills/{skill_id}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    deleted: bool
+    skill_id: str = Field(..., min_length=1)
+
+
+class SkillExportResponse(BaseModel):
+    """Portable YAML-frontmatter Markdown export returned by ``GET /api/skills/{id}/export``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    skill_id: str = Field(..., min_length=1)
+    slug: str = Field(..., min_length=1, max_length=64)
+    markdown: str = Field(..., min_length=1)
+
+
+class SkillImportRequest(BaseModel):
+    """Import payload for ``POST /api/skills/import``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    markdown: str = Field(..., min_length=1)
+    scope_radar_id: str | None = None
+
+
 __all__ = [
+    "ActionApproveRequest",
+    "ActionRejectRequest",
     "AlertDTO",
     "AlertLinkDTO",
     "AlertReadAllRequest",
@@ -1968,6 +2115,8 @@ __all__ = [
     "ModelConfigSourceKind",
     "ModelConfigsListResponse",
     "ModelTargetDTO",
+    "PendingActionDTO",
+    "PendingActionsListResponse",
     "PreferencesDTO",
     "PreferencesUpdateRequest",
     "ProbationStatusResponse",
@@ -1996,6 +2145,13 @@ __all__ = [
     "SecretMetadataDTO",
     "SecretUpdateRequest",
     "SecretsListResponse",
+    "SkillCreateRequest",
+    "SkillDTO",
+    "SkillDeleteResponse",
+    "SkillExportResponse",
+    "SkillImportRequest",
+    "SkillUpdateRequest",
+    "SkillsListResponse",
     "SnapshotBundleSummaryDTO",
     "SnapshotDocMetaDTO",
     "SnapshotPreviewResponse",

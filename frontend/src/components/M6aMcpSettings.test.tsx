@@ -69,8 +69,8 @@ afterEach(() => {
   resetLocaleState();
 });
 
-describe("M6a SettingsView MCP tab, 3-tab a11y, secrets mcp_token & default-deny runner", () => {
-  it("navigates all 3 Settings tabs with ArrowRight/ArrowLeft/Home/End and shows MCP secret refs", async () => {
+describe("M6a SettingsView MCP tab, 4-tab a11y, secrets mcp_token & default-deny runner", () => {
+  it("navigates all 4 Settings tabs with ArrowRight/ArrowLeft/Home/End and shows MCP secret refs", async () => {
     const secretsList: SecretMetadataDTO[] = [
       makeSecret({
         secret_id: "sec_1",
@@ -114,6 +114,9 @@ describe("M6a SettingsView MCP tab, 3-tab a11y, secrets mcp_token & default-deny
       if (url === "/api/mcp-servers") {
         return makeJsonResponse({ items: [] });
       }
+      if (url.startsWith("/api/skills")) {
+        return makeJsonResponse({ items: [] });
+      }
       return makeJsonResponse({ detail: "Not found" }, 404);
     });
 
@@ -126,6 +129,7 @@ describe("M6a SettingsView MCP tab, 3-tab a11y, secrets mcp_token & default-deny
     const secretsTab = screen.getByRole("tab", { name: /Secrets/i });
     const modelsTab = screen.getByRole("tab", { name: /Models/i });
     const mcpTab = screen.getByRole("tab", { name: /MCP Servers/i });
+    const skillsTab = screen.getByRole("tab", { name: /Skills/i });
 
     await waitFor(() => {
       expect(screen.getByText("catalog_mcp_token")).toBeInTheDocument();
@@ -136,16 +140,20 @@ describe("M6a SettingsView MCP tab, 3-tab a11y, secrets mcp_token & default-deny
     expect(within(secretCard).getByText("MCP Token")).toBeInTheDocument();
     expect(within(secretCard).getByText("1 MCP")).toBeInTheDocument();
 
-    // 3-tab ArrowRight cycle: secrets -> models -> mcp -> secrets
+    // 4-tab ArrowRight cycle: secrets -> models -> mcp -> skills -> secrets
     fireEvent.keyDown(secretsTab, { key: "ArrowRight" });
     expect(modelsTab).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(modelsTab, { key: "ArrowRight" });
     expect(mcpTab).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(mcpTab, { key: "ArrowRight" });
+    expect(skillsTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(skillsTab, { key: "ArrowRight" });
     expect(secretsTab).toHaveAttribute("aria-selected", "true");
 
-    // End -> mcp, Home -> secrets
+    // End -> skills, ArrowLeft -> mcp
     fireEvent.keyDown(secretsTab, { key: "End" });
+    expect(skillsTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(skillsTab, { key: "ArrowLeft" });
     expect(mcpTab).toHaveAttribute("aria-selected", "true");
     expect(
       document.querySelector('[data-mcp-default-deny-banner="true"]'),

@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from "react";
 
+import type { components } from "../api/generated";
 import {
   createSecret,
   deleteSecret,
@@ -32,6 +33,7 @@ import {
   AlertOctagonIcon,
   AlertTriangleIcon,
   CheckCircleIcon,
+  FileTextIcon,
   KeyIcon,
   PlugIcon,
   PlusIcon,
@@ -39,16 +41,21 @@ import {
   SlidersIcon,
 } from "./Icons";
 import { McpServersTab } from "./McpServersTab";
+import { SkillsTab } from "./SkillsTab";
 
-type SettingsTab = "secrets" | "models" | "mcp";
+type RadarSummaryDTO = components["schemas"]["RadarSummaryDTO"];
+
+type SettingsTab = "secrets" | "models" | "mcp" | "skills";
 
 const SETTINGS_TAB_ORDER: readonly SettingsTab[] = [
   "secrets",
   "models",
   "mcp",
+  "skills",
 ];
 
 export interface SettingsViewProps {
+  readonly radars?: readonly RadarSummaryDTO[];
   readonly now?: Date;
 }
 
@@ -90,7 +97,7 @@ function parseDomainsInput(raw: string): string[] {
     .filter((item) => item.length > 0);
 }
 
-export function SettingsView({ now }: SettingsViewProps) {
+export function SettingsView({ radars = [], now }: SettingsViewProps) {
   const { locale, tx } = useLocale();
   const localeRef = useRef<Locale>(locale);
   localeRef.current = locale;
@@ -103,6 +110,7 @@ export function SettingsView({ now }: SettingsViewProps) {
   const tabSecretsRef = useRef<HTMLButtonElement | null>(null);
   const tabModelsRef = useRef<HTMLButtonElement | null>(null);
   const tabMcpRef = useRef<HTMLButtonElement | null>(null);
+  const tabSkillsRef = useRef<HTMLButtonElement | null>(null);
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("secrets");
 
@@ -444,7 +452,7 @@ export function SettingsView({ now }: SettingsViewProps) {
         event.key === "Home"
           ? "secrets"
           : event.key === "End"
-            ? "mcp"
+            ? "skills"
             : event.key === "ArrowRight"
               ? SETTINGS_TAB_ORDER[(currentIdx + 1) % SETTINGS_TAB_ORDER.length]!
               : SETTINGS_TAB_ORDER[
@@ -456,6 +464,7 @@ export function SettingsView({ now }: SettingsViewProps) {
         secrets: tabSecretsRef,
         models: tabModelsRef,
         mcp: tabMcpRef,
+        skills: tabSkillsRef,
       };
       refMap[next].current?.focus();
     }
@@ -472,8 +481,8 @@ export function SettingsView({ now }: SettingsViewProps) {
           <h1 id={headingId}>{tx("Ayarlar", "Settings")}</h1>
           <p className="settings-subtitle">
             {tx(
-              "Şifreli kimlik bilgileri, model sırası, MCP sunucuları ve çalışma alanı token kullanımı.",
-              "Encrypted credentials, model failover order, MCP servers, and workspace token usage.",
+              "Şifreli kimlik bilgileri, model sırası, MCP sunucuları, yetenekler ve çalışma alanı token kullanımı.",
+              "Encrypted credentials, model failover order, MCP servers, skills, and workspace token usage.",
             )}
           </p>
         </div>
@@ -530,6 +539,22 @@ export function SettingsView({ now }: SettingsViewProps) {
         >
           <PlugIcon />
           <span>{tx("MCP Sunucuları", "MCP Servers")}</span>
+        </button>
+
+        <button
+          ref={tabSkillsRef}
+          id="settings-tab-skills"
+          type="button"
+          role="tab"
+          className="tab"
+          aria-selected={activeTab === "skills"}
+          aria-controls="settings-panel-skills"
+          tabIndex={activeTab === "skills" ? 0 : -1}
+          onClick={() => setActiveTab("skills")}
+          onKeyDown={handleTabKeyDown}
+        >
+          <FileTextIcon />
+          <span>{tx("Yetenekler", "Skills")}</span>
         </button>
       </div>
 
@@ -1247,6 +1272,19 @@ export function SettingsView({ now }: SettingsViewProps) {
             onSecretsMutated={loadSecrets}
             now={now}
           />
+        ) : null}
+      </div>
+
+      <div
+        id="settings-panel-skills"
+        role="tabpanel"
+        aria-labelledby="settings-tab-skills"
+        tabIndex={activeTab === "skills" ? 0 : -1}
+        className="tabpanel"
+        hidden={activeTab !== "skills"}
+      >
+        {activeTab === "skills" ? (
+          <SkillsTab radars={radars} now={now} />
         ) : null}
       </div>
     </section>

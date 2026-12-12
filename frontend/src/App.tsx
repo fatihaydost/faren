@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import { fetchActions } from "./api/actionsClient";
 import {
   fetchPreferences,
   updatePreferences,
@@ -19,6 +20,7 @@ import type {
   SourceScheduleUpdateRequest,
 } from "./api/sourcesClient";
 import type { SSEEvent } from "./api/sseClient";
+import { ActionsPanel } from "./components/ActionsPanel";
 import { AlertsPanel } from "./components/AlertsPanel";
 import { AppShell, type AppShellView } from "./components/AppShell";
 import { BriefCard } from "./components/BriefCard";
@@ -70,6 +72,7 @@ type ActiveView =
   | "radar"
   | "create-radar"
   | "alerts"
+  | "actions"
   | "settings"
   | "explore";
 
@@ -116,6 +119,23 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
 
   const [lastSseEventId, setLastSseEventId] = useState<string | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string | null>(null);
+  const [pendingActionCount, setPendingActionCount] = useState<number>(0);
+  const [actionsRefreshSeq, setActionsRefreshSeq] = useState<number>(0);
+
+  const refreshPendingActionCount = useCallback(
+    (signal?: AbortSignal): void => {
+      void fetchActions({ status: "pending", limit: 1 }, signal)
+        .then((res) => {
+          if (!signal?.aborted) {
+            setPendingActionCount(res.pending_count);
+          }
+        })
+        .catch(() => {
+          // Silently ignore 404/network errors (e.g. legacy test mocks, I2).
+        });
+    },
+    [],
+  );
 
   const handleForwardSseEvent = useCallback(
     (event: SSEEvent): void => {
@@ -136,9 +156,18 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
         setLiveAnnouncement(
           tx("Otomatik onarım tamamlandı.", "Automatic repair finished."),
         );
+      } else if (event.type === "action.pending") {
+        setActionsRefreshSeq((seq) => seq + 1);
+        refreshPendingActionCount();
+        setLiveAnnouncement(
+          tx(
+            "Onay bekleyen yeni bir dış eylem önerildi.",
+            "A new external action is awaiting your approval.",
+          ),
+        );
       }
     },
-    [externalOnSseEvent],
+    [externalOnSseEvent, refreshPendingActionCount],
   );
 
   const handleForwardSseReconnect = useCallback((): void => {
@@ -256,6 +285,8 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
   sseEventHandlerRef.current = handleRadarsSseEvent;
   sseReconnectHandlerRef.current = () => {
     void refreshAllRadarsAndAlerts();
+    refreshPendingActionCount();
+    setActionsRefreshSeq((seq) => seq + 1);
   };
 
   const [activeView, setActiveView] = useState<ActiveView>("source");
@@ -298,6 +329,13 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
     return () => controller.abort();
   }, []);
 
+  // Quietly hydrate pending HITL action count on startup (404-tolerant for legacy tests, I2)
+  useEffect(() => {
+    const controller = new AbortController();
+    refreshPendingActionCount(controller.signal);
+    return () => controller.abort();
+  }, [refreshPendingActionCount]);
+
   // Clear transient notices on live locale switch (Public+i18n m2)
   useEffect(() => {
     if (prevLocaleRef.current !== locale) {
@@ -327,6 +365,32 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
     setIsXRayOpen(false);
     setActiveView("settings");
   }, []);
+
+  const handleOpenActions = useCallback((): void => {
+    setIsXRayOpen(false);
+    if (effectiveView === "actions") {
+      setActiveView(
+        returnViewRef.current === "radar" && selectedRadarId !== null
+          ? "radar"
+          : "source",
+      );
+      return;
+    }
+    returnViewRef.current =
+      effectiveView === "radar" && selectedRadarId !== null
+        ? "radar"
+        : "source";
+    setActiveView("actions");
+    setActionsRefreshSeq((seq) => seq + 1);
+  }, [effectiveView, selectedRadarId]);
+
+  const handleCloseActions = useCallback((): void => {
+    setActiveView(
+      returnViewRef.current === "radar" && selectedRadarId !== null
+        ? "radar"
+        : "source",
+    );
+  }, [selectedRadarId]);
 
   const handleOpenXRay = useCallback((): void => {
     setIsXRayOpen(true);
@@ -799,7 +863,21 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
       return (
         <>
           {renderFallbackBanners({ includeApiError: false })}
-          <SettingsView now={now} />
+          <SettingsView radars={radars} now={now} />
+        </>
+      );
+    }
+
+    if (effectiveView === "actions") {
+      return (
+        <>
+          {renderFallbackBanners({ includeApiError: false })}
+          <ActionsPanel
+            refreshSignal={actionsRefreshSeq}
+            onPendingCountChange={setPendingActionCount}
+            onClose={handleCloseActions}
+            now={now}
+          />
         </>
       );
     }
@@ -1332,6 +1410,8 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
       onOpenCreateRadar={handleOpenCreateRadar}
       unreadAlertCount={unreadAlertCount}
       onOpenAlerts={handleOpenAlerts}
+      pendingActionCount={pendingActionCount}
+      onOpenActions={handleOpenActions}
       onOpenSettings={handleOpenSettings}
       onLocaleChange={handleExplicitLocaleChange}
       liveAnnouncement={liveAnnouncement}
