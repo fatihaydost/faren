@@ -47,9 +47,7 @@ function getPolicyLabel(policy: McpToolPolicy, locale: Locale): string {
     case "read_only":
       return locale === "en" ? "Read-only" : "Salt-okuma";
     case "require_approval":
-      return locale === "en"
-        ? "Requires approval (M6b)"
-        : "Onay gerektirir (M6b)";
+      return locale === "en" ? "Requires approval" : "Onay gerektirir";
   }
 }
 

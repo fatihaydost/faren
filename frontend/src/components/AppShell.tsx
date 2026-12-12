@@ -26,6 +26,7 @@ import {
   ChevronDownIcon,
   ClockIcon,
   CompassIcon,
+  PlayIcon,
   PlusIcon,
   RadarIcon,
   ShieldCheckIcon,
@@ -42,6 +43,7 @@ export type AppShellView =
   | "radar"
   | "create-radar"
   | "alerts"
+  | "actions"
   | "settings";
 
 export interface AppShellProps {
@@ -58,6 +60,8 @@ export interface AppShellProps {
   readonly onOpenCreateRadar?: () => void;
   readonly unreadAlertCount?: number;
   readonly onOpenAlerts?: () => void;
+  readonly pendingActionCount?: number;
+  readonly onOpenActions?: () => void;
   readonly onOpenSettings?: () => void;
   readonly onLocaleChange?: (next: Locale) => void;
   readonly liveAnnouncement?: string | null;
@@ -346,6 +350,8 @@ export function AppShell({
   onOpenCreateRadar,
   unreadAlertCount = 0,
   onOpenAlerts,
+  pendingActionCount = 0,
+  onOpenActions,
   onOpenSettings,
   onLocaleChange,
   liveAnnouncement = null,
@@ -379,6 +385,7 @@ export function AppShell({
   const resolvedView: AppShellView =
     activeView ?? (isCreatingSource ? "create-source" : "source");
   const safeUnreadAlerts = Math.max(0, unreadAlertCount);
+  const safePendingActions = Math.max(0, pendingActionCount);
   const showRadarsSection =
     onOpenCreateRadar !== undefined || radars.length > 0;
   const alertsAriaLabel =
@@ -387,6 +394,12 @@ export function AppShell({
         ? `Alerts, ${formatCount(safeUnreadAlerts, locale)} unread`
         : `Uyarılar, ${formatCount(safeUnreadAlerts, locale)} okunmamış`
       : tx("Uyarılar", "Alerts");
+  const actionsAriaLabel =
+    safePendingActions > 0
+      ? locale === "en"
+        ? `Actions, ${formatCount(safePendingActions, locale)} pending approval`
+        : `Eylemler, ${formatCount(safePendingActions, locale)} onay bekliyor`
+      : tx("Eylemler", "Actions");
 
   const activeSource =
     selectedSourceId !== null
@@ -402,6 +415,8 @@ export function AppShell({
     switch (resolvedView) {
       case "alerts":
         return tx("Web Uyarıları", "Web Alerts");
+      case "actions":
+        return tx("Eylemler", "Actions");
       case "settings":
         return tx("Ayarlar", "Settings");
       case "create-radar":
@@ -517,6 +532,11 @@ export function AppShell({
     setIsSwitcherOpen(false);
     onOpenAlerts?.();
   }, [onOpenAlerts]);
+
+  const handleMobileOpenActions = useCallback((): void => {
+    setIsSwitcherOpen(false);
+    onOpenActions?.();
+  }, [onOpenActions]);
 
   const handleRadarListboxKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -1031,6 +1051,7 @@ export function AppShell({
 
                   {onOpenCreateRadar !== undefined ||
                   onStartCreate !== undefined ||
+                  onOpenActions !== undefined ||
                   onOpenSettings !== undefined ? (
                     <div className="mbar-add-wrap">
                       {onOpenCreateRadar !== undefined ? (
@@ -1069,6 +1090,32 @@ export function AppShell({
                         >
                           <PlusIcon />
                           <span>{tx("Kaynak ekle", "Add source")}</span>
+                        </button>
+                      ) : null}
+
+                      {onOpenActions !== undefined ? (
+                        <button
+                          type="button"
+                          className={
+                            resolvedView === "actions"
+                              ? "mbar-add is-active"
+                              : "mbar-add"
+                          }
+                          aria-current={
+                            resolvedView === "actions" ? "page" : undefined
+                          }
+                          data-mobile-actions-menu="true"
+                          onClick={() => {
+                            onOpenActions();
+                            closeSwitcher(true);
+                          }}
+                        >
+                          <PlayIcon />
+                          <span>
+                            {safePendingActions > 0
+                              ? `${tx("Eylemler", "Actions")} (${formatCount(safePendingActions, locale)})`
+                              : tx("Eylemler", "Actions")}
+                          </span>
                         </button>
                       ) : null}
 
@@ -1112,6 +1159,28 @@ export function AppShell({
               {locale.toUpperCase()}
             </button>
 
+            {onOpenActions !== undefined ? (
+              <button
+                type="button"
+                className={
+                  resolvedView === "actions"
+                    ? "mbar-alerts mbar-actions is-active"
+                    : "mbar-alerts mbar-actions"
+                }
+                aria-current={resolvedView === "actions" ? "page" : undefined}
+                aria-label={actionsAriaLabel}
+                data-mobile-actions="true"
+                onClick={handleMobileOpenActions}
+              >
+                <PlayIcon />
+                {safePendingActions > 0 ? (
+                  <span className="topbar-alerts-badge num" aria-hidden="true">
+                    {formatCount(safePendingActions, locale)}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
+
             {onOpenAlerts !== undefined ? (
               <button
                 type="button"
@@ -1147,6 +1216,8 @@ export function AppShell({
             <div className="crumb">
               {resolvedView === "alerts" ? (
                 <b>{tx("Web Uyarıları", "Web Alerts")}</b>
+              ) : resolvedView === "actions" ? (
+                <b>{tx("Eylemler", "Actions")}</b>
               ) : resolvedView === "settings" ? (
                 <b>{tx("Ayarlar", "Settings")}</b>
               ) : resolvedView === "create-radar" ? (
@@ -1232,6 +1303,29 @@ export function AppShell({
               >
                 <SlidersIcon />
                 <span>{tx("Ayarlar", "Settings")}</span>
+              </button>
+            ) : null}
+
+            {onOpenActions !== undefined ? (
+              <button
+                type="button"
+                className={
+                  resolvedView === "actions"
+                    ? "topbar-alerts topbar-actions is-active"
+                    : "topbar-alerts topbar-actions"
+                }
+                aria-current={resolvedView === "actions" ? "page" : undefined}
+                aria-label={actionsAriaLabel}
+                data-action="open-actions"
+                onClick={onOpenActions}
+              >
+                <PlayIcon />
+                <span>{tx("Eylemler", "Actions")}</span>
+                {safePendingActions > 0 ? (
+                  <span className="topbar-alerts-badge num" aria-hidden="true">
+                    {formatCount(safePendingActions, locale)}
+                  </span>
+                ) : null}
               </button>
             ) : null}
 

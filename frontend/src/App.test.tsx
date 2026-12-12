@@ -890,6 +890,10 @@ function createMockBackend(initial: {
       return makeJsonResponse(saved);
     }
 
+    if (method === "GET" && parsed.pathname === "/api/actions") {
+      return makeJsonResponse({ items: [], pending_count: 0 });
+    }
+
     return makeJsonResponse({ detail: `Unhandled route: ${method} ${rawUrl}` }, 404);
   });
 

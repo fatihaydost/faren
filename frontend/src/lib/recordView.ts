@@ -2002,3 +2002,176 @@ export function formatMcpErrorMessage(
 
   return localizeApiErrorDetailTr(status, detail, fallback, locale);
 }
+
+/**
+ * Scoped error formatter for M6b Non-Blocking HITL Action Queue APIs.
+ */
+export function formatActionErrorMessage(
+  status: number | null,
+  detail: string | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string {
+  const normalized = normalizeErrorDetail(detail);
+  const fallback = tx(
+    "Eylem işlemi tamamlanamadı; parametreleri kontrol edip tekrar deneyin.",
+    "Could not complete the action operation; check the parameters and try again.",
+    locale,
+  );
+
+  if (normalized.length > 0) {
+    if (status === 404) {
+      return tx(
+        "Eylem kaydı bulunamadı.",
+        "Action entry was not found.",
+        locale,
+      );
+    }
+    if (status === 403 && /server.*disabled|enable it/i.test(normalized)) {
+      return tx(
+        "İlgili MCP sunucusu devre dışı; çalıştırmadan önce Ayarlar'dan etkinleştirin.",
+        "The associated MCP server is disabled; enable it in Settings before approving.",
+        locale,
+      );
+    }
+    if (status === 403 && /policy=|disabled tools/i.test(normalized)) {
+      return tx(
+        "Bu aracın politikası 'Kapalı' durumda; çalıştırmak için Ayarlar'dan 'Onay gerektirir' olarak açın.",
+        "This tool's policy is set to Disabled; set it to Requires approval in Settings first.",
+        locale,
+      );
+    }
+    if (status === 409 && /expired/i.test(normalized)) {
+      return tx(
+        "Bu eylem önerisinin süresi doldu; artık onaylanamaz.",
+        "This action proposal has expired and can no longer be approved.",
+        locale,
+      );
+    }
+    if (status === 409 && /deleted|no longer exists/i.test(normalized)) {
+      return tx(
+        "İlgili MCP sunucusu silindiği için bu eylem çalıştırılamaz.",
+        "The associated MCP server was deleted, so this action can no longer run.",
+        locale,
+      );
+    }
+    if (status === 409 && /no longer discovered/i.test(normalized)) {
+      return tx(
+        "Bu araç artık sunucunun güncel araç listesinde yer almıyor.",
+        "This tool is no longer present in the server's current discovered tools.",
+        locale,
+      );
+    }
+    if (status === 409 && /in progress|busy/i.test(normalized)) {
+      return tx(
+        "Bu MCP sunucusunda başka bir işlem sürüyor; tamamlandığında yeniden deneyin.",
+        "Another operation is already in progress for this MCP server; try again shortly.",
+        locale,
+      );
+    }
+    if (status === 409) {
+      return tx(
+        "Bu eylem artık onay bekleyen durumda değil.",
+        "This action is no longer waiting for approval.",
+        locale,
+      );
+    }
+    if (status === 422 && /arguments|json|exceeds|8,?192/i.test(normalized)) {
+      return tx(
+        "Argümanlar geçerli bir JSON nesnesi olmalı ve 8 KB sınırını aşmamalıdır.",
+        "Arguments must be a valid JSON object within the 8 KB limit.",
+        locale,
+      );
+    }
+    if (status === 422 && /decision_note|control char/i.test(normalized)) {
+      return tx(
+        "Karar notu en fazla 500 karakter olabilir ve kontrol karakteri içeremez.",
+        "Decision note must be at most 500 characters without control characters.",
+        locale,
+      );
+    }
+  }
+
+  return localizeApiErrorDetailTr(status, detail, fallback, locale);
+}
+
+/**
+ * Scoped error formatter for M6b User-Defined Skills CRUD & Markdown Import/Export APIs.
+ */
+export function formatSkillErrorMessage(
+  status: number | null,
+  detail: string | null | undefined,
+  locale: Locale = getActiveLocale(),
+): string {
+  const normalized = normalizeErrorDetail(detail);
+  const fallback = tx(
+    "Yetenek işlemi tamamlanamadı; alanları kontrol edip tekrar deneyin.",
+    "Could not complete the skill operation; check the fields and try again.",
+    locale,
+  );
+
+  if (normalized.length > 0) {
+    if (status === 409 && /slug|already exists|duplicate/i.test(normalized)) {
+      return tx(
+        "Bu kısa ada (slug) sahip bir yetenek zaten kayıtlı.",
+        "A skill with this slug already exists.",
+        locale,
+      );
+    }
+    if (status === 404 && /radar/i.test(normalized)) {
+      return tx(
+        "Seçilen radar bulunamadı.",
+        "The selected radar was not found.",
+        locale,
+      );
+    }
+    if (status === 404) {
+      return tx(
+        "Yetenek bulunamadı.",
+        "Skill was not found.",
+        locale,
+      );
+    }
+    if (
+      status === 422 &&
+      /frontmatter|delimiter|yaml|anchor|block scalar|duplicate|unknown/i.test(
+        normalized,
+      )
+    ) {
+      return tx(
+        "Markdown ön-bilgi (YAML frontmatter) biçimi geçersiz; düz alanlar ve '---' ayırıcıları kullanın.",
+        "Invalid Markdown frontmatter format; use flat YAML fields enclosed in '---' delimiters.",
+        locale,
+      );
+    }
+    if (status === 422 && /slug/i.test(normalized)) {
+      return tx(
+        "Kısa ad (slug) yalnızca küçük ASCII harf, rakam, tire ve alt çizgi içerebilir.",
+        "Slug may only contain lowercase ASCII letters, digits, hyphens, and underscores.",
+        locale,
+      );
+    }
+    if (status === 422 && /tag/i.test(normalized)) {
+      return tx(
+        "Etiketler en fazla 10 adet olmalı ve küçük ASCII harf/rakam biçimine uymalıdır.",
+        "Provide at most 10 tags using lowercase ASCII letters, digits, hyphens, or underscores.",
+        locale,
+      );
+    }
+    if (status === 422 && /8,?192|4,?000|exceeds/i.test(normalized)) {
+      return tx(
+        "Yetenek metni veya belge boyutu izin verilen sınırı aşıyor (talimat <= 4.000 karakter, belge <= 8 KB).",
+        "Skill instructions or document size exceeds the limit (instructions <= 4,000 chars, doc <= 8 KB).",
+        locale,
+      );
+    }
+    if (status === 422 && /instructions|empty|control char/i.test(normalized)) {
+      return tx(
+        "Yetenek adı ve talimatlar boş olamaz ve kontrol karakteri içeremez.",
+        "Skill name and instructions cannot be empty or contain control characters.",
+        locale,
+      );
+    }
+  }
+
+  return localizeApiErrorDetailTr(status, detail, fallback, locale);
+}

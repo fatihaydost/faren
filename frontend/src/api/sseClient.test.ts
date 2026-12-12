@@ -1759,4 +1759,70 @@ describe("App SSE lifecycle integration", () => {
       }),
     ).toBeNull();
   });
+
+  it("parses and dispatches typed action.pending SSE events and rejects unscoped envelopes", () => {
+    const validRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000099",
+      ts: "2026-12-12T10:00:00Z",
+      radar_id: "rad_1",
+      source_id: "src_1",
+      run_id: null,
+      type: "action.pending",
+      payload: {
+        action_id: "act_1",
+        brief_id: "brf_1",
+        server_id: "mcp_1",
+        server_name: "Calendar MCP",
+        tool_name: "create_task",
+        title: "Create follow-up task",
+        expires_at: "2026-12-19T10:00:00Z",
+      },
+    });
+    const parsed = parseSSEEvent(validRaw);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.type).toBe("action.pending");
+    if (parsed?.type === "action.pending") {
+      expect(parsed.payload.action_id).toBe("act_1");
+      expect(parsed.payload.tool_name).toBe("create_task");
+    }
+
+    // Both radar_id and source_id null must be rejected (matches run_events CHECK).
+    const unscopedRaw = JSON.stringify({
+      v: 1,
+      event_id: "01JFA000000000000000000100",
+      ts: "2026-12-12T10:00:00Z",
+      radar_id: null,
+      source_id: null,
+      run_id: null,
+      type: "action.pending",
+      payload: {
+        action_id: "act_2",
+        brief_id: null,
+        server_id: null,
+        server_name: "Calendar MCP",
+        tool_name: "create_task",
+        title: "Missing scope",
+        expires_at: "2026-12-19T10:00:00Z",
+      },
+    });
+    expect(parseSSEEvent(unscopedRaw)).toBeNull();
+
+    // Verify EventSource listener registration and delivery for action.pending
+    const sources: MockEventSource[] = [];
+    const received: SSEEvent[] = [];
+    const conn = createSSEConnection(
+      "/api/events",
+      { onEvent: (ev) => received.push(ev) },
+      (url) => {
+        const src = new MockEventSource(url);
+        sources.push(src);
+        return src;
+      },
+    );
+    expect(sources[0]?.listenerCount("action.pending")).toBe(1);
+    sources[0]?.emitEvent("action.pending", validRaw);
+    expect(received.some((e) => e.type === "action.pending")).toBe(true);
+    conn.close();
+  });
 });

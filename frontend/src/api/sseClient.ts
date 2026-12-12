@@ -24,6 +24,8 @@ export type AnalystCompletedPayload =
 export type AnalystCompletedStatus = AnalystCompletedPayload["status"];
 export type SpecUpdatedPayload = components["schemas"]["SpecUpdatedPayload"];
 export type SpecAuthor = SpecUpdatedPayload["author"];
+export type ActionPendingPayload =
+  components["schemas"]["ActionPendingPayload"];
 export type RunFinishedPayload = components["schemas"]["RunFinishedPayload"];
 export type HealthResponse = components["schemas"]["HealthResponse"];
 
@@ -83,6 +85,7 @@ const SSE_EVENT_TYPE_MAP: Record<SSEEventType, true> = {
   "repair.completed": true,
   "analyst.completed": true,
   "spec.updated": true,
+  "action.pending": true,
   "run.finished": true,
 };
 
@@ -705,6 +708,45 @@ function parseSpecUpdatedPayload(payload: unknown): SpecUpdatedPayload | null {
   };
 }
 
+function parseActionPendingPayload(
+  payload: unknown,
+): ActionPendingPayload | null {
+  if (!isPlainObject(payload)) {
+    return null;
+  }
+
+  const actionId = payload["action_id"];
+  const briefId = payload["brief_id"] === undefined ? null : payload["brief_id"];
+  const serverId =
+    payload["server_id"] === undefined ? null : payload["server_id"];
+  const serverName = payload["server_name"];
+  const toolName = payload["tool_name"];
+  const title = payload["title"];
+  const expiresAt = payload["expires_at"];
+
+  if (
+    !isNonBlankString(actionId) ||
+    !isNullableNonBlankString(briefId) ||
+    !isNullableNonBlankString(serverId) ||
+    !isNonBlankString(serverName) ||
+    !isNonBlankString(toolName) ||
+    !isNonBlankString(title) ||
+    !isNonBlankString(expiresAt)
+  ) {
+    return null;
+  }
+
+  return {
+    action_id: actionId,
+    brief_id: briefId,
+    server_id: serverId,
+    server_name: serverName,
+    tool_name: toolName,
+    title,
+    expires_at: expiresAt,
+  };
+}
+
 function parseRunFinishedPayload(payload: unknown): RunFinishedPayload | null {
   if (!isPlainObject(payload)) {
     return null;
@@ -804,6 +846,36 @@ export function parseSSEEvent(raw: string): SSEEvent | null {
       return null;
     }
     const parsedPayload = parseAnalystCompletedPayload(payload);
+    if (parsedPayload === null) {
+      return null;
+    }
+    return {
+      v: 1,
+      event_id: eventId,
+      ts,
+      radar_id: normalizedRadarId,
+      source_id: normalizedSourceId,
+      run_id: normalizedRunId,
+      type,
+      payload: parsedPayload,
+    };
+  }
+
+  if (type === "action.pending") {
+    const normalizedRadarId = radarId === undefined ? null : radarId;
+    const normalizedSourceId = sourceId === undefined ? null : sourceId;
+    const normalizedRunId = runId === undefined ? null : runId;
+    if (
+      !isNullableNonBlankString(normalizedRadarId) ||
+      !isNullableNonBlankString(normalizedSourceId) ||
+      !isNullableNonBlankString(normalizedRunId)
+    ) {
+      return null;
+    }
+    if (normalizedRadarId === null && normalizedSourceId === null) {
+      return null;
+    }
+    const parsedPayload = parseActionPendingPayload(payload);
     if (parsedPayload === null) {
       return null;
     }
