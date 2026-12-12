@@ -3853,6 +3853,395 @@
         "title": "PendingActionsListResponse",
         "type": "object"
       },
+      "PreferenceDistillRequest": {
+        "additionalProperties": false,
+        "description": "Trigger payload for ``POST /api/preference-rules/distill``.",
+        "properties": {
+          "min_occurrences": {
+            "default": 2,
+            "maximum": 10.0,
+            "minimum": 2.0,
+            "title": "Min Occurrences",
+            "type": "integer"
+          },
+          "scope_radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Radar Id"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "use_llm": {
+            "default": false,
+            "title": "Use Llm",
+            "type": "boolean"
+          }
+        },
+        "title": "PreferenceDistillRequest",
+        "type": "object"
+      },
+      "PreferenceDistillResponse": {
+        "additionalProperties": false,
+        "description": "Result payload for ``POST /api/preference-rules/distill``.",
+        "properties": {
+          "analyzed_feedback_count": {
+            "minimum": 0.0,
+            "title": "Analyzed Feedback Count",
+            "type": "integer"
+          },
+          "created": {
+            "items": {
+              "$ref": "#/components/schemas/PreferenceRuleDTO"
+            },
+            "title": "Created",
+            "type": "array"
+          },
+          "mode": {
+            "enum": [
+              "deterministic",
+              "llm"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "skipped_existing": {
+            "minimum": 0.0,
+            "title": "Skipped Existing",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "skipped_existing",
+          "analyzed_feedback_count",
+          "mode"
+        ],
+        "title": "PreferenceDistillResponse",
+        "type": "object"
+      },
+      "PreferenceRuleCreateRequest": {
+        "additionalProperties": false,
+        "description": "Create payload for ``POST /api/preference-rules``.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "field_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Name"
+          },
+          "kind": {
+            "enum": [
+              "boost",
+              "mute",
+              "keyword_filter"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "pattern": {
+            "maxLength": 160,
+            "minLength": 2,
+            "title": "Pattern",
+            "type": "string"
+          },
+          "scope_radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Radar Id"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight"
+          }
+        },
+        "required": [
+          "kind",
+          "pattern"
+        ],
+        "title": "PreferenceRuleCreateRequest",
+        "type": "object"
+      },
+      "PreferenceRuleDTO": {
+        "additionalProperties": false,
+        "description": "Serialized user-authored or distilled ``$0`` preference rule (M7 P2).",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "field_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Name"
+          },
+          "kind": {
+            "enum": [
+              "boost",
+              "mute",
+              "keyword_filter"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "user",
+              "distilled"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "pattern": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Pattern",
+            "type": "string"
+          },
+          "rule_id": {
+            "minLength": 1,
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "scope_radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Radar Id"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "weight": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Weight",
+            "type": "number"
+          }
+        },
+        "required": [
+          "rule_id",
+          "kind",
+          "pattern",
+          "weight",
+          "enabled",
+          "origin",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PreferenceRuleDTO",
+        "type": "object"
+      },
+      "PreferenceRuleDeleteResponse": {
+        "additionalProperties": false,
+        "description": "Response payload for ``DELETE /api/preference-rules/{rule_id}``.",
+        "properties": {
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "rule_id": {
+            "minLength": 1,
+            "title": "Rule Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "rule_id"
+        ],
+        "title": "PreferenceRuleDeleteResponse",
+        "type": "object"
+      },
+      "PreferenceRuleListResponse": {
+        "additionalProperties": false,
+        "description": "Response payload for ``GET /api/preference-rules``.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PreferenceRuleDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "PreferenceRuleListResponse",
+        "type": "object"
+      },
+      "PreferenceRuleUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Update payload for ``PUT /api/preference-rules/{rule_id}``.",
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "field_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Name"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "boost",
+                  "mute",
+                  "keyword_filter"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "pattern": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 2,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pattern"
+          },
+          "scope_radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Radar Id"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "weight": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight"
+          }
+        },
+        "title": "PreferenceRuleUpdateRequest",
+        "type": "object"
+      },
       "PreferencesDTO": {
         "additionalProperties": false,
         "description": "Workspace preferences returned by ``GET /api/preferences``.",
@@ -7779,6 +8168,269 @@
         "title": "SystemHeartbeatEvent",
         "type": "object"
       },
+      "TelegramPollCallbacksRequest": {
+        "additionalProperties": false,
+        "description": "Optional JSON body for ``POST /api/telegram/poll-callbacks``.",
+        "properties": {},
+        "title": "TelegramPollCallbacksRequest",
+        "type": "object"
+      },
+      "TelegramPollCallbacksResponse": {
+        "additionalProperties": false,
+        "description": "Response payload for ``POST /api/telegram/poll-callbacks``.",
+        "properties": {
+          "ignored": {
+            "minimum": 0.0,
+            "title": "Ignored",
+            "type": "integer"
+          },
+          "processed": {
+            "minimum": 0.0,
+            "title": "Processed",
+            "type": "integer"
+          },
+          "updated_feedback_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Updated Feedback Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "processed",
+          "ignored"
+        ],
+        "title": "TelegramPollCallbacksResponse",
+        "type": "object"
+      },
+      "TelegramSettingsUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Opt-in toggle payload for ``PUT /api/telegram/settings``.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "TelegramSettingsUpdateRequest",
+        "type": "object"
+      },
+      "TelegramStatusDTO": {
+        "additionalProperties": false,
+        "description": "Non-sensitive status returned by ``GET /api/telegram/status`` (m3).",
+        "properties": {
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "last_sent_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sent At"
+          },
+          "masked_chat_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Masked Chat Id"
+          }
+        },
+        "required": [
+          "configured",
+          "enabled"
+        ],
+        "title": "TelegramStatusDTO",
+        "type": "object"
+      },
+      "TelegramTestRequest": {
+        "additionalProperties": false,
+        "description": "Optional JSON body for ``POST /api/telegram/test``.",
+        "properties": {},
+        "title": "TelegramTestRequest",
+        "type": "object"
+      },
+      "TelegramTestResponse": {
+        "additionalProperties": false,
+        "description": "Response payload for ``POST /api/telegram/test``.",
+        "properties": {
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Id"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "sent_at": {
+            "format": "date-time",
+            "title": "Sent At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "sent_at"
+        ],
+        "title": "TelegramTestResponse",
+        "type": "object"
+      },
+      "TemplateCardDTO": {
+        "additionalProperties": false,
+        "description": "Curated bilingual horizontal starter template card (M7 P4, C4).",
+        "properties": {
+          "category": {
+            "minLength": 1,
+            "title": "Category",
+            "type": "string"
+          },
+          "goal_en": {
+            "minLength": 1,
+            "title": "Goal En",
+            "type": "string"
+          },
+          "goal_tr": {
+            "minLength": 1,
+            "title": "Goal Tr",
+            "type": "string"
+          },
+          "recommended_fetch_tier": {
+            "enum": [
+              "static_http",
+              "browser"
+            ],
+            "title": "Recommended Fetch Tier",
+            "type": "string"
+          },
+          "recommended_interval_s": {
+            "minimum": 60.0,
+            "title": "Recommended Interval S",
+            "type": "integer"
+          },
+          "starter_skill_installed": {
+            "title": "Starter Skill Installed",
+            "type": "boolean"
+          },
+          "starter_skill_slug": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Starter Skill Slug",
+            "type": "string"
+          },
+          "summary_en": {
+            "minLength": 1,
+            "title": "Summary En",
+            "type": "string"
+          },
+          "summary_tr": {
+            "minLength": 1,
+            "title": "Summary Tr",
+            "type": "string"
+          },
+          "template_id": {
+            "minLength": 1,
+            "title": "Template Id",
+            "type": "string"
+          },
+          "title_en": {
+            "minLength": 1,
+            "title": "Title En",
+            "type": "string"
+          },
+          "title_tr": {
+            "minLength": 1,
+            "title": "Title Tr",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template_id",
+          "category",
+          "title_tr",
+          "title_en",
+          "summary_tr",
+          "summary_en",
+          "goal_tr",
+          "goal_en",
+          "recommended_fetch_tier",
+          "recommended_interval_s",
+          "starter_skill_slug",
+          "starter_skill_installed"
+        ],
+        "title": "TemplateCardDTO",
+        "type": "object"
+      },
+      "TemplateInstallSkillRequest": {
+        "additionalProperties": false,
+        "description": "Payload for ``POST /api/templates/{template_id}/install-skill``.",
+        "properties": {
+          "scope_radar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Radar Id"
+          }
+        },
+        "title": "TemplateInstallSkillRequest",
+        "type": "object"
+      },
+      "TemplateListResponse": {
+        "additionalProperties": false,
+        "description": "Response payload for ``GET /api/templates``.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateCardDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "TemplateListResponse",
+        "type": "object"
+      },
       "UrlTemplatePagination": {
         "additionalProperties": false,
         "description": "Pagination strategy expanding an absolute URL template with ``{page}``.",
@@ -9316,6 +9968,287 @@
         "summary": "Update Role Model Configs",
         "tags": [
           "settings"
+        ]
+      }
+    },
+    "/api/preference-rules": {
+      "get": {
+        "operationId": "list_preference_rules_api_preference_rules_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope_radar_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope Radar Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "boost",
+                    "mute",
+                    "keyword_filter"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "enabled",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Enabled"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferenceRuleListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Preference Rules",
+        "tags": [
+          "preferences"
+        ]
+      },
+      "post": {
+        "operationId": "create_preference_rule_api_preference_rules_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferenceRuleCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferenceRuleDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Preference Rule",
+        "tags": [
+          "preferences"
+        ]
+      }
+    },
+    "/api/preference-rules/distill": {
+      "post": {
+        "operationId": "distill_preference_rules_api_preference_rules_distill_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PreferenceDistillRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferenceDistillResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Distill Preference Rules",
+        "tags": [
+          "preferences"
+        ]
+      }
+    },
+    "/api/preference-rules/{rule_id}": {
+      "delete": {
+        "operationId": "delete_preference_rule_api_preference_rules__rule_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "title": "Rule Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferenceRuleDeleteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Preference Rule",
+        "tags": [
+          "preferences"
+        ]
+      },
+      "put": {
+        "operationId": "update_preference_rule_api_preference_rules__rule_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "title": "Rule Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferenceRuleUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferenceRuleDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Preference Rule",
+        "tags": [
+          "preferences"
         ]
       }
     },
@@ -11376,6 +12309,244 @@
         "summary": "Get Source Xray",
         "tags": [
           "xray"
+        ]
+      }
+    },
+    "/api/telegram/poll-callbacks": {
+      "post": {
+        "operationId": "poll_telegram_callbacks_api_telegram_poll_callbacks_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TelegramPollCallbacksRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelegramPollCallbacksResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Poll Telegram Callbacks",
+        "tags": [
+          "telegram"
+        ]
+      }
+    },
+    "/api/telegram/settings": {
+      "put": {
+        "operationId": "update_telegram_settings_api_telegram_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TelegramSettingsUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelegramStatusDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Telegram Settings",
+        "tags": [
+          "telegram"
+        ]
+      }
+    },
+    "/api/telegram/status": {
+      "get": {
+        "operationId": "get_telegram_status_api_telegram_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelegramStatusDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Telegram Status",
+        "tags": [
+          "telegram"
+        ]
+      }
+    },
+    "/api/telegram/test": {
+      "post": {
+        "operationId": "send_telegram_test_api_telegram_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TelegramTestRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TelegramTestResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Send Telegram Test",
+        "tags": [
+          "telegram"
+        ]
+      }
+    },
+    "/api/templates": {
+      "get": {
+        "operationId": "list_templates_api_templates_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Templates",
+        "tags": [
+          "templates"
+        ]
+      }
+    },
+    "/api/templates/{template_id}/install-skill": {
+      "post": {
+        "operationId": "install_starter_skill_api_templates__template_id__install_skill_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "title": "Template Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TemplateInstallSkillRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Install Starter Skill",
+        "tags": [
+          "templates"
         ]
       }
     },

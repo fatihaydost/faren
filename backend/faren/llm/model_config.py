@@ -49,6 +49,10 @@ logger = logging.getLogger(__name__)
 
 FAREN_ALLOW_PAID_MODELS_ENV: str = "FAREN_ALLOW_PAID_MODELS"
 OPENROUTER_API_KEY_ENV: str = "OPENROUTER_API_KEY"
+TELEGRAM_BOT_TOKEN_ENV: str = "TELEGRAM_BOT_TOKEN"
+TELEGRAM_CHAT_ID_ENV: str = "TELEGRAM_CHAT_ID"
+TELEGRAM_API_BASE_URL_ENV: str = "TELEGRAM_API_BASE_URL"
+DEFAULT_TELEGRAM_SECRETS_ENV_PATH: Path | None = None
 DEFAULT_OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
 DEFAULT_SECRETS_ENV_PATH: Path = Path("~/.config/faren/.env")
 FAREN_SECRETS_PATH_ENV: str = "FAREN_SECRETS_PATH"
@@ -815,19 +819,21 @@ def resolve_secrets_env_path(
     return default if default is not None else DEFAULT_SECRETS_ENV_PATH
 
 
-def load_openrouter_api_key(
+def load_env_var_from_secrets_file(
+    var_name: str,
     *,
     env: Mapping[str, str] | None = None,
     secrets_path: Path | None = None,
+    warn_on_missing: bool = False,
 ) -> str | None:
-    """Read ``OPENROUTER_API_KEY`` from ``env``/``os.environ`` or a ``.env`` file safely.
+    """Read ``var_name`` from ``env``/``os.environ`` or a ``.env`` file safely.
 
     When ``secrets_path`` is omitted, the file location comes from ``FAREN_SECRETS_PATH``
     (if set and non-blank) or :data:`DEFAULT_SECRETS_ENV_PATH`.
     Never prints, logs, or mutates ``os.environ``. Returns ``None`` if unset or missing.
     """
     effective_env: Mapping[str, str] = os.environ if env is None else env
-    env_value = effective_env.get(OPENROUTER_API_KEY_ENV)
+    env_value = effective_env.get(var_name)
     if isinstance(env_value, str) and env_value.strip():
         return env_value.strip()
 
@@ -840,7 +846,7 @@ def load_openrouter_api_key(
         secrets_path = resolve_secrets_env_path(env=effective_env)
     resolved_path = Path(secrets_path).expanduser()
     if not resolved_path.is_file():
-        if explicit_override:
+        if warn_on_missing and explicit_override:
             logger.warning(
                 "%s points to missing file: %s",
                 FAREN_SECRETS_PATH_ENV,
@@ -858,7 +864,7 @@ def load_openrouter_api_key(
         key_part, sep, val_part = line.partition("=")
         if not sep:
             continue
-        if key_part.strip() != OPENROUTER_API_KEY_ENV:
+        if key_part.strip() != var_name:
             continue
         parsed = _parse_dotenv_value(val_part)
         found_value = parsed if parsed else None
@@ -866,14 +872,32 @@ def load_openrouter_api_key(
     return found_value
 
 
+def load_openrouter_api_key(
+    *,
+    env: Mapping[str, str] | None = None,
+    secrets_path: Path | None = None,
+) -> str | None:
+    """Read ``OPENROUTER_API_KEY`` from ``env``/``os.environ`` or a ``.env`` file safely."""
+    return load_env_var_from_secrets_file(
+        OPENROUTER_API_KEY_ENV,
+        env=env,
+        secrets_path=secrets_path,
+        warn_on_missing=True,
+    )
+
+
 __all__ = [
     "DEFAULT_FREE_PRIMARY_MODEL",
     "DEFAULT_FREE_SECONDARY_MODEL",
     "DEFAULT_OPENROUTER_BASE_URL",
     "DEFAULT_SECRETS_ENV_PATH",
+    "DEFAULT_TELEGRAM_SECRETS_ENV_PATH",
     "FAREN_ALLOW_PAID_MODELS_ENV",
     "FAREN_SECRETS_PATH_ENV",
     "OPENROUTER_API_KEY_ENV",
+    "TELEGRAM_API_BASE_URL_ENV",
+    "TELEGRAM_BOT_TOKEN_ENV",
+    "TELEGRAM_CHAT_ID_ENV",
     "ModelConfigRepository",
     "ModelConfigRow",
     "PaidModelNotAllowedError",
@@ -881,6 +905,7 @@ __all__ = [
     "default_free_router_config",
     "is_loopback_base_url",
     "is_openrouter_host",
+    "load_env_var_from_secrets_file",
     "load_openrouter_api_key",
     "resolve_secrets_env_path",
     "validate_target_base_url_security",

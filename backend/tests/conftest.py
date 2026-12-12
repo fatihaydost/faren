@@ -58,6 +58,23 @@ def _isolate_tests_from_host_master_key(
     monkeypatch.setattr(secrets_mod, "DEFAULT_MASTER_KEY_PATH", tmp_path / "master.key")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_tests_from_host_telegram_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Isolate EVERY test (including llm_live) from host TELEGRAM_* secrets (M7 C2)."""
+    import faren.llm.model_config as model_config_mod
+
+    monkeypatch.delenv(model_config_mod.TELEGRAM_BOT_TOKEN_ENV, raising=False)
+    monkeypatch.delenv(model_config_mod.TELEGRAM_CHAT_ID_ENV, raising=False)
+    monkeypatch.delenv(model_config_mod.TELEGRAM_API_BASE_URL_ENV, raising=False)
+    monkeypatch.setattr(
+        model_config_mod,
+        "DEFAULT_TELEGRAM_SECRETS_ENV_PATH",
+        _DISABLED_SECRETS_ENV_PATH,
+    )
+
+
 class _SkipTracker:
     """Tracks skipped test and collection reports across a pytest session."""
 

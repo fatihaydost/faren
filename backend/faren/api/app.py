@@ -83,6 +83,13 @@ from faren.api.dto import (
     ModelTargetDTO,
     PendingActionDTO,
     PendingActionsListResponse,
+    PreferenceDistillRequest,
+    PreferenceDistillResponse,
+    PreferenceRuleCreateRequest,
+    PreferenceRuleDeleteResponse,
+    PreferenceRuleDTO,
+    PreferenceRuleListResponse,
+    PreferenceRuleUpdateRequest,
     PreferencesDTO,
     PreferencesUpdateRequest,
     ProbationStatusResponse,
@@ -136,10 +143,20 @@ from faren.api.dto import (
     SourceXRayResponse,
     SpecRollbackRequest,
     SpecRollbackResponse,
+    TelegramPollCallbacksRequest,
+    TelegramPollCallbacksResponse,
+    TelegramSettingsUpdateRequest,
+    TelegramStatusDTO,
+    TelegramTestRequest,
+    TelegramTestResponse,
+    TemplateCardDTO,
+    TemplateInstallSkillRequest,
+    TemplateListResponse,
     WorkspaceUsageResponse,
 )
 from faren.api.explore_router import create_explore_router
 from faren.api.mcp_router import create_mcp_router
+from faren.api.preferences_router import create_preferences_router
 from faren.api.radars_router import create_radars_router
 from faren.api.security import (
     LocalhostGuardMiddleware,
@@ -150,6 +167,8 @@ from faren.api.settings_router import build_effective_router_config, create_sett
 from faren.api.skills_router import create_skills_router
 from faren.api.sources_router import create_sources_router
 from faren.api.sse import EventBus, create_sse_router
+from faren.api.telegram_router import create_telegram_router
+from faren.api.templates_router import create_templates_router
 from faren.api.xray_router import create_xray_router
 from faren.browser.config import (
     DEFAULT_BROWSER_DOCKER_BIN,
@@ -180,6 +199,8 @@ from faren.llm.openai_transport import OpenAICompatTransport
 from faren.llm.rate_limit import KeyedRpmLimiter
 from faren.llm.redaction import SecretRedactionRegistry, install_log_record_redaction
 from faren.llm.router import LLMRouter
+from faren.notify.preferences import PreferenceRuleService
+from faren.notify.telegram import TelegramService, load_telegram_config
 from faren.radar.batch_runner import RadarBatchService
 from faren.radar.scheduler import RadarScheduler
 from faren.sandbox.base import (
@@ -222,6 +243,7 @@ from faren.storage.repositories import (
     RunEventRepository,
     RunRepository,
     SourceRepository,
+    TelegramCallbackTokenRepository,
 )
 from faren.storage.secrets import (
     DatabaseSecretResolver,
@@ -350,6 +372,22 @@ _API_DTO_MODELS: tuple[type[Any], ...] = (
     SkillDeleteResponse,
     SkillExportResponse,
     SkillImportRequest,
+    PreferenceRuleDTO,
+    PreferenceRuleListResponse,
+    PreferenceRuleCreateRequest,
+    PreferenceRuleUpdateRequest,
+    PreferenceRuleDeleteResponse,
+    PreferenceDistillRequest,
+    PreferenceDistillResponse,
+    TelegramStatusDTO,
+    TelegramSettingsUpdateRequest,
+    TelegramTestRequest,
+    TelegramTestResponse,
+    TelegramPollCallbacksRequest,
+    TelegramPollCallbacksResponse,
+    TemplateCardDTO,
+    TemplateListResponse,
+    TemplateInstallSkillRequest,
 )
 
 
@@ -623,6 +661,7 @@ def create_app(
     analyst_llm: Any = _UNSET,
     enable_self_healing: bool | None = None,
     mcp_transport: httpx.AsyncBaseTransport | None = None,
+    telegram_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Create the Faren FastAPI app without opening SQLite or touching disk until lifespan start."""
     if (
@@ -758,6 +797,7 @@ def create_app(
             created_llm_transport: OpenAICompatTransport | None = None
             uninstall_log_redaction: Callable[[], None] | None = None
             active_analyst_service: AnalystService | None = None
+            telegram_service: TelegramService | None = None
             active_repair_service: RepairerService | None = None
             radar_batch_service: RadarBatchService | None = None
             radar_scheduler: RadarScheduler | None = None
@@ -976,6 +1016,20 @@ def create_app(
 
                 logger.info("Sandbox image pin source: %s", sandbox_image_pin_source)
 
+                explicit_secrets_env = os.environ.get(FAREN_SECRETS_PATH_ENV, "").strip()
+                resolved_secrets_path = (
+                    secrets_env_path
+                    if secrets_env_path is not None
+                    else (None if explicit_secrets_env else DEFAULT_SECRETS_ENV_PATH)
+                )
+                telegram_config, telegram_secrets = load_telegram_config(
+                    secrets_path=secrets_env_path,
+                    dev_loopback_allow=active_policy.dev_loopback_allow,
+                    self_bind_port=valid_bind_port,
+                )
+                if telegram_secrets:
+                    redaction_registry.add(telegram_secrets)
+
                 llm_clock = time.monotonic
                 active_llm: Any
                 llm_configured: bool
@@ -990,12 +1044,6 @@ def create_app(
                         redaction_registry.add(target_secrets)
                 else:
                     global_budget = _resolve_global_daily_token_budget(global_daily_token_budget)
-                    explicit_secrets_env = os.environ.get(FAREN_SECRETS_PATH_ENV, "").strip()
-                    resolved_secrets_path = (
-                        secrets_env_path
-                        if secrets_env_path is not None
-                        else (None if explicit_secrets_env else DEFAULT_SECRETS_ENV_PATH)
-                    )
                     api_key = load_openrouter_api_key(secrets_path=resolved_secrets_path)
                     openrouter_api_key = api_key
                     if api_key:
@@ -1073,6 +1121,20 @@ def create_app(
                     DEFAULT_MAX_CONCURRENT_BACKGROUND_RUNS
                 )
                 lock_registry = SourceLockRegistry()
+                telegram_service = TelegramService(
+                    db=db,
+                    config=telegram_config,
+                    policy=active_policy,
+                    self_bind_port=valid_bind_port,
+                    transport=telegram_transport,
+                    secrets_provider=redaction_registry.snapshot,
+                    locale_resolver=AppSettingsRepository.get_ui_locale,
+                )
+                preference_rule_service = PreferenceRuleService(
+                    db=db,
+                    llm=effective_analyst_llm,
+                    secrets_provider=redaction_registry.snapshot,
+                )
                 active_analyst_service = (
                     analyst_service
                     if analyst_service is not None
@@ -1083,6 +1145,7 @@ def create_app(
                         secrets=analyst_secrets,
                         locale_resolver=AppSettingsRepository.get_ui_locale,
                         secrets_provider=redaction_registry.snapshot,
+                        telegram_notifier=telegram_service,
                     )
                 )
                 # C8: Preserve ForbiddenLLM when enable_self_healing is None; disable cleanly when
@@ -1193,10 +1256,13 @@ def create_app(
                     secrets_provider=redaction_registry.snapshot,
                 )
 
-                # n6 + M5 S5 + M6a M5: Startup-only 90-day retention pruning.
-                retention_cutoff = datetime.now(UTC) - timedelta(days=DEFAULT_RETENTION_DAYS)
+                # n6 + M5 S5 + M6a M5 + M7 P3: Startup-only retention & expired-token pruning.
+                prune_now = datetime.now(UTC)
+                retention_cutoff = prune_now - timedelta(days=DEFAULT_RETENTION_DAYS)
 
-                def _prune_retention(conn: sqlite3.Connection) -> tuple[int, int, int, int, int]:
+                def _prune_retention(
+                    conn: sqlite3.Connection,
+                ) -> tuple[int, int, int, int, int, int]:
                     pruned_alerts = AlertRepository.prune_older_than(conn, cutoff=retention_cutoff)
                     pruned_briefs = RadarBriefRepository.prune_older_than(
                         conn, cutoff=retention_cutoff
@@ -1210,12 +1276,16 @@ def create_app(
                     pruned_mcp_calls = McpToolCallRepository.prune_older_than(
                         conn, cutoff=retention_cutoff
                     )
+                    pruned_tg_tokens = TelegramCallbackTokenRepository.prune_expired(
+                        conn, now=prune_now
+                    )
                     return (
                         pruned_briefs,
                         pruned_alerts,
                         pruned_run_events,
                         pruned_audit,
                         pruned_mcp_calls,
+                        pruned_tg_tokens,
                     )
 
                 (
@@ -1224,6 +1294,7 @@ def create_app(
                     pruned_events,
                     pruned_audit,
                     pruned_mcp_calls,
+                    pruned_tg_tokens,
                 ) = await db.run(_prune_retention)
                 if (
                     pruned_briefs > 0
@@ -1231,16 +1302,18 @@ def create_app(
                     or pruned_events > 0
                     or pruned_audit > 0
                     or pruned_mcp_calls > 0
+                    or pruned_tg_tokens > 0
                 ):
                     logger.info(
                         "Pruned %d briefs, %d alerts, %d run_events, %d audit_log, "
-                        "%d mcp_tool_calls rows (> %d days) on startup",
+                        "%d mcp_tool_calls (> %d days), %d expired telegram tokens on startup",
                         pruned_briefs,
                         pruned_alerts,
                         pruned_events,
                         pruned_audit,
                         pruned_mcp_calls,
                         DEFAULT_RETENTION_DAYS,
+                        pruned_tg_tokens,
                     )
 
                 # C3: Crash recovery sweep converting orphaned pending briefs to fallback_host.
@@ -1278,6 +1351,8 @@ def create_app(
                 fastapi_app.state.tool_registry = tool_registry
                 fastapi_app.state.action_queue_service = action_queue_service
                 fastapi_app.state.skill_service = skill_service
+                fastapi_app.state.preference_rule_service = preference_rule_service
+                fastapi_app.state.telegram_service = telegram_service
                 fastapi_app.state.model_config_lock = asyncio.Lock()
                 fastapi_app.state.openrouter_api_key = openrouter_api_key
                 fastapi_app.state.instance_lock = instance_lock
@@ -1306,19 +1381,22 @@ def create_app(
                 fastapi_app.state.radar_scheduler = radar_scheduler
                 fastapi_app.state.explore_service = explore_service
 
-                # C9: Start background scheduler ONLY when explicitly enabled (CLI `faren`).
+                # C9 + M7 C3: Start background scheduler & optional Telegram callback check
+                # ONLY when explicitly enabled (CLI `faren`).
                 if enable_scheduler:
                     radar_scheduler.start()
+                    if telegram_service.configured:
+                        telegram_service.start_poller()
 
                 yield
             finally:
                 fastapi_app.state.shutting_down = True
                 shutdown_assertion: AssertionError | None = None
 
-                # C9 + n7 + M4b n3 strict shutdown order:
-                # 1. RadarScheduler -> 2. RadarBatchService + AnalystService + RepairerService
-                # -> 3. ExploreService -> 4. EventBus -> 5. BrowserFetcher -> 6. SandboxRunner
-                # -> 7. LLM transport -> 8. Database.
+                # C9 + n7 + M4b n3 + M7 C3 strict 2-phase shutdown order:
+                # 1. RadarScheduler + TelegramService.stop_poller -> 2. RadarBatchService
+                # -> 3. AnalystService -> 4. TelegramService.close -> 5. Repairer/Explore/EventBus
+                # /Browser/Sandbox/LLM transport -> 6. uninstall_log_redaction -> 7. Database.
                 if radar_scheduler is not None:
                     try:
                         await radar_scheduler.close()
@@ -1328,6 +1406,17 @@ def create_app(
                     except Exception:
                         logger.warning(
                             "Failed to close RadarScheduler during shutdown",
+                            exc_info=True,
+                        )
+                if telegram_service is not None:
+                    try:
+                        await telegram_service.stop_poller()
+                    except AssertionError as exc:
+                        if shutdown_assertion is None:
+                            shutdown_assertion = exc
+                    except Exception:
+                        logger.warning(
+                            "Failed to stop Telegram poller during shutdown",
                             exc_info=True,
                         )
                 if radar_batch_service is not None:
@@ -1350,6 +1439,17 @@ def create_app(
                     except Exception:
                         logger.warning(
                             "Failed to close AnalystService during shutdown",
+                            exc_info=True,
+                        )
+                if telegram_service is not None:
+                    try:
+                        await telegram_service.close()
+                    except AssertionError as exc:
+                        if shutdown_assertion is None:
+                            shutdown_assertion = exc
+                    except Exception:
+                        logger.warning(
+                            "Failed to close TelegramService during shutdown",
                             exc_info=True,
                         )
                 if active_repair_service is not None:
@@ -1432,6 +1532,8 @@ def create_app(
                             exc_info=True,
                         )
                 fastapi_app.state.explore_service = None
+                fastapi_app.state.telegram_service = None
+                fastapi_app.state.preference_rule_service = None
                 fastapi_app.state.skill_service = None
                 fastapi_app.state.action_queue_service = None
                 fastapi_app.state.tool_registry = None
@@ -1493,6 +1595,8 @@ def create_app(
     app.state.tool_registry = None
     app.state.action_queue_service = None
     app.state.skill_service = None
+    app.state.preference_rule_service = None
+    app.state.telegram_service = None
     app.state.model_config_lock = None
     app.state.openrouter_api_key = None
     app.state.instance_lock = None
@@ -1584,6 +1688,9 @@ def create_app(
     app.include_router(create_mcp_router())
     app.include_router(create_actions_router())
     app.include_router(create_skills_router())
+    app.include_router(create_preferences_router())
+    app.include_router(create_telegram_router())
+    app.include_router(create_templates_router())
 
     return app
 

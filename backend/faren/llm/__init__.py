@@ -55,6 +55,7 @@ from faren.llm.model_config import (
     default_free_router_config,
     is_loopback_base_url,
     is_openrouter_host,
+    load_env_var_from_secrets_file,
     load_openrouter_api_key,
     resolve_secrets_env_path,
 )
@@ -195,6 +196,7 @@ __all__ = [
     "is_openrouter_host",
     "is_truncated_reason",
     "load_cassette",
+    "load_env_var_from_secrets_file",
     "load_openrouter_api_key",
     "normalize_finish_reason",
     "parse_retry_after",

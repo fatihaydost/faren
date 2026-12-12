@@ -1,6 +1,11 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import {
+  fetchTemplates,
+  installTemplateSkill,
+  type TemplateCardDTO,
+} from "../api/preferencesClient";
+import {
   ApiError,
   type ExploreStartRequest,
   type FetchTier,
@@ -8,12 +13,19 @@ import {
 import { useLocale, tx as txDirect } from "../i18n";
 import { isSafeHttpUrl, sanitizeSingleLine } from "../lib/format";
 import {
+  formatTemplateErrorMessage,
   getBrowserUnavailableMessage,
   getInvalidPdfContentTypeMessage,
   isBrowserUnavailableMessage,
   isInvalidPdfContentTypeMessage,
 } from "../lib/recordView";
-import { AlertOctagonIcon, CompassIcon, RefreshIcon } from "./Icons";
+import {
+  AlertOctagonIcon,
+  CheckCircleIcon,
+  CompassIcon,
+  RefreshIcon,
+  SparklesIcon,
+} from "./Icons";
 
 export interface ExploreCreatePanelProps {
   readonly onSubmit: (payload: ExploreStartRequest) => Promise<unknown>;
@@ -121,15 +133,107 @@ export function ExploreCreatePanel({
   const [invalidField, setInvalidField] = useState<InvalidField>(null);
   const [localSubmitting, setLocalSubmitting] = useState(false);
 
+  const [templates, setTemplates] = useState<readonly TemplateCardDTO[]>([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(
+    null,
+  );
+  const [installingTemplateId, setInstallingTemplateId] = useState<
+    string | null
+  >(null);
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
+  const [templateError, setTemplateError] = useState<string | null>(null);
+
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
 
   useEffect(() => {
     mountedRef.current = true;
+    const controller = new AbortController();
+    // I4: Silently ignore both non-OK (e.g. 404) and rejected fetch (standalone unit tests).
+    void fetchTemplates(controller.signal)
+      .then((res) => {
+        if (mountedRef.current && !controller.signal.aborted) {
+          setTemplates(res.items ?? []);
+        }
+      })
+      .catch(() => {
+        // Silent fallback: starter template gallery is an optional enhancement.
+      });
     return () => {
       mountedRef.current = false;
+      controller.abort();
     };
   }, []);
+
+  useEffect(() => {
+    setTemplateNotice(null);
+    setTemplateError(null);
+  }, [locale]);
+
+  const handleSelectTemplate = (tmpl: TemplateCardDTO): void => {
+    setSelectedTemplateId(tmpl.template_id);
+    setGoal(locale === "en" ? tmpl.goal_en : tmpl.goal_tr);
+    // C4: Strict FetchTier ("static_http" | "browser"), falling back cleanly when browser unavailable.
+    const nextTier: FetchTierChoice =
+      tmpl.recommended_fetch_tier === "browser" && !browserAvailable
+        ? "static_http"
+        : tmpl.recommended_fetch_tier;
+    setFetchTier(nextTier);
+    setTemplateError(null);
+  };
+
+  const handleInstallTemplateSkill = (tmpl: TemplateCardDTO): void => {
+    if (installingTemplateId !== null || tmpl.starter_skill_installed) {
+      return;
+    }
+    setInstallingTemplateId(tmpl.template_id);
+    setTemplateError(null);
+    setTemplateNotice(null);
+    void installTemplateSkill(tmpl.template_id)
+      .then(() => {
+        if (!mountedRef.current) {
+          return;
+        }
+        setTemplates((prev) =>
+          prev.map((item) =>
+            item.template_id === tmpl.template_id
+              ? { ...item, starter_skill_installed: true }
+              : item,
+          ),
+        );
+        setInstallingTemplateId(null);
+        setTemplateNotice(
+          localeRef.current === "en"
+            ? `Installed starter skill for "${tmpl.title_en}".`
+            : `"${tmpl.title_tr}" başlangıç yeteneği kuruldu.`,
+        );
+      })
+      .catch((err: unknown) => {
+        if (!mountedRef.current) {
+          return;
+        }
+        const status = err instanceof ApiError ? err.status : null;
+        const msg = err instanceof ApiError ? err.detail : null;
+        // m5: 409 transitions calmly to Installed chip rather than showing a red error alert.
+        if (status === 409) {
+          setTemplates((prev) =>
+            prev.map((item) =>
+              item.template_id === tmpl.template_id
+                ? { ...item, starter_skill_installed: true }
+                : item,
+            ),
+          );
+          setInstallingTemplateId(null);
+          return;
+        }
+        setTemplateError(
+          formatTemplateErrorMessage(status, msg, localeRef.current),
+        );
+        setInstallingTemplateId(null);
+      });
+  };
 
   useEffect(() => {
     if (!browserAvailable && fetchTier === "browser") {
@@ -245,6 +349,102 @@ export function ExploreCreatePanel({
           "Enter the page URL you want to watch. Faren inspects the page structure and presents sample records for your approval.",
         )}
       </p>
+
+      {templates.length > 0 ? (
+        <section
+          className="templates-gallery"
+          aria-label={tx("Başlangıç şablonları", "Starter templates")}
+          data-templates-gallery="true"
+        >
+          <div className="templates-gallery-head">
+            <h2 className="templates-gallery-title">
+              <SparklesIcon />
+              <span>{tx("Başlangıç şablonları", "Starter templates")}</span>
+            </h2>
+            <p className="templates-gallery-hint">
+              {tx(
+                "Bir alan seçerek takip amacını ve önerilen çekim kipini tek tıkla doldurun.",
+                "Pick a domain to prefill the watch goal and recommended fetch mode.",
+              )}
+            </p>
+          </div>
+
+          {templateError !== null ? (
+            <div className="explore-alert explore-alert--danger" role="alert">
+              <AlertOctagonIcon />
+              <p className="explore-alert-text">{templateError}</p>
+            </div>
+          ) : null}
+
+          {templateNotice !== null ? (
+            <div className="explore-alert explore-alert--info" role="status">
+              <CheckCircleIcon />
+              <p className="explore-alert-text">{templateNotice}</p>
+            </div>
+          ) : null}
+
+          <div className="templates-grid">
+            {templates.map((tmpl) => {
+              const isSelected = selectedTemplateId === tmpl.template_id;
+              const isInstalling = installingTemplateId === tmpl.template_id;
+              const title = locale === "en" ? tmpl.title_en : tmpl.title_tr;
+              const summary =
+                locale === "en" ? tmpl.summary_en : tmpl.summary_tr;
+              return (
+                <div
+                  key={tmpl.template_id}
+                  className={
+                    isSelected
+                      ? "template-card template-card--selected"
+                      : "template-card"
+                  }
+                  data-template-id={tmpl.template_id}
+                >
+                  <button
+                    type="button"
+                    className="template-card-select"
+                    aria-pressed={isSelected}
+                    disabled={busy}
+                    onClick={() => handleSelectTemplate(tmpl)}
+                  >
+                    <span className="template-card-title">{title}</span>
+                    <span className="template-card-summary">{summary}</span>
+                  </button>
+                  <div className="template-card-footer">
+                    {tmpl.starter_skill_installed ? (
+                      <span
+                        className="xray-chip template-installed-chip"
+                        data-template-installed={tmpl.template_id}
+                      >
+                        <CheckCircleIcon />
+                        <span>{tx("Kurulu", "Installed")}</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn quiet template-install-btn"
+                        disabled={busy || isInstalling}
+                        aria-busy={isInstalling}
+                        data-install-template-skill={tmpl.template_id}
+                        onClick={() => handleInstallTemplateSkill(tmpl)}
+                      >
+                        <span>
+                          {isInstalling
+                            ? tx("Kuruluyor…", "Installing…")
+                            : tx(
+                                "Başlangıç yeteneğini kur",
+                                "Install starter skill",
+                              )}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       <form
         className="explore-form"

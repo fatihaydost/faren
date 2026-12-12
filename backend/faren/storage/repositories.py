@@ -3520,6 +3520,16 @@ class RadarBriefRepository:
         return RadarBriefRepository.get(conn, brief_id)
 
     @staticmethod
+    def delete_pending(conn: sqlite3.Connection, brief_id: str) -> bool:
+        """CAS-delete a single ``radar_briefs`` row iff ``status = 'pending'`` (M7 I2)."""
+        _require_non_blank(brief_id, "brief_id")
+        cursor = conn.execute(
+            "DELETE FROM radar_briefs WHERE brief_id = ? AND status = 'pending'",
+            (brief_id,),
+        )
+        return int(cursor.rowcount) > 0
+
+    @staticmethod
     def delete_by_ids(conn: sqlite3.Connection, brief_ids: Sequence[str]) -> int:
         """Delete multiple ``radar_briefs`` rows by ``brief_id`` (used by Radar batch consolidation ``n2``)."""  # noqa: E501
         unique_ids = list(dict.fromkeys(brief_ids))
@@ -3869,9 +3879,21 @@ class FeedbackRepository:
     """Transactional upsert, lookup, and cleanup repository for the ``feedback`` table."""
 
     @staticmethod
-    def upsert(conn: sqlite3.Connection, row: FeedbackRow) -> FeedbackRow:
-        """Upsert feedback on ``(source_id, record_key)``, preserving ``feedback_id`` and ``created_at``."""  # noqa: E501
+    def upsert(
+        conn: sqlite3.Connection,
+        row: FeedbackRow,
+        *,
+        preserve_note_when_none: bool = False,
+    ) -> FeedbackRow:
+        """Upsert feedback on ``(source_id, record_key)``, keeping ``feedback_id`` & ``created_at``.
+
+        When ``preserve_note_when_none=True`` (used by Telegram inline ``👍/👎`` callbacks, M7 C3),
+        an incoming ``note=None`` preserves any existing Web feedback note instead of wiping it.
+        """
         validated = FeedbackRow.model_validate(row.model_dump())
+        note_update_expr = (
+            "COALESCE(excluded.note, feedback.note)" if preserve_note_when_none else "excluded.note"
+        )
         persisted = conn.execute(
             f"""
             INSERT INTO feedback (
@@ -3887,7 +3909,7 @@ class FeedbackRepository:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source_id, record_key) DO UPDATE SET
                 vote = excluded.vote,
-                note = excluded.note,
+                note = {note_update_expr},
                 event_id = COALESCE(excluded.event_id, feedback.event_id),
                 brief_id = COALESCE(excluded.brief_id, feedback.brief_id),
                 updated_at = CASE
@@ -4013,6 +4035,60 @@ class FeedbackRepository:
             params,
         ).fetchall()
         return [_row_to_feedback(row) for row in rows]
+
+    @staticmethod
+    def list_recent_for_analyst(
+        conn: sqlite3.Connection,
+        *,
+        source_ids: Sequence[str],
+        radar_id: str | None = None,
+        limit: int = 10,
+    ) -> list[tuple[FeedbackRow, dict[str, Any] | None]]:
+        """Return up to ``limit`` recent feedback rows + record JSON in scope for Analyst (M7)."""
+        validated_limit = _validate_bounded_limit(limit, max_limit=200)
+        clean_sources = list(dict.fromkeys(sid for sid in source_ids if sid and sid.strip()))
+        conditions: list[str] = []
+        params: list[Any] = []
+        if clean_sources:
+            placeholders = ", ".join("?" for _ in clean_sources)
+            conditions.append(f"f.source_id IN ({placeholders})")
+            params.extend(clean_sources)
+        if radar_id is not None and radar_id.strip():
+            conditions.append("s.radar_id = ?")
+            params.append(radar_id.strip())
+        if not conditions:
+            return []
+
+        where_clause = " OR ".join(conditions)
+        params.append(validated_limit)
+        rows = conn.execute(
+            f"""
+            SELECT f.feedback_id, f.source_id, f.record_key, f.event_id, f.brief_id,
+                   f.vote, f.note, f.created_at, f.updated_at,
+                   r.data_json AS record_data_json
+            FROM feedback f
+            LEFT JOIN sources s ON s.source_id = f.source_id
+            LEFT JOIN records r ON r.source_id = f.source_id AND r.record_key = f.record_key
+            WHERE ({where_clause})
+            ORDER BY f.updated_at DESC, f.feedback_id DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+        out: list[tuple[FeedbackRow, dict[str, Any] | None]] = []
+        for row in rows:
+            fb = _row_to_feedback(row)
+            raw_json = row["record_data_json"]
+            parsed_data: dict[str, Any] | None = None
+            if isinstance(raw_json, str) and raw_json:
+                try:
+                    loaded = json.loads(raw_json)
+                    if isinstance(loaded, dict):
+                        parsed_data = loaded
+                except json.JSONDecodeError:
+                    parsed_data = None
+            out.append((fb, parsed_data))
+        return out
 
     @staticmethod
     def delete_by_id(conn: sqlite3.Connection, feedback_id: str) -> bool:
@@ -6067,6 +6143,353 @@ class SkillRepository:
         return int(cursor.rowcount) > 0
 
 
+# ---------------------------------------------------------------------------
+# M7 — Preference Rules & Opaque Telegram Callback Tokens
+# ---------------------------------------------------------------------------
+
+PreferenceRuleKind = Literal["boost", "mute", "keyword_filter"]
+PreferenceRuleOrigin = Literal["user", "distilled"]
+
+PREFERENCE_RULE_PATTERN_MIN_CHARS: int = 2
+PREFERENCE_RULE_PATTERN_MAX_CHARS: int = 160
+PREFERENCE_RULE_FIELD_NAME_MAX_CHARS: int = 64
+PREFERENCE_RULE_MAX_TOTAL: int = 200
+TELEGRAM_CALLBACK_TOKEN_TTL_DAYS: int = 30
+
+_PREFERENCE_RULE_FIELD_NAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+_PREFERENCE_RULE_SELECT_COLUMNS: str = (
+    "rule_id, scope_radar_id, source_id, kind, pattern, field_name, "
+    "weight, enabled, origin, created_at, updated_at"
+)
+
+
+class PreferenceRuleRow(BaseModel):
+    """Persisted row in ``preference_rules`` (M7)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rule_id: str
+    scope_radar_id: str | None = None
+    source_id: str | None = None
+    kind: PreferenceRuleKind
+    pattern: str
+    field_name: str | None = None
+    weight: float = 0.35
+    enabled: bool = True
+    origin: PreferenceRuleOrigin = "user"
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+    @field_validator("rule_id")
+    @classmethod
+    def _validate_rule_id(cls, value: str) -> str:
+        return _require_non_blank(value, "rule_id")
+
+    @field_validator("pattern")
+    @classmethod
+    def _validate_pattern(cls, value: str) -> str:
+        if not isinstance(value, str):
+            raise ValueError("pattern must be a string")
+        cleaned = value.strip()
+        if (
+            len(cleaned) < PREFERENCE_RULE_PATTERN_MIN_CHARS
+            or len(cleaned) > PREFERENCE_RULE_PATTERN_MAX_CHARS
+        ):
+            raise ValueError(
+                f"pattern must be between {PREFERENCE_RULE_PATTERN_MIN_CHARS} and "
+                f"{PREFERENCE_RULE_PATTERN_MAX_CHARS} characters"
+            )
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F for ch in cleaned):
+            raise ValueError("pattern must not contain control characters")
+        return cleaned
+
+    @field_validator("field_name")
+    @classmethod
+    def _validate_field_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not _PREFERENCE_RULE_FIELD_NAME_RE.fullmatch(cleaned):
+            raise ValueError("field_name must match ^[A-Za-z0-9_.-]{1,64}$")
+        return cleaned
+
+    @field_validator("weight")
+    @classmethod
+    def _validate_weight(cls, value: float) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("weight must be a finite number in [0.0, 1.0]")
+        numeric = float(value)
+        if not math.isfinite(numeric) or numeric < 0.0 or numeric > 1.0:
+            raise ValueError("weight must be a finite number in [0.0, 1.0]")
+        return round(numeric, 4)
+
+    @model_validator(mode="after")
+    def _validate_kind_weight(self) -> PreferenceRuleRow:
+        if self.kind == "boost" and self.weight <= 0.0:
+            raise ValueError("boost rule weight must be strictly > 0.0")
+        return self
+
+
+def _row_to_preference_rule(row: sqlite3.Row) -> PreferenceRuleRow:
+    return PreferenceRuleRow(
+        rule_id=str(row["rule_id"]),
+        scope_radar_id=str(row["scope_radar_id"]) if row["scope_radar_id"] is not None else None,
+        source_id=str(row["source_id"]) if row["source_id"] is not None else None,
+        kind=row["kind"],
+        pattern=str(row["pattern"]),
+        field_name=str(row["field_name"]) if row["field_name"] is not None else None,
+        weight=float(row["weight"]),
+        enabled=bool(int(row["enabled"])),
+        origin=row["origin"],
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+        updated_at=parse_sqlite_utc(str(row["updated_at"])),
+    )
+
+
+class PreferenceRuleRepository:
+    """CRUD & scope-query repository for ``preference_rules`` (M7)."""
+
+    @staticmethod
+    def insert(conn: sqlite3.Connection, row: PreferenceRuleRow) -> PreferenceRuleRow:
+        validated = PreferenceRuleRow.model_validate(row.model_dump())
+        conn.execute(
+            """
+            INSERT INTO preference_rules (
+                rule_id, scope_radar_id, source_id, kind, pattern, field_name,
+                weight, enabled, origin, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                validated.rule_id,
+                validated.scope_radar_id,
+                validated.source_id,
+                validated.kind,
+                validated.pattern,
+                validated.field_name,
+                validated.weight,
+                1 if validated.enabled else 0,
+                validated.origin,
+                format_sqlite_utc(validated.created_at),
+                format_sqlite_utc(validated.updated_at),
+            ),
+        )
+        return validated
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, rule_id: str) -> PreferenceRuleRow | None:
+        _require_non_blank(rule_id, "rule_id")
+        row = conn.execute(
+            f"SELECT {_PREFERENCE_RULE_SELECT_COLUMNS} FROM preference_rules WHERE rule_id = ?",
+            (rule_id,),
+        ).fetchone()
+        return _row_to_preference_rule(row) if row is not None else None
+
+    @staticmethod
+    def count_all(conn: sqlite3.Connection) -> int:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM preference_rules").fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    @staticmethod
+    def list_all(
+        conn: sqlite3.Connection,
+        *,
+        scope_radar_id: str | None = None,
+        source_id: str | None = None,
+        kind: PreferenceRuleKind | None = None,
+        enabled: bool | None = None,
+        limit: int = PREFERENCE_RULE_MAX_TOTAL,
+    ) -> list[PreferenceRuleRow]:
+        validated_limit = _validate_bounded_limit(limit, max_limit=PREFERENCE_RULE_MAX_TOTAL)
+        conditions: list[str] = []
+        params: list[Any] = []
+        if scope_radar_id is not None:
+            conditions.append("scope_radar_id = ?")
+            params.append(scope_radar_id)
+        if source_id is not None:
+            conditions.append("source_id = ?")
+            params.append(source_id)
+        if kind is not None:
+            conditions.append("kind = ?")
+            params.append(kind)
+        if enabled is not None:
+            conditions.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        params.append(validated_limit)
+        rows = conn.execute(
+            f"""
+            SELECT {_PREFERENCE_RULE_SELECT_COLUMNS}
+            FROM preference_rules
+            {where_sql}
+            ORDER BY created_at DESC, rule_id DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+        return [_row_to_preference_rule(row) for row in rows]
+
+    @staticmethod
+    def list_enabled_for_scope(
+        conn: sqlite3.Connection,
+        *,
+        radar_id: str | None = None,
+        source_ids: Sequence[str] = (),
+    ) -> list[PreferenceRuleRow]:
+        """Return enabled rules that can match ``(radar_id, source_ids)``."""
+        clean_sources = list(dict.fromkeys(sid for sid in source_ids if sid and sid.strip()))
+        params: list[Any] = []
+        if radar_id is not None and radar_id.strip():
+            radar_cond = "(scope_radar_id IS NULL OR scope_radar_id = ?)"
+            params.append(radar_id.strip())
+        else:
+            radar_cond = "scope_radar_id IS NULL"
+
+        if clean_sources:
+            placeholders = ", ".join("?" for _ in clean_sources)
+            source_cond = f"(source_id IS NULL OR source_id IN ({placeholders}))"
+            params.extend(clean_sources)
+        else:
+            source_cond = "source_id IS NULL"
+
+        rows = conn.execute(
+            f"""
+            SELECT {_PREFERENCE_RULE_SELECT_COLUMNS}
+            FROM preference_rules
+            WHERE enabled = 1 AND {radar_cond} AND {source_cond}
+            ORDER BY created_at DESC, rule_id DESC
+            """,
+            params,
+        ).fetchall()
+        return [_row_to_preference_rule(row) for row in rows]
+
+    @staticmethod
+    def update(conn: sqlite3.Connection, row: PreferenceRuleRow) -> PreferenceRuleRow:
+        validated = PreferenceRuleRow.model_validate(row.model_dump())
+        cursor = conn.execute(
+            """
+            UPDATE preference_rules
+            SET scope_radar_id = ?,
+                source_id = ?,
+                kind = ?,
+                pattern = ?,
+                field_name = ?,
+                weight = ?,
+                enabled = ?,
+                origin = ?,
+                updated_at = ?
+            WHERE rule_id = ?
+            """,
+            (
+                validated.scope_radar_id,
+                validated.source_id,
+                validated.kind,
+                validated.pattern,
+                validated.field_name,
+                validated.weight,
+                1 if validated.enabled else 0,
+                validated.origin,
+                format_sqlite_utc(validated.updated_at),
+                validated.rule_id,
+            ),
+        )
+        if int(cursor.rowcount) == 0:
+            raise LookupError(f"Preference rule not found: {validated.rule_id}")
+        return validated
+
+    @staticmethod
+    def delete(conn: sqlite3.Connection, rule_id: str) -> bool:
+        _require_non_blank(rule_id, "rule_id")
+        cursor = conn.execute("DELETE FROM preference_rules WHERE rule_id = ?", (rule_id,))
+        return int(cursor.rowcount) > 0
+
+
+_TELEGRAM_CALLBACK_SELECT_COLUMNS: str = (
+    "token, alert_id, brief_id, source_id, record_key, created_at, expires_at"
+)
+
+
+class TelegramCallbackTokenRow(BaseModel):
+    """Opaque <= 64-byte Telegram inline callback token row (M7 P3)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    token: str
+    alert_id: str | None = None
+    brief_id: str | None = None
+    source_id: str
+    record_key: str
+    created_at: UtcDatetime
+    expires_at: UtcDatetime
+
+    @field_validator("token", "source_id", "record_key")
+    @classmethod
+    def _validate_required_strings(cls, value: str, info: ValidationInfo) -> str:
+        return _require_non_blank(value, info.field_name or "field")
+
+
+def _row_to_telegram_callback_token(row: sqlite3.Row) -> TelegramCallbackTokenRow:
+    return TelegramCallbackTokenRow(
+        token=str(row["token"]),
+        alert_id=str(row["alert_id"]) if row["alert_id"] is not None else None,
+        brief_id=str(row["brief_id"]) if row["brief_id"] is not None else None,
+        source_id=str(row["source_id"]),
+        record_key=str(row["record_key"]),
+        created_at=parse_sqlite_utc(str(row["created_at"])),
+        expires_at=parse_sqlite_utc(str(row["expires_at"])),
+    )
+
+
+class TelegramCallbackTokenRepository:
+    """Insert, lookup, and startup prune repository for ``telegram_callback_tokens`` (M7)."""
+
+    @staticmethod
+    def insert(
+        conn: sqlite3.Connection,
+        row: TelegramCallbackTokenRow,
+    ) -> TelegramCallbackTokenRow:
+        validated = TelegramCallbackTokenRow.model_validate(row.model_dump())
+        conn.execute(
+            """
+            INSERT INTO telegram_callback_tokens (
+                token, alert_id, brief_id, source_id, record_key, created_at, expires_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                validated.token,
+                validated.alert_id,
+                validated.brief_id,
+                validated.source_id,
+                validated.record_key,
+                format_sqlite_utc(validated.created_at),
+                format_sqlite_utc(validated.expires_at),
+            ),
+        )
+        return validated
+
+    @staticmethod
+    def get(conn: sqlite3.Connection, token: str) -> TelegramCallbackTokenRow | None:
+        if not isinstance(token, str) or not token.strip():
+            return None
+        row = conn.execute(
+            f"SELECT {_TELEGRAM_CALLBACK_SELECT_COLUMNS} FROM telegram_callback_tokens "
+            "WHERE token = ?",
+            (token.strip(),),
+        ).fetchone()
+        return _row_to_telegram_callback_token(row) if row is not None else None
+
+    @staticmethod
+    def prune_expired(conn: sqlite3.Connection, *, now: datetime) -> int:
+        cutoff = format_sqlite_utc(validate_utc_datetime(now))
+        cursor = conn.execute(
+            "DELETE FROM telegram_callback_tokens WHERE expires_at <= ?",
+            (cutoff,),
+        )
+        return int(cursor.rowcount)
+
+
 __all__ = [
     "AUDIT_LOG_DETAIL_MAX_BYTES",
     "AUDIT_LOG_RETENTION_DAYS",
@@ -6083,12 +6506,17 @@ __all__ = [
     "PENDING_ACTION_RATIONALE_MAX_CHARS",
     "PENDING_ACTION_RETENTION_DAYS",
     "PENDING_ACTION_TITLE_MAX_CHARS",
+    "PREFERENCE_RULE_FIELD_NAME_MAX_CHARS",
+    "PREFERENCE_RULE_MAX_TOTAL",
+    "PREFERENCE_RULE_PATTERN_MAX_CHARS",
+    "PREFERENCE_RULE_PATTERN_MIN_CHARS",
     "RUN_EVENTS_RETENTION_DAYS",
     "RUN_EVENT_PAYLOAD_MAX_BYTES",
     "SKILL_DESCRIPTION_MAX_CHARS",
     "SKILL_INSTRUCTIONS_MAX_CHARS",
     "SKILL_NAME_MAX_CHARS",
     "SKILL_SLUG_MAX_CHARS",
+    "TELEGRAM_CALLBACK_TOKEN_TTL_DAYS",
     "UI_LOCALE_SETTING_KEY",
     "AlertRepository",
     "AlertRow",
@@ -6123,6 +6551,10 @@ __all__ = [
     "PendingActionRepository",
     "PendingActionRow",
     "PendingActionStatus",
+    "PreferenceRuleKind",
+    "PreferenceRuleOrigin",
+    "PreferenceRuleRepository",
+    "PreferenceRuleRow",
     "ProbationOutcome",
     "ProbationVerificationRepository",
     "ProbationVerificationRow",
@@ -6154,6 +6586,8 @@ __all__ = [
     "SourceRow",
     "SourceSpecRepository",
     "SourceSpecRow",
+    "TelegramCallbackTokenRepository",
+    "TelegramCallbackTokenRow",
     "decode_alert_cursor",
     "decode_change_event_cursor",
     "decode_radar_brief_cursor",

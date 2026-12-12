@@ -68,6 +68,16 @@ When enabled MCP tools are configured with **Requires approval**, change summari
 
 ![Non-blocking Action Approval Queue displaying a pending editable JSON proposal alongside a live executed MCP action](docs/screenshots/hitl-actions-en-light.png)
 
+### Curated Starter Templates
+Start tracking common real-world pages in seconds from **`+ Add source`** with Faren's built-in **Starter Templates** (*Scholarships & Grants*, *Price & Stock Watch*, *Competitor Catalog & Releases*, and *Municipal & Official Announcements*). Selecting a template prefills the goal and recommended acquisition tier (`static_http` or `browser`, automatically falling back when headless Chromium is unavailable) and lets you install its paired Markdown+YAML skill in one click.
+
+![Add source modal displaying curated Starter Templates with one-click skill installation](docs/screenshots/starter-templates-en-light.png)
+
+### Preference Learning Loop & Telegram Push Alerts
+Vote `👍 / 👎` on change summaries in the web UI or straight from Telegram inline buttons. Under **Settings → Preferences**, distill repeated feedback into deterministic **`$0` `mute` / `boost` rules** (suppressing muted changes *before* calling the Analyst and feeding bounded recent feedback notes into change summaries) and manage optional **Telegram** push notifications with masked chat ID status, one-click test delivery, and inline callback sync.
+
+![Settings Preferences tab displaying Telegram alert status alongside deterministic mute and boost rules](docs/screenshots/settings-preferences-telegram-en-light.png)
+
 ### Responsive Mobile Cards
 Every view adapts cleanly to `360px` viewports with `>= 44px` touch targets, zero horizontal overflow, and a one-tap language switch.
 
@@ -81,11 +91,12 @@ Every view adapts cleanly to `360px` viewports with `>= 44px` touch targets, zer
 
 - **Hardened `--network=none` Sandbox & Browser Isolation:** Generated Python extractors and PDF parsers (`pdfplumber` / `pypdfium2`) run as a non-root UID inside a read-only `--network=none` container with `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--pids-limit`, `--memory`, and `--cpus` caps — zero untrusted PDF code runs on the host. Tier 3 JS rendering runs in a separate `--network=none` `faren-browser` container with a strict custom seccomp profile, Chromium's sandbox enabled, reversed dual Unix sockets (host-bound control + egress sockets, bearer token never placed in container env/args), and a host SSRF egress proxy enforcing ports `80/443`, pinned DNS IPs, and per-fetch request/byte budgets (`docs/adr/001-docker-sandbox-transport.md`).
 - **Default-Deny SSRF & Localhost Isolation:** Outbound fetches resolve DNS first, reject private/loopback/link-local/metadata IP ranges, and pin verified IPs with proper TLS SNI. The HTTP API binds strictly to loopback (`127.0.0.1` / `::1`) with Host and Origin validation.
-- **Prompt-Injection Defenses:** Untrusted page text is sanitized, URL-like text is stripped from LLM-generated brief prose, and clickable alert/brief links come exclusively from host-persisted validated record URLs (never model-invented URLs).
-- **Zero Surprise Spend:** Steady-state checks use `$0` LLM calls. By default, Faren enforces an OpenRouter `:free`-only allowlist and refuses paid models unless `FAREN_ALLOW_PAID_MODELS=1` is explicitly opted in, backed by a SQLite token budget ledger (`docs/adr/002-llm-router-patch-protocol.md`).
+- **Prompt-Injection Defenses & Telegram Link Safety:** Untrusted page text and user feedback notes are delimiter-isolated (`<<<UNTRUSTED_SNAPSHOT_DATA>>>`, `<<<UNTRUSTED_FEEDBACK_NOTES>>>`), linear-time URL stripping removes explicit URLs, bare domains, `tg://` / `tel:` / `file:` schemes, and fullwidth lookalikes from all LLM prose and Telegram free text, and clickable alert/brief links come exclusively from host-persisted `is_safe_clickable_http_url` record URLs (no userinfo, no backslashes, no control characters; Telegram messages send plain text without `parse_mode` and with `link_preview_options.is_disabled=true`).
+- **Zero Surprise Spend:** Steady-state checks and deterministic `mute` / `boost` preference rules use `$0` LLM calls (all-muted change batches suppress the Analyst before any LLM call). By default, Faren enforces an OpenRouter `:free`-only allowlist and refuses paid models unless `FAREN_ALLOW_PAID_MODELS=1` is explicitly opted in, backed by a SQLite token budget ledger (`docs/adr/002-llm-router-patch-protocol.md`).
 - **Write-Only Encrypted Source & MCP Secrets:** Domain-scoped Tier 1 HTTP headers/cookies (`header`/`cookie`) and remote MCP auth tokens (`mcp_token`/`header`) are encrypted with Fernet using a host-only `0600` key file (`~/.config/faren/master.key` or `FAREN_MASTER_KEY`), partitioned strictly by resource type with transactional `409` reference integrity across both sources and MCP servers, stripped on redirects across host/port/scheme boundaries, and dynamically redacted from logs, snapshots, X-Ray events, and MCP tool call records.
 - **Safe Streamable HTTP MCP Client & Default-Deny Tool Policies:** Remote MCP servers run over a zero-dependency `httpx` JSON-RPC 2.0 Streamable HTTP client sharing Faren's pinned-IP SSRF transport (`follow_redirects=False`, remote HTTPS-only, single total timeout, `2 MiB` streaming cap, no arbitrary host `stdio` process spawning). Discovered tools default strictly to `disabled`, endpoint changes reset policies automatically, and only persisted `read_only` tools can be tested directly.
 - **Non-Blocking HITL Action Queue & Zero-Dependency Markdown+YAML Skills:** The Analyst holds zero write tools; `require_approval` MCP proposals land in an atomic CAS `pending_actions` queue (7-day expiry, shared per-server lock, live server/tool/policy re-validation, redacted `<= 8 KiB` JSON arguments, full `mcp_tool_calls` + `audit_log` trail) and execute only after explicit human approval. User-defined Skills use a strict zero-dependency flat YAML frontmatter + Markdown parser/serializer (rejecting anchors, aliases, block scalars, duplicate keys, and control chars) injected as bounded guidance outside untrusted page blocks.
+- **Pinned-IP Telegram Delivery & Inline Feedback Callbacks:** Optional Telegram notifications (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` in `~/.config/faren/.env` or environment, never exposed by the API and scrubbed across `/bot<id>:<token>` paths) use Faren's pinned-IP TLS transport (`follow_redirects=False`, `<= 1 MiB` streaming cap, `10s` timeout), opaque `<= 64`-byte SQLite-backed callback tokens (`fb:u:<token>` / `fb:d:<token>`), and `asyncio.Lock`-serialized `getUpdates` polling that drops foreign chats without echoing and preserves existing web feedback notes.
 
 ---
 
@@ -123,11 +134,11 @@ npm install
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173` (append `?lang=en` or `?lang=tr`, or toggle `TR | EN` in the topbar).
+Open `http://127.0.0.1:5173` (append `?lang=en` or `?lang=tr`, or toggle `TR | EN` in the topbar). For a step-by-step 10-minute walkthrough covering starter templates, probation, preference learning, HITL MCP, Telegram, self-healing, and X-Ray, see [`docs/DEMO.md`](docs/DEMO.md).
 
-### 3. Enable LLM features (Explore, Analyst, Self-Healing)
+### 3. Enable LLM features & optional Telegram alerts
 
-Provide an OpenRouter API key via any of:
+Provide an OpenRouter API key (and optionally `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`) via any of:
 - Environment variable: `export OPENROUTER_API_KEY="sk-or-v1-..."`
 - Default secrets file: `~/.config/faren/.env` (mode `600`, containing `OPENROUTER_API_KEY=...`)
 - Custom file path: `export FAREN_SECRETS_PATH="/path/to/faren.env"`
@@ -171,9 +182,9 @@ cd frontend && npm run typecheck && npm test && npm run build
 | **M5** | Agent X-Ray, `SourceSpec` diff/manual dry-run/rollback, Fernet-encrypted Secrets, bilingual `TR \| EN` Analyst & templates, live `model_configs`, UI/a11y polish | Complete | CI + Brave/Firefox audit + L4 Docker |
 | **M6a** | MCP Server Registry, zero-dependency pinned-IP Streamable HTTP client, default-deny tool discovery & `read_only` test runner, `Settings → MCP` bilingual UI | Complete | CI + Brave/Firefox audit + loopback E2E |
 | **M6b** | Non-blocking HITL action approval queue (`PendingAction` + `action.pending` SSE), user-defined Markdown+YAML Skills CRUD/import/export & Analyst integration | Complete | CI + Brave/Firefox audit + loopback E2E |
-| **M7** | Feedback-driven preference learning loop, Telegram notifications, template gallery, L5 evals | Planned | — |
+| **M7** | Hardened Telegram URL/link safety, `$0` preference learning loop (`mute`/`boost` + feedback distillation), Telegram push & inline callbacks, starter template gallery, 10-minute demo script, L5 v1.0 eval | Complete | [M7-live.md](docs/evals/M7-live.md) |
 
-See [`STATUS.md`](STATUS.md) for detailed open follow-ups and test counts, [`docs/spec/architecture.md`](docs/spec/architecture.md) for the full technical specification (`v2.1`), and [`docs/adr/`](docs/adr/) for architecture decision records.
+See [`STATUS.md`](STATUS.md) for detailed milestone status and test counts, [`docs/DEMO.md`](docs/DEMO.md) for the reproducible 10-minute live demo script, [`docs/spec/architecture.md`](docs/spec/architecture.md) for the full technical specification (`v2.2`), and [`docs/adr/`](docs/adr/) for architecture decision records.
 
 ---
 

@@ -6,7 +6,7 @@ import logging
 import sqlite3
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 from pydantic import ValidationError
@@ -56,6 +56,7 @@ from faren.storage.repositories import (
     RecordRepository,
     SourceRepository,
 )
+from faren.urls import is_safe_clickable_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -125,8 +126,14 @@ def build_brief_dto(
     """Project a persisted ``RadarBriefRow`` into ``BriefDTO``."""
     parsed_items: list[BriefItemScoreDTO] = []
     for idx, raw_item in enumerate(row.items):
+        candidate_item: Any = raw_item
+        if isinstance(raw_item, Mapping):
+            raw_url = raw_item.get("url")
+            if raw_url is not None and not is_safe_clickable_http_url(raw_url):
+                candidate_item = dict(raw_item)
+                candidate_item["url"] = None
         try:
-            parsed_items.append(BriefItemScoreDTO.model_validate(raw_item))
+            parsed_items.append(BriefItemScoreDTO.model_validate(candidate_item))
         except ValidationError:
             logger.warning(
                 "Skipping malformed scored item %d on brief %s",

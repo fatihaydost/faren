@@ -4943,6 +4943,220 @@
   padding: 20px;
 }
 
+/* M7: Scoped wrapping Settings tablist (I3), Horizontal Starter Template Gallery,
+   Preference Rules, and Telegram Card (Set A tokens only). */
+.tabs--settings {
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+
+.templates-gallery {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 20px;
+  padding: 16px;
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-md);
+  background-color: var(--surface);
+}
+
+.templates-gallery-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.templates-gallery-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.templates-gallery-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.templates-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.template-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-md);
+  background-color: var(--bg);
+}
+
+.template-card--selected {
+  border-color: var(--bi-primary);
+  box-shadow: 0 0 0 1px var(--bi-primary);
+}
+
+.template-card-select {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.template-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.template-card-summary {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.template-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.template-install-btn {
+  min-height: 44px;
+}
+
+.template-installed-chip {
+  min-height: 36px;
+}
+
+.pref-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pref-section-title {
+  margin: 0 0 4px 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pref-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.pref-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pref-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pref-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.pref-rule-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-md);
+  background-color: var(--bg);
+}
+
+.pref-rule-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pref-rule-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pref-rule-pattern {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.pref-rule-pattern code {
+  font-family: var(--font-mono);
+}
+
+.pref-rule-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.telegram-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.telegram-status-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.telegram-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 /* Forced-Colors (Windows High Contrast) fallback (M1b m9) */
 @media (forced-colors: active) {
   .search,
@@ -4962,7 +5176,10 @@
   .mcp-status-chip,
   .action-card,
   .skill-card,
-  .action-tool-badge {
+  .action-tool-badge,
+  .templates-gallery,
+  .template-card,
+  .pref-rule-card {
     border: 1px solid CanvasText;
   }
 
@@ -5071,6 +5288,16 @@
   .tab {
     flex: 1 1 0;
     justify-content: center;
+  }
+
+  /* M7 I3: 5-tab Settings wraps cleanly into 2 balanced rows at 360px with 0px overflow. */
+  .tabs--settings {
+    gap: 4px 12px;
+  }
+
+  .tabs--settings .tab {
+    flex: 0 1 auto;
+    min-height: 44px;
   }
 
   .toolbar {
@@ -5345,7 +5572,9 @@
   .xray-kpi-row,
   .xray-field-grid,
   .xray-binding-row,
-  .mcp-tool-row {
+  .mcp-tool-row,
+  .templates-grid,
+  .pref-form-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -5354,7 +5583,11 @@
   .action-card-buttons .btn,
   .skills-form-actions .btn,
   .skill-card-actions .btn,
-  .skill-delete-confirm .btn {
+  .skill-delete-confirm .btn,
+  .pref-form-actions .btn,
+  .pref-rule-actions .btn,
+  .telegram-actions .btn,
+  .template-install-btn {
     width: 100%;
   }
 

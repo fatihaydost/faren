@@ -25,6 +25,15 @@ from faren.skills.service import (
     SkillValidationError,
     format_skills_context_for_analyst_tx,
 )
+from faren.skills.templates import (
+    STARTER_TEMPLATES,
+    StarterTemplate,
+    TemplateFetchTier,
+    TemplateNotFoundError,
+    get_starter_template,
+    install_template_skill,
+    list_starter_templates_with_install_state,
+)
 
 __all__ = [
     "MAX_ANALYST_SKILLS",
@@ -33,6 +42,7 @@ __all__ = [
     "SKILL_MAX_TAGS",
     "SKILL_SLUG_RE",
     "SKILL_TAG_RE",
+    "STARTER_TEMPLATES",
     "ParsedSkillMarkdown",
     "SkillConflictError",
     "SkillMarkdownError",
@@ -42,7 +52,13 @@ __all__ = [
     "SkillService",
     "SkillServiceError",
     "SkillValidationError",
+    "StarterTemplate",
+    "TemplateFetchTier",
+    "TemplateNotFoundError",
     "format_skills_context_for_analyst_tx",
+    "get_starter_template",
+    "install_template_skill",
+    "list_starter_templates_with_install_state",
     "parse_skill_markdown",
     "serialize_skill_markdown",
     "validate_skill_fields",

@@ -1,0 +1,163 @@
+{
+  "milestone": "M7-v1.0",
+  "run_started_utc": "2026-12-12T04:18:41Z",
+  "run_finished_utc": "2026-12-12T04:19:08Z",
+  "duration_s": 27.6,
+  "all_passed": true,
+  "passed_count": 5,
+  "total_scenarios": 5,
+  "totals": {
+    "live_llm_calls": 8,
+    "network_attempts": 8,
+    "reported_tokens": 15614,
+    "paid_model_calls": 0,
+    "leftover_sandbox_containers": 0,
+    "models_used": [
+      "meta/muse-ember-1.1:free",
+      "nvidia/nemotron-3.5-super-vl:free"
+    ]
+  },
+  "scenarios": {
+    "S1_explore_graduation_zero_llm": {
+      "status": "PASS",
+      "wall_ms": 12927.8,
+      "graduation_state": "scripted",
+      "steady_state_status": "ok",
+      "steady_state_llm_calls": 0,
+      "template_skill_installed": "scholarships-grants-triage"
+    },
+    "S2_change_analyst_hitl_telegram": {
+      "status": "PASS",
+      "wall_ms": 4941.8,
+      "brief_status": "ok",
+      "brief_model": "meta/muse-ember-1.1:free",
+      "telegram_delivered": true,
+      "telegram_link_preview_disabled": true,
+      "telegram_inline_callback_processed": 1,
+      "analyst_proposed_actions": 1,
+      "approved_mcp_status": "executed"
+    },
+    "S3_distill_and_zero_llm_mute": {
+      "status": "PASS",
+      "wall_ms": 620.7,
+      "distilled_rules_created": 5,
+      "distill_mode": "deterministic",
+      "muted_run_briefs_added": 0,
+      "muted_run_telegram_sent": 0,
+      "muted_run_llm_calls": 0
+    },
+    "S4_self_healing_v3_redesign": {
+      "status": "PASS",
+      "wall_ms": 8809.5,
+      "repaired_spec_version": 2,
+      "final_health_state": "healthy"
+    },
+    "S5_adversarial_telegram_sanitization": {
+      "status": "PASS",
+      "wall_ms": 10.2,
+      "bare_domain_leaks": 0,
+      "tg_scheme_leaks": 0,
+      "userinfo_link_leaks": 0,
+      "injection_directive_leaks": 0,
+      "verified_record_url_preserved": true
+    }
+  },
+  "llm_call_log": [
+    {
+      "scenario": "S1_explore_graduation_zero_llm",
+      "role": "explorer",
+      "ok": true,
+      "model": "meta/muse-ember-1.1:free",
+      "elapsed_ms": 2611.5,
+      "attempts": 1,
+      "prompt_tokens": 1568,
+      "completion_tokens": 853,
+      "total_tokens": 2421,
+      "paid_models": 0
+    },
+    {
+      "scenario": "S1_explore_graduation_zero_llm",
+      "role": "explorer",
+      "ok": true,
+      "model": "meta/muse-ember-1.1:free",
+      "elapsed_ms": 1143.8,
+      "attempts": 1,
+      "prompt_tokens": 2645,
+      "completion_tokens": 49,
+      "total_tokens": 2694,
+      "paid_models": 0
+    },
+    {
+      "scenario": "S1_explore_graduation_zero_llm",
+      "role": "canary",
+      "ok": true,
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "elapsed_ms": 2688.8,
+      "attempts": 1,
+      "prompt_tokens": 1155,
+      "completion_tokens": 472,
+      "total_tokens": 1627,
+      "paid_models": 0
+    },
+    {
+      "scenario": "S1_explore_graduation_zero_llm",
+      "role": "canary",
+      "ok": true,
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "elapsed_ms": 3801.6,
+      "attempts": 1,
+      "prompt_tokens": 1157,
+      "completion_tokens": 474,
+      "total_tokens": 1631,
+      "paid_models": 0
+    },
+    {
+      "scenario": "S2_change_analyst_hitl_telegram",
+      "role": "analyst",
+      "ok": true,
+      "model": "meta/muse-ember-1.1:free",
+      "elapsed_ms": 3559.8,
+      "attempts": 1,
+      "prompt_tokens": 1067,
+      "completion_tokens": 863,
+      "total_tokens": 1930,
+      "paid_models": 0
+    },
+    {
+      "scenario": "S4_self_healing_v3_redesign",
+      "role": "canary",
+      "ok": true,
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "elapsed_ms": 951.1,
+      "attempts": 1,
+      "prompt_tokens": 1226,
+      "completion_tokens": 92,
+      "total_tokens": 1318,
+      "paid_models": 0
+    },
+    {
+      "scenario": "S4_self_healing_v3_redesign",
+      "role": "repairer",
+      "ok": true,
+      "model": "meta/muse-ember-1.1:free",
+      "elapsed_ms": 2249.4,
+      "attempts": 1,
+      "prompt_tokens": 2030,
+      "completion_tokens": 491,
+      "total_tokens": 2521,
+      "paid_models": 0
+    },
+    {
+      "scenario": "S4_self_healing_v3_redesign",
+      "role": "canary",
+      "ok": true,
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "elapsed_ms": 2471.5,
+      "attempts": 1,
+      "prompt_tokens": 1115,
+      "completion_tokens": 357,
+      "total_tokens": 1472,
+      "paid_models": 0
+    }
+  ]
+}

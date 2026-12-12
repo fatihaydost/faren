@@ -38,12 +38,16 @@ from faren.sources.models import (
     SpecAuthor,
 )
 from faren.storage.repositories import (
+    PREFERENCE_RULE_PATTERN_MAX_CHARS,
+    PREFERENCE_RULE_PATTERN_MIN_CHARS,
     AppLocale,
     ExploreSessionState,
     McpToolCallStatus,
     McpToolInvocationKind,
     McpToolPolicy,
     PendingActionStatus,
+    PreferenceRuleKind,
+    PreferenceRuleOrigin,
     ProbationOutcome,
     RadarStatus,
     RepairAttemptStatus,
@@ -51,7 +55,7 @@ from faren.storage.repositories import (
 )
 from faren.storage.secrets import SecretKind
 from faren.time import UtcDatetime
-from faren.urls import is_valid_http_url
+from faren.urls import is_safe_clickable_http_url
 
 RunRowStatus = Literal[
     "running",
@@ -893,8 +897,10 @@ class BriefItemScoreDTO(BaseModel):
     @field_validator("url")
     @classmethod
     def _validate_url(cls, value: str | None) -> str | None:
-        if value is not None and not is_valid_http_url(value):
-            raise ValueError(f"BriefItemScoreDTO url must be http:// or https://: {value!r}")
+        if value is not None and not is_safe_clickable_http_url(value):
+            raise ValueError(
+                f"BriefItemScoreDTO url must be a safe clickable http:// or https:// URL: {value!r}"
+            )
         return value
 
 
@@ -1143,8 +1149,10 @@ class AlertLinkDTO(BaseModel):
     @field_validator("url")
     @classmethod
     def _validate_url(cls, value: str) -> str:
-        if not is_valid_http_url(value):
-            raise ValueError(f"AlertLinkDTO url must be http:// or https://: {value!r}")
+        if not is_safe_clickable_http_url(value):
+            raise ValueError(
+                f"AlertLinkDTO url must be a safe clickable http:// or https:// URL: {value!r}"
+            )
         return value
 
 
@@ -2065,6 +2073,203 @@ class SkillImportRequest(BaseModel):
     scope_radar_id: str | None = None
 
 
+# ---------------------------------------------------------------------------
+# M7 — Preference Rules, Telegram Delivery & Horizontal Template Gallery DTOs
+# ---------------------------------------------------------------------------
+
+TemplateFetchTierDTO = Literal["static_http", "browser"]
+
+
+class PreferenceRuleDTO(BaseModel):
+    """Serialized user-authored or distilled ``$0`` preference rule (M7 P2)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rule_id: str = Field(..., min_length=1)
+    scope_radar_id: str | None = None
+    source_id: str | None = None
+    kind: PreferenceRuleKind
+    pattern: str = Field(..., min_length=1, max_length=PREFERENCE_RULE_PATTERN_MAX_CHARS)
+    field_name: str | None = None
+    weight: float = Field(..., ge=0.0, le=1.0, allow_inf_nan=False)
+    enabled: bool
+    origin: PreferenceRuleOrigin
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+
+class PreferenceRuleListResponse(BaseModel):
+    """Response payload for ``GET /api/preference-rules``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[PreferenceRuleDTO] = Field(default_factory=list)
+
+
+class PreferenceRuleCreateRequest(BaseModel):
+    """Create payload for ``POST /api/preference-rules``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: PreferenceRuleKind
+    pattern: str = Field(
+        ...,
+        min_length=PREFERENCE_RULE_PATTERN_MIN_CHARS,
+        max_length=PREFERENCE_RULE_PATTERN_MAX_CHARS,
+    )
+    field_name: str | None = Field(default=None, max_length=64)
+    weight: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    scope_radar_id: str | None = None
+    source_id: str | None = None
+    enabled: bool = True
+
+
+class PreferenceRuleUpdateRequest(BaseModel):
+    """Update payload for ``PUT /api/preference-rules/{rule_id}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: PreferenceRuleKind | None = None
+    pattern: str | None = Field(
+        default=None,
+        min_length=PREFERENCE_RULE_PATTERN_MIN_CHARS,
+        max_length=PREFERENCE_RULE_PATTERN_MAX_CHARS,
+    )
+    field_name: str | None = Field(default=None, max_length=64)
+    weight: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    scope_radar_id: str | None = None
+    source_id: str | None = None
+    enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def _require_valid_fields(self) -> PreferenceRuleUpdateRequest:
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one preference rule field to update")
+        nullable_fields = {"scope_radar_id", "source_id", "field_name"}
+        for fname in self.model_fields_set:
+            if fname not in nullable_fields and getattr(self, fname) is None:
+                raise ValueError(f"Field {fname!r} must not be null")
+        return self
+
+
+class PreferenceRuleDeleteResponse(BaseModel):
+    """Response payload for ``DELETE /api/preference-rules/{rule_id}``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    deleted: bool
+    rule_id: str = Field(..., min_length=1)
+
+
+class PreferenceDistillRequest(BaseModel):
+    """Trigger payload for ``POST /api/preference-rules/distill``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    scope_radar_id: str | None = None
+    source_id: str | None = None
+    min_occurrences: int = Field(default=2, ge=2, le=10)
+    use_llm: bool = False
+
+
+class PreferenceDistillResponse(BaseModel):
+    """Result payload for ``POST /api/preference-rules/distill``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    created: list[PreferenceRuleDTO] = Field(default_factory=list)
+    skipped_existing: int = Field(..., ge=0)
+    analyzed_feedback_count: int = Field(..., ge=0)
+    mode: Literal["deterministic", "llm"]
+
+
+class TelegramStatusDTO(BaseModel):
+    """Non-sensitive status returned by ``GET /api/telegram/status`` (m3)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    configured: bool
+    enabled: bool
+    masked_chat_id: str | None = None
+    last_sent_at: UtcDatetime | None = None
+    last_error: str | None = None
+
+
+class TelegramSettingsUpdateRequest(BaseModel):
+    """Opt-in toggle payload for ``PUT /api/telegram/settings``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool
+
+
+class TelegramTestRequest(BaseModel):
+    """Optional JSON body for ``POST /api/telegram/test``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class TelegramTestResponse(BaseModel):
+    """Response payload for ``POST /api/telegram/test``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ok: bool
+    message_id: int | None = None
+    sent_at: UtcDatetime
+
+
+class TelegramPollCallbacksRequest(BaseModel):
+    """Optional JSON body for ``POST /api/telegram/poll-callbacks``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class TelegramPollCallbacksResponse(BaseModel):
+    """Response payload for ``POST /api/telegram/poll-callbacks``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    processed: int = Field(..., ge=0)
+    ignored: int = Field(..., ge=0)
+    updated_feedback_ids: list[str] = Field(default_factory=list)
+
+
+class TemplateCardDTO(BaseModel):
+    """Curated bilingual horizontal starter template card (M7 P4, C4)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    template_id: str = Field(..., min_length=1)
+    category: str = Field(..., min_length=1)
+    title_tr: str = Field(..., min_length=1)
+    title_en: str = Field(..., min_length=1)
+    summary_tr: str = Field(..., min_length=1)
+    summary_en: str = Field(..., min_length=1)
+    goal_tr: str = Field(..., min_length=1)
+    goal_en: str = Field(..., min_length=1)
+    recommended_fetch_tier: TemplateFetchTierDTO
+    recommended_interval_s: int = Field(..., ge=60)
+    starter_skill_slug: str = Field(..., min_length=1, max_length=64)
+    starter_skill_installed: bool
+
+
+class TemplateListResponse(BaseModel):
+    """Response payload for ``GET /api/templates``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[TemplateCardDTO] = Field(default_factory=list)
+
+
+class TemplateInstallSkillRequest(BaseModel):
+    """Payload for ``POST /api/templates/{template_id}/install-skill``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    scope_radar_id: str | None = None
+
+
 __all__ = [
     "ActionApproveRequest",
     "ActionRejectRequest",
@@ -2117,6 +2322,13 @@ __all__ = [
     "ModelTargetDTO",
     "PendingActionDTO",
     "PendingActionsListResponse",
+    "PreferenceDistillRequest",
+    "PreferenceDistillResponse",
+    "PreferenceRuleCreateRequest",
+    "PreferenceRuleDTO",
+    "PreferenceRuleDeleteResponse",
+    "PreferenceRuleListResponse",
+    "PreferenceRuleUpdateRequest",
     "PreferencesDTO",
     "PreferencesUpdateRequest",
     "ProbationStatusResponse",
@@ -2171,5 +2383,15 @@ __all__ = [
     "SourceXRayResponse",
     "SpecRollbackRequest",
     "SpecRollbackResponse",
+    "TelegramPollCallbacksRequest",
+    "TelegramPollCallbacksResponse",
+    "TelegramSettingsUpdateRequest",
+    "TelegramStatusDTO",
+    "TelegramTestRequest",
+    "TelegramTestResponse",
+    "TemplateCardDTO",
+    "TemplateFetchTierDTO",
+    "TemplateInstallSkillRequest",
+    "TemplateListResponse",
     "WorkspaceUsageResponse",
 ]

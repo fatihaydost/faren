@@ -32,6 +32,7 @@ import { formatSettingsErrorMessage } from "../lib/recordView";
 import {
   AlertOctagonIcon,
   AlertTriangleIcon,
+  BellIcon,
   CheckCircleIcon,
   FileTextIcon,
   KeyIcon,
@@ -41,17 +42,19 @@ import {
   SlidersIcon,
 } from "./Icons";
 import { McpServersTab } from "./McpServersTab";
+import { PreferencesTab } from "./PreferencesTab";
 import { SkillsTab } from "./SkillsTab";
 
 type RadarSummaryDTO = components["schemas"]["RadarSummaryDTO"];
 
-type SettingsTab = "secrets" | "models" | "mcp" | "skills";
+type SettingsTab = "secrets" | "models" | "mcp" | "skills" | "preferences";
 
 const SETTINGS_TAB_ORDER: readonly SettingsTab[] = [
   "secrets",
   "models",
   "mcp",
   "skills",
+  "preferences",
 ];
 
 export interface SettingsViewProps {
@@ -111,6 +114,7 @@ export function SettingsView({ radars = [], now }: SettingsViewProps) {
   const tabModelsRef = useRef<HTMLButtonElement | null>(null);
   const tabMcpRef = useRef<HTMLButtonElement | null>(null);
   const tabSkillsRef = useRef<HTMLButtonElement | null>(null);
+  const tabPreferencesRef = useRef<HTMLButtonElement | null>(null);
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("secrets");
 
@@ -450,9 +454,9 @@ export function SettingsView({ radars = [], now }: SettingsViewProps) {
       const currentIdx = SETTINGS_TAB_ORDER.indexOf(activeTab);
       const next: SettingsTab =
         event.key === "Home"
-          ? "secrets"
+          ? SETTINGS_TAB_ORDER[0]!
           : event.key === "End"
-            ? "skills"
+            ? SETTINGS_TAB_ORDER[SETTINGS_TAB_ORDER.length - 1]!
             : event.key === "ArrowRight"
               ? SETTINGS_TAB_ORDER[(currentIdx + 1) % SETTINGS_TAB_ORDER.length]!
               : SETTINGS_TAB_ORDER[
@@ -465,6 +469,7 @@ export function SettingsView({ radars = [], now }: SettingsViewProps) {
         models: tabModelsRef,
         mcp: tabMcpRef,
         skills: tabSkillsRef,
+        preferences: tabPreferencesRef,
       };
       refMap[next].current?.focus();
     }
@@ -481,15 +486,15 @@ export function SettingsView({ radars = [], now }: SettingsViewProps) {
           <h1 id={headingId}>{tx("Ayarlar", "Settings")}</h1>
           <p className="settings-subtitle">
             {tx(
-              "Şifreli kimlik bilgileri, model sırası, MCP sunucuları, yetenekler ve çalışma alanı token kullanımı.",
-              "Encrypted credentials, model failover order, MCP servers, skills, and workspace token usage.",
+              "Şifreli kimlik bilgileri, model sırası, MCP sunucuları, yetenekler, tercihler ve Telegram bildirimleri.",
+              "Encrypted credentials, model failover order, MCP servers, skills, preferences, and Telegram alerts.",
             )}
           </p>
         </div>
       </header>
 
       <div
-        className="tabs"
+        className="tabs tabs--settings"
         role="tablist"
         aria-label={tx("Ayar sekmeleri", "Settings tabs")}
       >
@@ -555,6 +560,22 @@ export function SettingsView({ radars = [], now }: SettingsViewProps) {
         >
           <FileTextIcon />
           <span>{tx("Yetenekler", "Skills")}</span>
+        </button>
+
+        <button
+          ref={tabPreferencesRef}
+          id="settings-tab-preferences"
+          type="button"
+          role="tab"
+          className="tab"
+          aria-selected={activeTab === "preferences"}
+          aria-controls="settings-panel-preferences"
+          tabIndex={activeTab === "preferences" ? 0 : -1}
+          onClick={() => setActiveTab("preferences")}
+          onKeyDown={handleTabKeyDown}
+        >
+          <BellIcon />
+          <span>{tx("Tercihler", "Preferences")}</span>
         </button>
       </div>
 
@@ -1285,6 +1306,19 @@ export function SettingsView({ radars = [], now }: SettingsViewProps) {
       >
         {activeTab === "skills" ? (
           <SkillsTab radars={radars} now={now} />
+        ) : null}
+      </div>
+
+      <div
+        id="settings-panel-preferences"
+        role="tabpanel"
+        aria-labelledby="settings-tab-preferences"
+        tabIndex={activeTab === "preferences" ? 0 : -1}
+        className="tabpanel"
+        hidden={activeTab !== "preferences"}
+      >
+        {activeTab === "preferences" ? (
+          <PreferencesTab radars={radars} now={now} />
         ) : null}
       </div>
     </section>
