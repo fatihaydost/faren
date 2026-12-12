@@ -382,6 +382,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/preference-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Preference Rules */
+        get: operations["list_preference_rules_api_preference_rules_get"];
+        put?: never;
+        /** Create Preference Rule */
+        post: operations["create_preference_rule_api_preference_rules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/preference-rules/distill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Distill Preference Rules */
+        post: operations["distill_preference_rules_api_preference_rules_distill_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/preference-rules/{rule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Preference Rule */
+        put: operations["update_preference_rule_api_preference_rules__rule_id__put"];
+        post?: never;
+        /** Delete Preference Rule */
+        delete: operations["delete_preference_rule_api_preference_rules__rule_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/preferences": {
         parameters: {
             query?: never;
@@ -913,6 +966,108 @@ export interface paths {
         get: operations["get_source_xray_api_sources__source_id__xray_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/telegram/poll-callbacks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Poll Telegram Callbacks */
+        post: operations["poll_telegram_callbacks_api_telegram_poll_callbacks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/telegram/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Telegram Settings */
+        put: operations["update_telegram_settings_api_telegram_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/telegram/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Telegram Status */
+        get: operations["get_telegram_status_api_telegram_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/telegram/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send Telegram Test */
+        post: operations["send_telegram_test_api_telegram_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Templates */
+        get: operations["list_templates_api_templates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{template_id}/install-skill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Install Starter Skill */
+        post: operations["install_starter_skill_api_templates__template_id__install_skill_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2617,6 +2772,147 @@ export interface components {
             pending_count: number;
         };
         /**
+         * PreferenceDistillRequest
+         * @description Trigger payload for ``POST /api/preference-rules/distill``.
+         */
+        PreferenceDistillRequest: {
+            /**
+             * Min Occurrences
+             * @default 2
+             */
+            min_occurrences: number;
+            /** Scope Radar Id */
+            scope_radar_id?: string | null;
+            /** Source Id */
+            source_id?: string | null;
+            /**
+             * Use Llm
+             * @default false
+             */
+            use_llm: boolean;
+        };
+        /**
+         * PreferenceDistillResponse
+         * @description Result payload for ``POST /api/preference-rules/distill``.
+         */
+        PreferenceDistillResponse: {
+            /** Analyzed Feedback Count */
+            analyzed_feedback_count: number;
+            /** Created */
+            created?: components["schemas"]["PreferenceRuleDTO"][];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "deterministic" | "llm";
+            /** Skipped Existing */
+            skipped_existing: number;
+        };
+        /**
+         * PreferenceRuleCreateRequest
+         * @description Create payload for ``POST /api/preference-rules``.
+         */
+        PreferenceRuleCreateRequest: {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Field Name */
+            field_name?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "boost" | "mute" | "keyword_filter";
+            /** Pattern */
+            pattern: string;
+            /** Scope Radar Id */
+            scope_radar_id?: string | null;
+            /** Source Id */
+            source_id?: string | null;
+            /** Weight */
+            weight?: number | null;
+        };
+        /**
+         * PreferenceRuleDTO
+         * @description Serialized user-authored or distilled ``$0`` preference rule (M7 P2).
+         */
+        PreferenceRuleDTO: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Field Name */
+            field_name?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "boost" | "mute" | "keyword_filter";
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "user" | "distilled";
+            /** Pattern */
+            pattern: string;
+            /** Rule Id */
+            rule_id: string;
+            /** Scope Radar Id */
+            scope_radar_id?: string | null;
+            /** Source Id */
+            source_id?: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Weight */
+            weight: number;
+        };
+        /**
+         * PreferenceRuleDeleteResponse
+         * @description Response payload for ``DELETE /api/preference-rules/{rule_id}``.
+         */
+        PreferenceRuleDeleteResponse: {
+            /** Deleted */
+            deleted: boolean;
+            /** Rule Id */
+            rule_id: string;
+        };
+        /**
+         * PreferenceRuleListResponse
+         * @description Response payload for ``GET /api/preference-rules``.
+         */
+        PreferenceRuleListResponse: {
+            /** Items */
+            items?: components["schemas"]["PreferenceRuleDTO"][];
+        };
+        /**
+         * PreferenceRuleUpdateRequest
+         * @description Update payload for ``PUT /api/preference-rules/{rule_id}``.
+         */
+        PreferenceRuleUpdateRequest: {
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Field Name */
+            field_name?: string | null;
+            /** Kind */
+            kind?: ("boost" | "mute" | "keyword_filter") | null;
+            /** Pattern */
+            pattern?: string | null;
+            /** Scope Radar Id */
+            scope_radar_id?: string | null;
+            /** Source Id */
+            source_id?: string | null;
+            /** Weight */
+            weight?: number | null;
+        };
+        /**
          * PreferencesDTO
          * @description Workspace preferences returned by ``GET /api/preferences``.
          */
@@ -4254,6 +4550,116 @@ export interface components {
             v: 1;
         };
         /**
+         * TelegramPollCallbacksRequest
+         * @description Optional JSON body for ``POST /api/telegram/poll-callbacks``.
+         */
+        TelegramPollCallbacksRequest: Record<string, never>;
+        /**
+         * TelegramPollCallbacksResponse
+         * @description Response payload for ``POST /api/telegram/poll-callbacks``.
+         */
+        TelegramPollCallbacksResponse: {
+            /** Ignored */
+            ignored: number;
+            /** Processed */
+            processed: number;
+            /** Updated Feedback Ids */
+            updated_feedback_ids?: string[];
+        };
+        /**
+         * TelegramSettingsUpdateRequest
+         * @description Opt-in toggle payload for ``PUT /api/telegram/settings``.
+         */
+        TelegramSettingsUpdateRequest: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
+         * TelegramStatusDTO
+         * @description Non-sensitive status returned by ``GET /api/telegram/status`` (m3).
+         */
+        TelegramStatusDTO: {
+            /** Configured */
+            configured: boolean;
+            /** Enabled */
+            enabled: boolean;
+            /** Last Error */
+            last_error?: string | null;
+            /** Last Sent At */
+            last_sent_at?: string | null;
+            /** Masked Chat Id */
+            masked_chat_id?: string | null;
+        };
+        /**
+         * TelegramTestRequest
+         * @description Optional JSON body for ``POST /api/telegram/test``.
+         */
+        TelegramTestRequest: Record<string, never>;
+        /**
+         * TelegramTestResponse
+         * @description Response payload for ``POST /api/telegram/test``.
+         */
+        TelegramTestResponse: {
+            /** Message Id */
+            message_id?: number | null;
+            /** Ok */
+            ok: boolean;
+            /**
+             * Sent At
+             * Format: date-time
+             */
+            sent_at: string;
+        };
+        /**
+         * TemplateCardDTO
+         * @description Curated bilingual horizontal starter template card (M7 P4, C4).
+         */
+        TemplateCardDTO: {
+            /** Category */
+            category: string;
+            /** Goal En */
+            goal_en: string;
+            /** Goal Tr */
+            goal_tr: string;
+            /**
+             * Recommended Fetch Tier
+             * @enum {string}
+             */
+            recommended_fetch_tier: "static_http" | "browser";
+            /** Recommended Interval S */
+            recommended_interval_s: number;
+            /** Starter Skill Installed */
+            starter_skill_installed: boolean;
+            /** Starter Skill Slug */
+            starter_skill_slug: string;
+            /** Summary En */
+            summary_en: string;
+            /** Summary Tr */
+            summary_tr: string;
+            /** Template Id */
+            template_id: string;
+            /** Title En */
+            title_en: string;
+            /** Title Tr */
+            title_tr: string;
+        };
+        /**
+         * TemplateInstallSkillRequest
+         * @description Payload for ``POST /api/templates/{template_id}/install-skill``.
+         */
+        TemplateInstallSkillRequest: {
+            /** Scope Radar Id */
+            scope_radar_id?: string | null;
+        };
+        /**
+         * TemplateListResponse
+         * @description Response payload for ``GET /api/templates``.
+         */
+        TemplateListResponse: {
+            /** Items */
+            items?: components["schemas"]["TemplateCardDTO"][];
+        };
+        /**
          * UrlTemplatePagination
          * @description Pagination strategy expanding an absolute URL template with ``{page}``.
          */
@@ -5215,6 +5621,172 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelConfigRoleUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_preference_rules_api_preference_rules_get: {
+        parameters: {
+            query?: {
+                scope_radar_id?: string | null;
+                source_id?: string | null;
+                kind?: ("boost" | "mute" | "keyword_filter") | null;
+                enabled?: boolean | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferenceRuleListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_preference_rule_api_preference_rules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreferenceRuleCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferenceRuleDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    distill_preference_rules_api_preference_rules_distill_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PreferenceDistillRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferenceDistillResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_preference_rule_api_preference_rules__rule_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreferenceRuleUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferenceRuleDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_preference_rule_api_preference_rules__rule_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreferenceRuleDeleteResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6776,6 +7348,180 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SourceXRayResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    poll_telegram_callbacks_api_telegram_poll_callbacks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TelegramPollCallbacksRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelegramPollCallbacksResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_telegram_settings_api_telegram_settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TelegramSettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelegramStatusDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_telegram_status_api_telegram_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelegramStatusDTO"];
+                };
+            };
+        };
+    };
+    send_telegram_test_api_telegram_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TelegramTestRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelegramTestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_templates_api_templates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateListResponse"];
+                };
+            };
+        };
+    };
+    install_starter_skill_api_templates__template_id__install_skill_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TemplateInstallSkillRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillDTO"];
                 };
             };
             /** @description Validation Error */
