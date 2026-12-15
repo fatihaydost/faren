@@ -5,16 +5,16 @@
    "identity": {
     "set": {
      "id": "A",
-     "name": "Offset",
+     "name": "Halftone Sweep",
      "recommended": true,
-     "mechanism": "Two level rules, the lower one slid one step to the right, show the difference between the last look and this one: the shift draws the mark, one open humanist family keeps every figure plain, and the palette stays still spruce on cool stone until the shifted step lights in vermilion.",
-     "expression_move": "The one shifted rule, the only place vermilion appears.",
-     "differs_by": "Visualping and changedetection.io sit in bright mid-blue, Browse AI in violet, Umpteenth in lime and Lindy in amber; Faren takes a dark spruce on cool stone and holds vermilion back for change alone, and sets an open humanist face where the shelf uses Inter, Satoshi and Bricolage Grotesque."
+     "mechanism": "A radar scope drawn in halftone dots: the sweep swells the dots it passes and they fade behind it, one vermilion echo waits just ahead of the line, while the type stays plain and the palette stays spruce on cool stone until that echo lights.",
+     "expression_move": "The fading dot field behind the sweep.",
+     "differs_by": "Visualping and changedetection.io show a page or an eye, Browse AI a robot, Lindy a person and Umpteenth a pixel wordmark; Faren draws the scan itself as a dot field whose sizes record where the sweep has just been, with change as a single vermilion dot rather than an alert badge."
     },
     "axes": {
-     "quiet_loud": -1,
+     "quiet_loud": 0,
      "warm_cool": 0,
-     "classic_contemporary": 1,
+     "classic_contemporary": 2,
      "premium_accessible": 1
     },
     "type": {
@@ -45,7 +45,7 @@
     },
     "logo": {
      "type": "symbol+wordmark",
-     "concept": "Two equal rounded rules, the lower one slid one step to the right: the before and after of a watched page, drawn as the smallest visible change.",
+     "concept": "Five rings of dots around a hub; one dot of every ring sits on the sweep line at full size, the dots behind it shrink on one decay curve, and a single vermilion echo waits two steps ahead of the line.",
      "symbol": "logo/symbol.svg",
      "wordmark": {
       "text": "Faren",
@@ -53,15 +53,20 @@
       "tracking": -10
      },
      "colors": {
-      "rule-before": "primary",
-      "rule-after": "brand-2"
+      "hub": "primary",
+      "echo": "brand-2"
      },
      "tags": [
+      "circle-container",
       "abstract-geometric"
      ],
-     "defect": "The shifted rule resolved to a darker UI tone; it now keeps the exact vermilion brand colour.",
+     "defect": "Dot phases differed per ring, so the sweep edge was ragged and the echo needed a halo; every ring now puts one dot on the sweep line and the echo sits among the smallest dots.",
      "lockup": {
-      "symbol_scale": 1.25
+      "symbol_scale": 1.4
+     },
+     "min_size": {
+      "px": 32,
+      "mm": 10
      },
      "misuse": [
       {
@@ -78,262 +83,60 @@
       },
       {
        "svg": "logo/misuse-1.svg",
-       "label": "Do not line the two rules up: the shift is the mark."
+       "label": "Do not even out the dots: the size falloff is the sweep."
       },
       {
        "svg": "logo/misuse-2.svg",
-       "label": "Do not colour both rules vermilion: only the moved rule signals."
+       "label": "Do not add a second vermilion dot: there is only one echo."
       }
      ]
     },
-    "palette_build": {
-     "strategy": "complement",
-     "light_bg": "#F4F6F5",
-     "neutral_chroma": 0.01
-    },
+    "palette_build": {},
     "card": {
      "ground": "light"
     },
-    "defaults_used": [],
+    "defaults_used": [
+     {
+      "id": "circle-container",
+      "why": "The user asked for a radar and a scope is circular; the ownable part is the halftone falloff that records the sweep, which no stock radar icon has."
+     }
+    ],
     "rationale": [
      {
-      "claim": "Atkinson Hyperlegible Next separates I, l and 1 and has tabular figures, which matters in price tables and counters like 2/3.",
-      "evidence": "judgement"
-     },
-     {
-      "claim": "No named competitor uses a dark green primary; the nearest rivals are mid-blue, violet, lime and amber.",
+      "claim": "Keeps the live Offset palette and Atkinson Hyperlegible Next; only the mark changes, so the product UI needs no restyle.",
       "evidence": "measured"
      },
      {
-      "claim": "Vermilion reserved for change keeps the accent the smallest area in the palette.",
-      "evidence": "practice"
+      "claim": "The full dot field thins out below about 48 px, so a coarser two-ring small mark is drawn for favicons and avatars.",
+      "evidence": "measured"
+     },
+     {
+      "claim": "One vermilion dot among spruce dots reads as the single change, the same job vermilion already does in the product UI.",
+      "evidence": "judgement"
      }
     ]
    },
    "palette": {
     "schema": "brand-identity/palette@1",
     "name": "Offset",
-    "direction": "Spruce and cool stone at rest; vermilion only where something moved.",
     "brand": [
      {
       "id": "brand-1",
-      "hex": "#1D4B43"
+      "hex": "#1d4b43"
      },
      {
       "id": "brand-2",
-      "hex": "#E0304E"
+      "hex": "#e0304e"
      }
     ]
    },
-   "symbol_svg": "<svg viewBox=\"0 0 100 100\"><rect id=\"rule-before\" x=\"6\" y=\"30\" width=\"70\" height=\"16\" rx=\"8\" data-color=\"primary\"/><rect id=\"rule-after\" x=\"24\" y=\"54\" width=\"70\" height=\"16\" rx=\"8\" data-color=\"brand-2\"/></svg>",
-   "symbol_small_svg": null,
+   "symbol_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><circle id=\"hub\" cx=\"50.00\" cy=\"50.00\" r=\"4.20\" data-color=\"primary\"/><circle id=\"d1-0\" cx=\"55.79\" cy=\"43.11\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d1-1\" cx=\"59.00\" cy=\"50.22\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d1-2\" cx=\"55.43\" cy=\"57.17\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d1-3\" cx=\"47.78\" cy=\"58.72\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d1-4\" cx=\"41.80\" cy=\"53.70\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d1-5\" cx=\"41.99\" cy=\"45.89\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d1-6\" cx=\"48.22\" cy=\"41.18\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d2-0\" cx=\"61.57\" cy=\"36.21\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d2-1\" cx=\"66.65\" cy=\"43.17\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d2-2\" cx=\"67.92\" cy=\"51.69\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d2-3\" cx=\"65.08\" cy=\"59.82\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d2-4\" cx=\"58.79\" cy=\"65.71\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d2-5\" cx=\"50.48\" cy=\"67.99\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d2-6\" cx=\"42.07\" cy=\"66.16\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d2-7\" cx=\"35.47\" cy=\"60.62\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d2-8\" cx=\"32.20\" cy=\"52.65\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d2-9\" cx=\"33.00\" cy=\"44.07\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d2-10\" cx=\"37.71\" cy=\"36.85\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d2-11\" cx=\"45.22\" cy=\"32.64\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d2-12\" cx=\"53.84\" cy=\"32.41\" r=\"3.06\" data-color=\"primary\"/><circle id=\"d3-0\" cx=\"67.36\" cy=\"29.32\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d3-1\" cx=\"73.13\" cy=\"36.07\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d3-2\" cx=\"76.40\" cy=\"44.34\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d3-3\" cx=\"76.81\" cy=\"53.22\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d3-4\" cx=\"74.31\" cy=\"61.75\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d3-5\" cx=\"69.18\" cy=\"69.00\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d3-6\" cx=\"61.97\" cy=\"74.20\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d3-7\" cx=\"53.46\" cy=\"76.78\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d3-8\" cx=\"44.58\" cy=\"76.45\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d3-9\" cx=\"36.29\" cy=\"73.26\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d3-10\" cx=\"29.48\" cy=\"67.54\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d3-11\" cx=\"24.89\" cy=\"59.93\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d3-12\" cx=\"23.03\" cy=\"51.24\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d3-13\" cx=\"24.09\" cy=\"42.41\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d3-14\" cx=\"27.95\" cy=\"34.41\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d3-15\" cx=\"34.21\" cy=\"28.10\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d3-16\" cx=\"42.18\" cy=\"24.16\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d3-17\" cx=\"50.99\" cy=\"23.02\" r=\"3.06\" data-color=\"primary\"/><circle id=\"d3-18\" cx=\"59.70\" cy=\"24.80\" r=\"3.48\" data-color=\"primary\"/><circle id=\"d4-0\" cx=\"73.14\" cy=\"22.42\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d4-1\" cx=\"79.27\" cy=\"29.04\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d4-3\" cx=\"85.75\" cy=\"45.74\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d4-4\" cx=\"85.68\" cy=\"54.76\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d4-5\" cx=\"83.38\" cy=\"63.49\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d4-6\" cx=\"78.98\" cy=\"71.36\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d4-7\" cx=\"72.75\" cy=\"77.90\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-8\" cx=\"65.10\" cy=\"82.68\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-9\" cx=\"56.50\" cy=\"85.41\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-10\" cx=\"47.49\" cy=\"85.91\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-11\" cx=\"38.64\" cy=\"84.16\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-12\" cx=\"30.50\" cy=\"80.26\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-13\" cx=\"23.59\" cy=\"74.46\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-14\" cx=\"18.33\" cy=\"67.12\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-15\" cx=\"15.07\" cy=\"58.71\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d4-16\" cx=\"14.00\" cy=\"49.75\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d4-17\" cx=\"15.19\" cy=\"40.80\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d4-18\" cx=\"18.57\" cy=\"32.44\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d4-19\" cx=\"23.93\" cy=\"25.17\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d4-20\" cx=\"30.92\" cy=\"19.47\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d4-21\" cx=\"39.11\" cy=\"15.69\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d4-22\" cx=\"47.99\" cy=\"14.06\" r=\"3.06\" data-color=\"primary\"/><circle id=\"d4-23\" cx=\"56.99\" cy=\"14.69\" r=\"3.06\" data-color=\"primary\"/><circle id=\"d4-24\" cx=\"65.56\" cy=\"17.53\" r=\"3.48\" data-color=\"primary\"/><circle id=\"d5-0\" cx=\"78.93\" cy=\"15.53\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d5-1\" cx=\"85.27\" cy=\"22.06\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-2\" cx=\"90.18\" cy=\"29.73\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-3\" cx=\"93.43\" cy=\"38.23\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-4\" cx=\"94.91\" cy=\"47.21\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-5\" cx=\"94.55\" cy=\"56.31\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-6\" cx=\"92.37\" cy=\"65.15\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-7\" cx=\"88.45\" cy=\"73.37\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-8\" cx=\"82.96\" cy=\"80.63\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-9\" cx=\"76.12\" cy=\"86.64\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-10\" cx=\"68.21\" cy=\"91.15\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-11\" cx=\"59.55\" cy=\"93.97\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-12\" cx=\"50.51\" cy=\"95.00\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-13\" cx=\"41.44\" cy=\"94.18\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-14\" cx=\"32.72\" cy=\"91.55\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-15\" cx=\"24.71\" cy=\"87.22\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-16\" cx=\"17.74\" cy=\"81.37\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-17\" cx=\"12.08\" cy=\"74.23\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-18\" cx=\"7.98\" cy=\"66.10\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d5-19\" cx=\"5.60\" cy=\"57.31\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d5-20\" cx=\"5.03\" cy=\"48.23\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d5-21\" cx=\"6.31\" cy=\"39.21\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d5-22\" cx=\"9.38\" cy=\"30.64\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d5-23\" cx=\"14.11\" cy=\"22.86\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d5-24\" cx=\"20.31\" cy=\"16.19\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d5-25\" cx=\"27.72\" cy=\"10.90\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d5-26\" cx=\"36.05\" cy=\"7.22\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d5-27\" cx=\"44.94\" cy=\"5.28\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d5-28\" cx=\"54.05\" cy=\"5.18\" r=\"3.06\" data-color=\"primary\"/><circle id=\"d5-29\" cx=\"62.99\" cy=\"6.91\" r=\"3.48\" data-color=\"primary\"/><circle id=\"d5-30\" cx=\"71.39\" cy=\"10.41\" r=\"3.48\" data-color=\"primary\"/><circle id=\"echo\" cx=\"83.56\" cy=\"36.98\" r=\"4.40\" data-color=\"brand-2\"/></svg>",
+   "symbol_small_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><circle id=\"hub\" cx=\"50.00\" cy=\"50.00\" r=\"8.60\" data-color=\"primary\"/><circle id=\"d1-0\" cx=\"64.14\" cy=\"33.15\" r=\"8.20\" data-color=\"primary\"/><circle id=\"d1-1\" cx=\"71.99\" cy=\"50.55\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d1-2\" cx=\"63.28\" cy=\"67.54\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d1-3\" cx=\"44.57\" cy=\"71.32\" r=\"4.51\" data-color=\"primary\"/><circle id=\"d1-4\" cx=\"29.95\" cy=\"59.05\" r=\"4.51\" data-color=\"primary\"/><circle id=\"d1-5\" cx=\"30.42\" cy=\"39.96\" r=\"5.13\" data-color=\"primary\"/><circle id=\"d1-6\" cx=\"45.64\" cy=\"28.44\" r=\"6.36\" data-color=\"primary\"/><circle id=\"d2-0\" cx=\"76.35\" cy=\"18.59\" r=\"8.20\" data-color=\"primary\"/><circle id=\"d2-1\" cx=\"87.93\" cy=\"34.44\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d2-3\" cx=\"84.36\" cy=\"72.38\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d2-4\" cx=\"70.02\" cy=\"85.78\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d2-5\" cx=\"51.10\" cy=\"90.99\" r=\"4.51\" data-color=\"primary\"/><circle id=\"d2-6\" cx=\"31.93\" cy=\"86.80\" r=\"4.51\" data-color=\"primary\"/><circle id=\"d2-7\" cx=\"16.90\" cy=\"74.19\" r=\"4.51\" data-color=\"primary\"/><circle id=\"d2-8\" cx=\"9.45\" cy=\"56.03\" r=\"5.13\" data-color=\"primary\"/><circle id=\"d2-9\" cx=\"11.29\" cy=\"36.50\" r=\"5.13\" data-color=\"primary\"/><circle id=\"d2-10\" cx=\"22.00\" cy=\"20.05\" r=\"5.74\" data-color=\"primary\"/><circle id=\"d2-11\" cx=\"39.12\" cy=\"10.47\" r=\"6.36\" data-color=\"primary\"/><circle id=\"d2-12\" cx=\"58.74\" cy=\"9.94\" r=\"6.97\" data-color=\"primary\"/><circle id=\"echo\" cx=\"90.82\" cy=\"53.85\" r=\"7.80\" data-color=\"brand-2\"/></svg>",
+   "app_icon_svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><rect id=\"tile\" x=\"0\" y=\"0\" width=\"100\" height=\"100\" data-color=\"background\"/><circle id=\"hub\" cx=\"50.00\" cy=\"50.00\" r=\"5.33\" data-color=\"primary\"/><circle id=\"d1-0\" cx=\"58.77\" cy=\"39.55\" r=\"5.08\" data-color=\"primary\"/><circle id=\"d1-1\" cx=\"63.64\" cy=\"50.34\" r=\"2.42\" data-color=\"primary\"/><circle id=\"d1-2\" cx=\"58.24\" cy=\"60.87\" r=\"2.42\" data-color=\"primary\"/><circle id=\"d1-3\" cx=\"46.63\" cy=\"63.22\" r=\"2.80\" data-color=\"primary\"/><circle id=\"d1-4\" cx=\"37.57\" cy=\"55.61\" r=\"2.80\" data-color=\"primary\"/><circle id=\"d1-5\" cx=\"37.86\" cy=\"43.78\" r=\"3.18\" data-color=\"primary\"/><circle id=\"d1-6\" cx=\"47.30\" cy=\"36.63\" r=\"3.94\" data-color=\"primary\"/><circle id=\"d2-0\" cx=\"66.34\" cy=\"30.53\" r=\"5.08\" data-color=\"primary\"/><circle id=\"d2-1\" cx=\"73.52\" cy=\"40.35\" r=\"2.42\" data-color=\"primary\"/><circle id=\"d2-3\" cx=\"71.30\" cy=\"63.87\" r=\"2.42\" data-color=\"primary\"/><circle id=\"d2-4\" cx=\"62.41\" cy=\"72.18\" r=\"2.42\" data-color=\"primary\"/><circle id=\"d2-5\" cx=\"50.68\" cy=\"75.41\" r=\"2.80\" data-color=\"primary\"/><circle id=\"d2-6\" cx=\"38.80\" cy=\"72.82\" r=\"2.80\" data-color=\"primary\"/><circle id=\"d2-7\" cx=\"29.47\" cy=\"65.00\" r=\"2.80\" data-color=\"primary\"/><circle id=\"d2-8\" cx=\"24.86\" cy=\"53.74\" r=\"3.18\" data-color=\"primary\"/><circle id=\"d2-9\" cx=\"26.00\" cy=\"41.63\" r=\"3.18\" data-color=\"primary\"/><circle id=\"d2-10\" cx=\"32.64\" cy=\"31.43\" r=\"3.56\" data-color=\"primary\"/><circle id=\"d2-11\" cx=\"43.26\" cy=\"25.49\" r=\"3.94\" data-color=\"primary\"/><circle id=\"d2-12\" cx=\"55.42\" cy=\"25.16\" r=\"4.32\" data-color=\"primary\"/><circle id=\"echo\" cx=\"75.31\" cy=\"52.39\" r=\"4.84\" data-color=\"brand-2\"/></svg>",
    "misuse_svgs": {
-    "misuse-1": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path id=\"rule-before\" data-color=\"primary\" d=\"M23 30L77 30C81.418 30 85 33.582 85 38C85 42.418 81.418 46 77 46L23 46C18.582 46 15 42.418 15 38C15 33.582 18.582 30 23 30Z\"/><path id=\"rule-after\" data-color=\"brand-2\" d=\"M23 54L77 54C81.418 54 85 57.582 85 62C85 66.418 81.418 70 77 70L23 70C18.582 70 15 66.418 15 62C15 57.582 18.582 54 23 54Z\"/></svg>",
-    "misuse-2": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path id=\"rule-before\" data-color=\"brand-2\" d=\"M14 30L68 30C72.418 30 76 33.582 76 38C76 42.418 72.418 46 68 46L14 46C9.582 46 6 42.418 6 38C6 33.582 9.582 30 14 30Z\"/><path id=\"rule-after\" data-color=\"brand-2\" d=\"M32 54L86 54C90.418 54 94 57.582 94 62C94 66.418 90.418 70 86 70L32 70C27.582 70 24 66.418 24 62C24 57.582 27.582 54 32 54Z\"/></svg>"
+    "misuse-1": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><circle id=\"hub\" cx=\"50.00\" cy=\"50.00\" r=\"4.20\" data-color=\"primary\"/><circle id=\"d1-0\" cx=\"55.79\" cy=\"43.11\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d1-1\" cx=\"59.00\" cy=\"50.22\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d1-2\" cx=\"55.43\" cy=\"57.17\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d1-3\" cx=\"47.78\" cy=\"58.72\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d1-4\" cx=\"41.80\" cy=\"53.70\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d1-5\" cx=\"41.99\" cy=\"45.89\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d1-6\" cx=\"48.22\" cy=\"41.18\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-0\" cx=\"61.57\" cy=\"36.21\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-1\" cx=\"66.65\" cy=\"43.17\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-2\" cx=\"67.92\" cy=\"51.69\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-3\" cx=\"65.08\" cy=\"59.82\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-4\" cx=\"58.79\" cy=\"65.71\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-5\" cx=\"50.48\" cy=\"67.99\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-6\" cx=\"42.07\" cy=\"66.16\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-7\" cx=\"35.47\" cy=\"60.62\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-8\" cx=\"32.20\" cy=\"52.65\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-9\" cx=\"33.00\" cy=\"44.07\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-10\" cx=\"37.71\" cy=\"36.85\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-11\" cx=\"45.22\" cy=\"32.64\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d2-12\" cx=\"53.84\" cy=\"32.41\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-0\" cx=\"67.36\" cy=\"29.32\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-1\" cx=\"73.13\" cy=\"36.07\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-2\" cx=\"76.40\" cy=\"44.34\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-3\" cx=\"76.81\" cy=\"53.22\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-4\" cx=\"74.31\" cy=\"61.75\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-5\" cx=\"69.18\" cy=\"69.00\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-6\" cx=\"61.97\" cy=\"74.20\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-7\" cx=\"53.46\" cy=\"76.78\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-8\" cx=\"44.58\" cy=\"76.45\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-9\" cx=\"36.29\" cy=\"73.26\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-10\" cx=\"29.48\" cy=\"67.54\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-11\" cx=\"24.89\" cy=\"59.93\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-12\" cx=\"23.03\" cy=\"51.24\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-13\" cx=\"24.09\" cy=\"42.41\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-14\" cx=\"27.95\" cy=\"34.41\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-15\" cx=\"34.21\" cy=\"28.10\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-16\" cx=\"42.18\" cy=\"24.16\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-17\" cx=\"50.99\" cy=\"23.02\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d3-18\" cx=\"59.70\" cy=\"24.80\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-0\" cx=\"73.14\" cy=\"22.42\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-1\" cx=\"79.27\" cy=\"29.04\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-3\" cx=\"85.75\" cy=\"45.74\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-4\" cx=\"85.68\" cy=\"54.76\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-5\" cx=\"83.38\" cy=\"63.49\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-6\" cx=\"78.98\" cy=\"71.36\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-7\" cx=\"72.75\" cy=\"77.90\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-8\" cx=\"65.10\" cy=\"82.68\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-9\" cx=\"56.50\" cy=\"85.41\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-10\" cx=\"47.49\" cy=\"85.91\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-11\" cx=\"38.64\" cy=\"84.16\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-12\" cx=\"30.50\" cy=\"80.26\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-13\" cx=\"23.59\" cy=\"74.46\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-14\" cx=\"18.33\" cy=\"67.12\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-15\" cx=\"15.07\" cy=\"58.71\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-16\" cx=\"14.00\" cy=\"49.75\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-17\" cx=\"15.19\" cy=\"40.80\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-18\" cx=\"18.57\" cy=\"32.44\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-19\" cx=\"23.93\" cy=\"25.17\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-20\" cx=\"30.92\" cy=\"19.47\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-21\" cx=\"39.11\" cy=\"15.69\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-22\" cx=\"47.99\" cy=\"14.06\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-23\" cx=\"56.99\" cy=\"14.69\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d4-24\" cx=\"65.56\" cy=\"17.53\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-0\" cx=\"78.93\" cy=\"15.53\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-1\" cx=\"85.27\" cy=\"22.06\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-2\" cx=\"90.18\" cy=\"29.73\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-3\" cx=\"93.43\" cy=\"38.23\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-4\" cx=\"94.91\" cy=\"47.21\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-5\" cx=\"94.55\" cy=\"56.31\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-6\" cx=\"92.37\" cy=\"65.15\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-7\" cx=\"88.45\" cy=\"73.37\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-8\" cx=\"82.96\" cy=\"80.63\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-9\" cx=\"76.12\" cy=\"86.64\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-10\" cx=\"68.21\" cy=\"91.15\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-11\" cx=\"59.55\" cy=\"93.97\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-12\" cx=\"50.51\" cy=\"95.00\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-13\" cx=\"41.44\" cy=\"94.18\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-14\" cx=\"32.72\" cy=\"91.55\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-15\" cx=\"24.71\" cy=\"87.22\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-16\" cx=\"17.74\" cy=\"81.37\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-17\" cx=\"12.08\" cy=\"74.23\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-18\" cx=\"7.98\" cy=\"66.10\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-19\" cx=\"5.60\" cy=\"57.31\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-20\" cx=\"5.03\" cy=\"48.23\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-21\" cx=\"6.31\" cy=\"39.21\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-22\" cx=\"9.38\" cy=\"30.64\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-23\" cx=\"14.11\" cy=\"22.86\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-24\" cx=\"20.31\" cy=\"16.19\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-25\" cx=\"27.72\" cy=\"10.90\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-26\" cx=\"36.05\" cy=\"7.22\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-27\" cx=\"44.94\" cy=\"5.28\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-28\" cx=\"54.05\" cy=\"5.18\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-29\" cx=\"62.99\" cy=\"6.91\" r=\"2.60\" data-color=\"primary\"/><circle id=\"d5-30\" cx=\"71.39\" cy=\"10.41\" r=\"2.60\" data-color=\"primary\"/><circle id=\"echo\" cx=\"83.56\" cy=\"36.98\" r=\"4.40\" data-color=\"brand-2\"/></svg>",
+    "misuse-2": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><circle id=\"hub\" cx=\"50.00\" cy=\"50.00\" r=\"4.20\" data-color=\"primary\"/><circle id=\"d1-0\" cx=\"55.79\" cy=\"43.11\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d1-1\" cx=\"59.00\" cy=\"50.22\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d1-2\" cx=\"55.43\" cy=\"57.17\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d1-3\" cx=\"47.78\" cy=\"58.72\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d1-4\" cx=\"41.80\" cy=\"53.70\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d1-5\" cx=\"41.99\" cy=\"45.89\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d1-6\" cx=\"48.22\" cy=\"41.18\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d2-0\" cx=\"61.57\" cy=\"36.21\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d2-1\" cx=\"66.65\" cy=\"43.17\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d2-2\" cx=\"67.92\" cy=\"51.69\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d2-3\" cx=\"65.08\" cy=\"59.82\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d2-4\" cx=\"58.79\" cy=\"65.71\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d2-5\" cx=\"50.48\" cy=\"67.99\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d2-6\" cx=\"42.07\" cy=\"66.16\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d2-7\" cx=\"35.47\" cy=\"60.62\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d2-8\" cx=\"32.20\" cy=\"52.65\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d2-9\" cx=\"33.00\" cy=\"44.07\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d2-10\" cx=\"37.71\" cy=\"36.85\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d2-11\" cx=\"45.22\" cy=\"32.64\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d2-12\" cx=\"53.84\" cy=\"32.41\" r=\"3.06\" data-color=\"primary\"/><circle id=\"d3-0\" cx=\"67.36\" cy=\"29.32\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d3-1\" cx=\"73.13\" cy=\"36.07\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d3-2\" cx=\"76.40\" cy=\"44.34\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d3-3\" cx=\"76.81\" cy=\"53.22\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d3-4\" cx=\"74.31\" cy=\"61.75\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d3-5\" cx=\"69.18\" cy=\"69.00\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d3-6\" cx=\"61.97\" cy=\"74.20\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d3-7\" cx=\"53.46\" cy=\"76.78\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d3-8\" cx=\"44.58\" cy=\"76.45\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d3-9\" cx=\"36.29\" cy=\"73.26\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d3-10\" cx=\"29.48\" cy=\"67.54\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d3-11\" cx=\"24.89\" cy=\"59.93\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d3-12\" cx=\"23.03\" cy=\"51.24\" r=\"4.40\" data-color=\"brand-2\"/><circle id=\"d3-13\" cx=\"24.09\" cy=\"42.41\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d3-14\" cx=\"27.95\" cy=\"34.41\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d3-15\" cx=\"34.21\" cy=\"28.10\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d3-16\" cx=\"42.18\" cy=\"24.16\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d3-17\" cx=\"50.99\" cy=\"23.02\" r=\"3.06\" data-color=\"primary\"/><circle id=\"d3-18\" cx=\"59.70\" cy=\"24.80\" r=\"3.48\" data-color=\"primary\"/><circle id=\"d4-0\" cx=\"73.14\" cy=\"22.42\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d4-1\" cx=\"79.27\" cy=\"29.04\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d4-3\" cx=\"85.75\" cy=\"45.74\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d4-4\" cx=\"85.68\" cy=\"54.76\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d4-5\" cx=\"83.38\" cy=\"63.49\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d4-6\" cx=\"78.98\" cy=\"71.36\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d4-7\" cx=\"72.75\" cy=\"77.90\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-8\" cx=\"65.10\" cy=\"82.68\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-9\" cx=\"56.50\" cy=\"85.41\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-10\" cx=\"47.49\" cy=\"85.91\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-11\" cx=\"38.64\" cy=\"84.16\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-12\" cx=\"30.50\" cy=\"80.26\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-13\" cx=\"23.59\" cy=\"74.46\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-14\" cx=\"18.33\" cy=\"67.12\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d4-15\" cx=\"15.07\" cy=\"58.71\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d4-16\" cx=\"14.00\" cy=\"49.75\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d4-17\" cx=\"15.19\" cy=\"40.80\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d4-18\" cx=\"18.57\" cy=\"32.44\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d4-19\" cx=\"23.93\" cy=\"25.17\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d4-20\" cx=\"30.92\" cy=\"19.47\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d4-21\" cx=\"39.11\" cy=\"15.69\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d4-22\" cx=\"47.99\" cy=\"14.06\" r=\"3.06\" data-color=\"primary\"/><circle id=\"d4-23\" cx=\"56.99\" cy=\"14.69\" r=\"3.06\" data-color=\"primary\"/><circle id=\"d4-24\" cx=\"65.56\" cy=\"17.53\" r=\"3.48\" data-color=\"primary\"/><circle id=\"d5-0\" cx=\"78.93\" cy=\"15.53\" r=\"3.90\" data-color=\"primary\"/><circle id=\"d5-1\" cx=\"85.27\" cy=\"22.06\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-2\" cx=\"90.18\" cy=\"29.73\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-3\" cx=\"93.43\" cy=\"38.23\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-4\" cx=\"94.91\" cy=\"47.21\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-5\" cx=\"94.55\" cy=\"56.31\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-6\" cx=\"92.37\" cy=\"65.15\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-7\" cx=\"88.45\" cy=\"73.37\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-8\" cx=\"82.96\" cy=\"80.63\" r=\"0.95\" data-color=\"primary\"/><circle id=\"d5-9\" cx=\"76.12\" cy=\"86.64\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-10\" cx=\"68.21\" cy=\"91.15\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-11\" cx=\"59.55\" cy=\"93.97\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-12\" cx=\"50.51\" cy=\"95.00\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-13\" cx=\"41.44\" cy=\"94.18\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-14\" cx=\"32.72\" cy=\"91.55\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-15\" cx=\"24.71\" cy=\"87.22\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-16\" cx=\"17.74\" cy=\"81.37\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-17\" cx=\"12.08\" cy=\"74.23\" r=\"1.37\" data-color=\"primary\"/><circle id=\"d5-18\" cx=\"7.98\" cy=\"66.10\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d5-19\" cx=\"5.60\" cy=\"57.31\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d5-20\" cx=\"5.03\" cy=\"48.23\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d5-21\" cx=\"6.31\" cy=\"39.21\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d5-22\" cx=\"9.38\" cy=\"30.64\" r=\"1.79\" data-color=\"primary\"/><circle id=\"d5-23\" cx=\"14.11\" cy=\"22.86\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d5-24\" cx=\"20.31\" cy=\"16.19\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d5-25\" cx=\"27.72\" cy=\"10.90\" r=\"2.21\" data-color=\"primary\"/><circle id=\"d5-26\" cx=\"36.05\" cy=\"7.22\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d5-27\" cx=\"44.94\" cy=\"5.28\" r=\"2.64\" data-color=\"primary\"/><circle id=\"d5-28\" cx=\"54.05\" cy=\"5.18\" r=\"3.06\" data-color=\"primary\"/><circle id=\"d5-29\" cx=\"62.99\" cy=\"6.91\" r=\"3.48\" data-color=\"primary\"/><circle id=\"d5-30\" cx=\"71.39\" cy=\"10.41\" r=\"3.48\" data-color=\"primary\"/><circle id=\"echo\" cx=\"83.56\" cy=\"36.98\" r=\"4.40\" data-color=\"brand-2\"/></svg>"
    }
-  },
-  {
-   "identity": {
-    "set": {
-     "id": "B",
-     "name": "Change Bar",
-     "recommended": false,
-     "mechanism": "The change bar of a revised document, one upright rule in the margin beside the line that moved, sets a news-serif wordmark, a plain reading face for the data and an ink-on-paper palette where only the bar carries colour.",
-     "expression_move": "The serif voice of the name at display size.",
-     "differs_by": "Visualping, Browse AI and changedetection.io present a software dashboard in sans and blue or violet; Faren reads like a revised document in ink on white paper, with a proof-rose change bar. Lindy also uses a serif, but inside a warm amber setting and as its body face; here the serif is voice only and the page stays monochrome."
-    },
-    "axes": {
-     "quiet_loud": -2,
-     "classic_contemporary": -2,
-     "premium_accessible": -1,
-     "friend_authority": 1
-    },
-    "type": {
-     "pairing_mode": "contrast",
-     "display": {
-      "family": "Newsreader",
-      "source": "google",
-      "license": "OFL-1.1",
-      "weights": [
-       500
-      ],
-      "location": {
-       "opsz": 72,
-       "wght": 500
-      }
-     },
-     "text": {
-      "family": "Hanken Grotesk",
-      "source": "google",
-      "license": "OFL-1.1",
-      "weights": [
-       400,
-       600
-      ],
-      "location": {
-       "wght": 400
-      }
-     }
-    },
-    "logo": {
-     "type": "wordmark",
-     "concept": "The name set as a revised line, with an upright change bar in the left margin marking it as the line that moved.",
-     "symbol": null,
-     "wordmark": {
-      "text": "Faren",
-      "case": "as-is",
-      "tracking": -5
-     },
-     "tags": [
-      "letterform"
-     ],
-     "defect": "The change bar matched the cap height and read as a letter I or a text caret; it now runs well past the cap line and baseline at stem weight, and the small F uses the sturdier caption cut."
-    },
-    "palette_build": {
-     "strategy": "mono",
-     "light_bg": "white",
-     "neutral_chroma": 0.006,
-     "accent": "#5C1A3D"
-    },
-    "card": {
-     "ground": "light"
-    },
-    "defaults_used": [],
-    "rationale": [
-     {
-      "claim": "Change bars beside revised lines are an existing document convention, so the mark borrows a real sign of revision rather than a radar or eye icon.",
-      "evidence": "judgement"
-     },
-     {
-      "claim": "A serif at display size with a grotesk for tables keeps figures plain; serif versus sans makes no reading difference at matched x-height.",
-      "evidence": "strong"
-     },
-     {
-      "claim": "Proof rose sits outside every competitor hue sector on the shelf.",
-      "evidence": "measured"
-     }
-    ]
-   },
-   "palette": {
-    "schema": "brand-identity/palette@1",
-    "name": "Change Bar",
-    "direction": "Ink on white paper; proof rose for the change bar only.",
-    "brand": [
-     {
-      "id": "brand-1",
-      "hex": "#A3306A"
-     }
-    ]
-   },
-   "symbol_svg": null,
-   "wordmark_detail_svg": "<svg><rect id=\"change-bar\" x=\"-40\" y=\"-26\" width=\"18\" height=\"152\" data-color=\"primary\"/></svg>",
-   "symbol_small_svg": "<svg viewBox=\"0 0 100 100\"><rect id=\"bar\" x=\"12\" y=\"4\" width=\"15\" height=\"92\" data-color=\"primary\"/><path id=\"letter\" data-glyphs=\"F\" data-x=\"62\" data-baseline=\"82\" data-cap=\"64\" data-anchor=\"middle\" data-wght=\"700\" data-opsz=\"6\" data-color=\"text\"/></svg>"
-  },
-  {
-   "identity": {
-    "set": {
-     "id": "C",
-     "name": "Night Lamp",
-     "recommended": false,
-     "mechanism": "A standby lamp on a dark panel: a deep night ground carries the brand, plain grotesk letters stay quiet, and one apricot lamp lights only where something has changed, including the middle arm of the F.",
-     "expression_move": "The dark night ground as the brand surface.",
-     "differs_by": "Visualping, Browse AI, changedetection.io, Umpteenth and Lindy all present on a white page with a saturated primary; Faren presents on a dark cool ground with a pale apricot lamp, a light warm figure on a dark cool ground."
-    },
-    "axes": {
-     "quiet_loud": 1,
-     "warm_cool": -1,
-     "classic_contemporary": 1,
-     "premium_accessible": -1
-    },
-    "type": {
-     "pairing_mode": "same-designer",
-     "display": {
-      "family": "Funnel Display",
-      "source": "google",
-      "license": "OFL-1.1",
-      "weights": [
-       600
-      ],
-      "location": {
-       "wght": 600
-      }
-     },
-     "text": {
-      "family": "Funnel Sans",
-      "source": "google",
-      "license": "OFL-1.1",
-      "weights": [
-       400,
-       600
-      ],
-      "location": {
-       "wght": 400
-      }
-     }
-    },
-    "logo": {
-     "type": "symbol+wordmark",
-     "concept": "An F whose middle arm is a lit lamp: the letter at rest, with one point of light where the change is.",
-     "symbol": "logo/symbol.svg",
-     "wordmark": {
-      "text": "faren",
-      "case": "lower",
-      "tracking": -15
-     },
-     "colors": {
-      "stem": "text",
-      "arm": "text",
-      "lamp": "brand-2"
-     },
-     "tags": [
-      "letterform"
-     ],
-     "defect": "The lamp resolved to a blue UI accent; it now keeps the apricot brand colour.",
-     "lockup": {
-      "symbol_scale": 1.25
-     }
-    },
-    "palette_build": {
-     "strategy": "mono",
-     "dark_bg": "#121A20",
-     "neutral_chroma": 0.015
-    },
-    "card": {
-     "ground": "dark"
-    },
-    "defaults_used": [],
-    "rationale": [
-     {
-      "claim": "A light warm figure on a dark cool ground is a well-rated colour direction.",
-      "evidence": "strong"
-     },
-     {
-      "claim": "None of the five named competitors uses a dark ground as its main surface.",
-      "evidence": "measured"
-     },
-     {
-      "claim": "A dark ground suits a radar watched for long periods; this is taste, not a measured effect.",
-      "evidence": "judgement"
-     }
-    ]
-   },
-   "palette": {
-    "schema": "brand-identity/palette@1",
-    "name": "Night Lamp",
-    "direction": "Cool night ground, apricot lamp for change.",
-    "brand": [
-     {
-      "id": "brand-1",
-      "hex": "#121A20"
-     },
-     {
-      "id": "brand-2",
-      "hex": "#FFB38A"
-     }
-    ]
-   },
-   "symbol_svg": "<svg viewBox=\"0 0 100 100\"><rect id=\"stem\" x=\"24\" y=\"12\" width=\"17\" height=\"76\" data-color=\"text\"/><rect id=\"arm\" x=\"24\" y=\"12\" width=\"54\" height=\"16\" data-color=\"text\"/><circle id=\"lamp\" cx=\"60\" cy=\"50\" r=\"11\" data-color=\"brand-2\"/></svg>",
-   "symbol_small_svg": null
   }
  ]
 }

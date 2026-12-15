@@ -11,16 +11,19 @@
   "numbers": true,
   "components": {
     "logo": "new",
-    "type": "new",
-    "palette": "new"
+    "type": "keep",
+    "palette": "keep"
   },
-  "sources": {},
-  "sets": 3,
-  "sector": "Horizontal result-first live web radar and self-healing autonomous change-intelligence platform (consumer / prosumer / SMB; not devtools, not finance)",
-  "audience": "Everyday users, students and researchers, and SMB owners tracking scholarships, product prices and stock, competitor catalogs and public announcements who want calm clarity, plus power users who open an optional Agent X-Ray drawer",
+  "sources": {
+    "type": "frontend/public/fonts/atkinson-hyperlegible-next-700.woff2",
+    "palette": "Offset palette, kept from the 2026-12-09 identity (kit/A/tokens/tokens.dtcg.json)"
+  },
+  "sets": 1,
+  "sector": "Self-healing live web radar and autonomous change-intelligence agent (consumer / prosumer / SMB)",
+  "audience": "Everyday users, students, researchers and SMB owners tracking scholarships, prices, stock, competitor catalogs and announcements who want calm clarity",
   "attributes": [
     "calm",
-    "trustworthy",
+    "watchful",
     "adaptive"
   ],
   "competitors": [

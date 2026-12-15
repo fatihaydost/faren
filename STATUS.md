@@ -11,7 +11,7 @@
 | Milestone | Scope | Status |
 |---|---|---|
 | Phase 0 | `docs/spec/architecture.md` (`Approved v2.2` + `ADR-001` Amendments 1–2 / `ADR-002` Amendment 1) | `done` |
-| Brand | Brand Identity (`brand-identity`, Set A — Offset, `#1D4B43` / `#F4F6F5` / `#E0304E`, `docs/brand/brand-identity/faren/kit/A/`) | `done` |
+| Brand | Brand Identity (`brand-identity`, Set A — Offset palette `#1D4B43` / `#F4F6F5` / `#E0304E` + `Atkinson Hyperlegible Next`; logo refreshed 2026-12-15 to **Halftone Sweep**, a radar scope drawn in halftone dots whose sizes fade behind the sweep with one vermilion echo, plus a coarse two-ring small mark for UI sizes, favicon and app icon; kit `docs/brand/brand-identity/faren/kit/A/`, README lockups `docs/brand/logo-{light,dark}.svg`) | `done` |
 | Spike 1 | Hardened `--network=none` Docker sandbox + Option A File I/O + RAM load (`ADR-001` Approved) | `done` |
 | Spike 2 | Patch-based `SourceSpec` structured output & `LLMRouter` fallback (`ADR-002` Approved) | `done` |
 | M0 | Walking skeleton, SQLite WAL, core contracts, `FakeLLM`, SSE, Host/Origin guard, CI, neutral React shell | `done` |

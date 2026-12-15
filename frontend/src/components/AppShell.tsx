@@ -722,8 +722,8 @@ export function AppShell({
               <img
                 src="/brand/logo-light.svg"
                 alt="Faren"
-                width={124}
-                height={22}
+                width={103}
+                height={26}
               />
             </picture>
           </div>
@@ -890,7 +890,7 @@ export function AppShell({
                 src="/brand/symbol-light.svg"
                 alt="Faren"
                 width={33}
-                height={21}
+                height={24}
               />
             </picture>
 

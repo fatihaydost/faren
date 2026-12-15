@@ -228,6 +228,8 @@ describe("AppShell", () => {
     expect(sidebarDarkSource).toHaveAttribute("srcset", "/brand/logo-dark.svg");
     expect(sidebarImg).toHaveAttribute("src", "/brand/logo-light.svg");
     expect(sidebarImg).toHaveAttribute("alt", "Faren");
+    expect(sidebarImg).toHaveAttribute("width", "103");
+    expect(sidebarImg).toHaveAttribute("height", "26");
 
     const mobileBar = container.querySelector(".mbar");
     expect(mobileBar).not.toBeNull();
@@ -239,6 +241,8 @@ describe("AppShell", () => {
     expect(mobileDarkSource).toHaveAttribute("srcset", "/brand/symbol-dark.svg");
     expect(mobileImg).toHaveAttribute("src", "/brand/symbol-light.svg");
     expect(mobileImg).toHaveAttribute("alt", "Faren");
+    expect(mobileImg).toHaveAttribute("width", "33");
+    expect(mobileImg).toHaveAttribute("height", "24");
 
     // Verify NO manual theme toggle exists anywhere in the shell
     const allButtons = screen.getAllByRole("button");
