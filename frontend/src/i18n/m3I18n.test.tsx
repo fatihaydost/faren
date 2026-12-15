@@ -551,10 +551,10 @@ describe("M3 views in English", () => {
     );
 
     expect(screen.getByText("Active")).toBeInTheDocument();
-    expect(document.querySelector('[data-band-stat="sources"] dt')).toHaveTextContent("sources");
-    expect(document.querySelector('[data-band-stat="sources"] dd')).toHaveTextContent(/^2$/);
-    expect(document.querySelector('[data-band-stat="unread"] dt')).toHaveTextContent("unread alerts");
-    expect(document.querySelector('[data-band-stat="unread"] dd')).toHaveTextContent(/^3$/);
+    const signal = document.querySelector(".band-signal");
+    expect(signal).toHaveTextContent(/^Watching 2 sources, .+ 3 unread alerts\.$/);
+    expect(document.querySelector('[data-band-stat="sources"]')).toHaveTextContent(/^2$/);
+    expect(document.querySelector('[data-band-stat="unread"]')).toHaveTextContent(/^3$/);
     expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
@@ -620,8 +620,7 @@ describe("M3 views in English", () => {
     );
 
     expect(screen.getByText("Paused")).toBeInTheDocument();
-    expect(document.querySelector('[data-band-stat="sources"] dt')).toHaveTextContent("sources");
-    expect(document.querySelector('[data-band-stat="sources"] dd')).toHaveTextContent(/^0$/);
+    expect(document.querySelector(".band-signal")).toHaveTextContent(/^No linked sources yet\./);
     expect(screen.getByRole("button", { name: "Checking…" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
     expect(

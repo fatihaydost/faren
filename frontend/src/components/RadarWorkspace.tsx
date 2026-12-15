@@ -685,25 +685,41 @@ function RadarDetailView({
             <p className="radar-description">{trimmedDescription}</p>
           ) : null}
 
-          <dl className="band-stats">
-            <div className="band-stat" data-band-stat="sources">
-              <dt>{t("kaynak", radar.sources.length === 1 ? "source" : "sources")}</dt>
-              <dd className="num">{formatCount(radar.sources.length, locale)}</dd>
-            </div>
-            <div
-              className={
-                radar.unread_alert_count > 0 ? "band-stat band-stat--echo" : "band-stat"
-              }
-              data-band-stat="unread"
-            >
-              <dt>{t("okunmamış uyarı", radar.unread_alert_count === 1 ? "unread alert" : "unread alerts")}</dt>
-              <dd className="num">{formatCount(radar.unread_alert_count, locale)}</dd>
-            </div>
-            <div className="band-stat" data-band-stat="healthy">
-              <dt>{t("sağlıklı kaynak", healthySourceCount === 1 ? "healthy source" : "healthy sources")}</dt>
-              <dd className="num">{formatCount(healthySourceCount, locale)}</dd>
-            </div>
-          </dl>
+          <p className="band-signal">
+            {radar.sources.length === 0 ? (
+              t("Henüz bağlı kaynak yok.", "No linked sources yet.")
+            ) : (
+              <>
+                {locale === "en" ? "Watching " : null}
+                <strong className="num" data-band-stat="sources">
+                  {formatCount(radar.sources.length, locale)}
+                </strong>
+                {t(
+                  " kaynak izleniyor",
+                  radar.sources.length === 1 ? " source" : " sources",
+                )}
+                {healthySourceCount === radar.sources.length
+                  ? t(", hepsi sağlıklı.", radar.sources.length === 1 ? ", healthy." : ", all healthy.")
+                  : locale === "en"
+                    ? `, ${formatCount(healthySourceCount, locale)} healthy.`
+                    : `, ${formatCount(healthySourceCount, locale)} tanesi sağlıklı.`}
+              </>
+            )}{" "}
+            {radar.unread_alert_count > 0 ? (
+              <>
+                <strong className="num" data-band-stat="unread">
+                  {formatCount(radar.unread_alert_count, locale)}
+                </strong>
+                {t(
+                  " okunmamış uyarı var.",
+                  radar.unread_alert_count === 1 ? " unread alert." : " unread alerts.",
+                )}
+              </>
+            ) : (
+              t("Okunmamış uyarı yok.", "No unread alerts.")
+            )}
+          </p>
+
 
           <div className="radar-actions">
             <button

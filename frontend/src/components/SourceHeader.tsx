@@ -159,45 +159,67 @@ function renderGraduationIndicator(
   );
 }
 
-interface BandStat {
-  readonly key: string;
-  readonly value: number;
-  readonly label: string;
-  readonly tone?: "echo";
+function joinCounts(parts: readonly ReactNode[], conjunction: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  parts.forEach((part, index) => {
+    if (index > 0) {
+      out.push(index === parts.length - 1 ? ` ${conjunction} ` : ", ");
+    }
+    out.push(part);
+  });
+  return out;
 }
 
-function buildBandStats(detail: SourceDetailDTO, locale: Locale): readonly BandStat[] {
+/** One plain sentence instead of a stat strip: every number sits in the sentence it proves. */
+function renderBandSignal(detail: SourceDetailDTO, locale: Locale): ReactNode {
   const en = locale === "en";
+  const total = detail.active_record_count;
   const summary = detail.latest_run_summary ?? null;
-  const stats: BandStat[] = [
-    {
-      key: "records",
-      value: detail.active_record_count,
-      label: en ? (detail.active_record_count === 1 ? "record" : "records") : "kayıt",
-    },
-  ];
-  if (summary !== null) {
-    stats.push({
-      key: "new",
-      value: summary.new_count,
-      label: en ? "new in last check" : "son kontrolde yeni",
-      tone: summary.new_count > 0 ? "echo" : undefined,
-    });
-    stats.push({
-      key: "changed",
-      value: summary.changed_count,
-      label: en ? "changed" : "değişen",
-      tone: summary.changed_count > 0 ? "echo" : undefined,
-    });
-    if (summary.gone_count > 0) {
-      stats.push({
-        key: "gone",
-        value: summary.gone_count,
-        label: en ? "removed" : "kalkan",
-      });
-    }
+  const records = (
+    <strong className="num" data-band-stat="records">
+      {formatCount(total, locale)}
+    </strong>
+  );
+  const watching = en ? (
+    <>Watching {records} {total === 1 ? "record" : "records"}.</>
+  ) : (
+    <>{records} kayıt izleniyor.</>
+  );
+  if (summary === null) {
+    return watching;
   }
-  return stats;
+  const counted: ReactNode[] = [];
+  const pushCount = (key: string, value: number, enLabel: string, trLabel: string) => {
+    if (value > 0) {
+      counted.push(
+        <span key={key}>
+          <strong className="num" data-band-stat={key}>
+            {formatCount(value, locale)}
+          </strong>{" "}
+          {en ? enLabel : trLabel}
+        </span>,
+      );
+    }
+  };
+  pushCount("new", summary.new_count, "new", "yeni");
+  pushCount("changed", summary.changed_count, "changed", "değişen");
+  pushCount("gone", summary.gone_count, "removed", "kalkan");
+  if (counted.length === 0) {
+    return (
+      <>
+        {watching} {en ? "No changes in the last check." : "Son kontrolde değişiklik yok."}
+      </>
+    );
+  }
+  return en ? (
+    <>
+      {watching} The last check found {joinCounts(counted, "and")}.
+    </>
+  ) : (
+    <>
+      {watching} Son kontrolde {joinCounts(counted, "ve")} kayıt var.
+    </>
+  );
 }
 
 function buildScopeMarks(detail: SourceDetailDTO): {
@@ -264,7 +286,6 @@ export function SourceHeader({
     detail.health_state === "confirmed_drift" ||
     detail.health_state === "repairing";
 
-  const bandStats = hasRunOrBaseline ? buildBandStats(detail, locale) : [];
   const scopeMarks = buildScopeMarks(detail);
 
   return (
@@ -341,19 +362,8 @@ export function SourceHeader({
           ) : null}
         </div>
 
-        {bandStats.length > 0 ? (
-          <dl className="band-stats">
-            {bandStats.map((stat) => (
-              <div
-                key={stat.key}
-                className={stat.tone === "echo" ? "band-stat band-stat--echo" : "band-stat"}
-                data-band-stat={stat.key}
-              >
-                <dt>{stat.label}</dt>
-                <dd className="num">{formatCount(stat.value, locale)}</dd>
-              </div>
-            ))}
-          </dl>
+        {hasRunOrBaseline ? (
+          <p className="band-signal">{renderBandSignal(detail, locale)}</p>
         ) : null}
 
         {onOpenXRay !== undefined || showRunButton ? (

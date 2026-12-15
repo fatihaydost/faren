@@ -142,6 +142,7 @@ export function FeedbackControls({
           aria-pressed={activeVote === "up"}
           disabled={busy}
           onClick={() => handleVoteClick("up")}
+          title={tx("İlgili", "Relevant")}
         >
           <ThumbsUpIcon />
           <span>{tx("İlgili", "Relevant")}</span>
@@ -157,6 +158,7 @@ export function FeedbackControls({
           aria-pressed={activeVote === "down"}
           disabled={busy}
           onClick={() => handleVoteClick("down")}
+          title={tx("İlgisiz", "Not relevant")}
         >
           <ThumbsDownIcon />
           <span>{tx("İlgisiz", "Not relevant")}</span>

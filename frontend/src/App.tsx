@@ -1085,6 +1085,9 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
                 locale,
               )}
             >
+              <h2 className="sr-only">
+                {tx("Son değişiklik özeti", "Latest change summary", locale)}
+              </h2>
               <BriefCard
                 brief={latestBrief}
                 heading={tx("Değişiklik Özeti", "Change Summary", locale)}

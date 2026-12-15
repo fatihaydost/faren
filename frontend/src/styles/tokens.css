@@ -157,7 +157,7 @@
   --band-bg: var(--bi-primary-900);
   --band-bg-deep: #163a34;
   --band-text: #ffffff;
-  --band-muted: #c9ddd8;
+  --band-muted: #d4e4e0;
   --band-faint: #a9c7c0;
   --band-hair: rgba(255, 255, 255, 0.16);
   --band-press: rgba(255, 255, 255, 0.08);
@@ -165,7 +165,6 @@
   --band-dot: var(--bi-primary-300);
   --band-echo: var(--bi-brand-2);
   --band-echo-text: #ff9aa5;
-  --shadow-card: 0 1px 2px color-mix(in srgb, var(--bi-neutral-950) 6%, transparent);
   --shadow-pop: 0 10px 30px color-mix(in srgb, var(--bi-neutral-950) 14%, transparent);
   --status-ok-bg: var(--bi-success-50);
   --banner-warn-bg: var(--bi-warning-50);
@@ -184,9 +183,8 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --radius-sm: 0.25rem;
   --radius-md: 0.5rem;
-  --radius-lg: 0.625rem;
+  --radius-lg: 0.75rem;
   --radius-pill: 9999px;
-  --radius-xl: 0.875rem;
 
   /* M0 Compatibility Aliases (mapped to Set A semantic tokens) */
   --color-bg: var(--bg);
@@ -259,7 +257,6 @@
   --band-dot: var(--bi-primary-400);
   --band-echo: var(--bi-accent-500);
   --band-echo-text: #ff9aa5;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.5);
   --status-ok-bg: var(--bi-success-950);
   --banner-warn-bg: var(--bi-warning-950);
@@ -340,7 +337,6 @@
     --band-dot: var(--bi-primary-400);
     --band-echo: var(--bi-accent-500);
     --band-echo-text: #ff9aa5;
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
     --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.5);
     --status-ok-bg: var(--bi-success-950);
     --banner-warn-bg: var(--bi-warning-950);
