@@ -1,1 +1,1 @@
-"""Shared test fixtures for Faren contract suites."""
+"""Shared test fixtures for FarenAI contract suites."""

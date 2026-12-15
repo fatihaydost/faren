@@ -1,4 +1,4 @@
-"""Pydantic v2 contracts and typed exception hierarchy for Faren's LLMRouter (ADR-002, C5)."""
+"""Pydantic v2 contracts and typed exception hierarchy for FarenAI's LLMRouter (ADR-002, C5)."""
 
 from __future__ import annotations
 

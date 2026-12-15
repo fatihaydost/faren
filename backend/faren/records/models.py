@@ -154,6 +154,8 @@ class Record(BaseModel):
     status: RecordStatus = "active"
     first_seen: UtcDatetime
     last_seen: UtcDatetime
+    position: int | None = Field(default=None, ge=0)
+    """Zero-based index in the latest extraction (page order); ``None`` keeps the stored one."""
 
     @field_validator("record_key")
     @classmethod

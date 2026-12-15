@@ -483,7 +483,7 @@ function renderBulkSummaryEvent(
     summaryLine = `${parts.join(", ")}. Reported as a single change.`;
   } else {
     const parts = [
-      `${formatCount(counts.goneCount, locale)} kayıt kalktı`,
+      `${formatCount(counts.goneCount, locale)} kayıt kaldırıldı`,
       `${formatCount(counts.newCount, locale)} yeni kayıt geldi`,
     ];
     if (counts.changedCount > 0) {

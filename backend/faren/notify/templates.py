@@ -372,7 +372,7 @@ def _format_record_count_phrase(
     if changed_count > 0:
         parts.append(f"{changed_count} güncellenen kayıt")
     if gone_count > 0:
-        parts.append(f"{gone_count} kalkan kayıt")
+        parts.append(f"{gone_count} kaldırılan kayıt")
     return ", ".join(parts)
 
 
@@ -504,7 +504,7 @@ def build_fallback_host_brief(
         else:
             priority = "low"
             score = 0.4
-            reason = "Record removed from listing" if is_en else "Kayıt listeden kalktı"
+            reason = "Record removed from listing" if is_en else "Kayıt listeden kaldırıldı"
 
         clean_reason = _clean_text(reason, secrets=secrets, max_length=240) or (
             "Change detected" if is_en else "Değişiklik tespit edildi"
@@ -555,7 +555,7 @@ def build_fallback_host_brief(
             else:
                 bulk_sentences.append(
                     f"{src_name} kaynağında toplu liste güncellendi "
-                    f"({b_new} yeni, {b_changed} değişti, {b_gone} kalktı)."
+                    f"({b_new} yeni, {b_changed} değişti, {b_gone} kaldırıldı)."
                 )
         else:
             if is_en:
@@ -574,7 +574,7 @@ def build_fallback_host_brief(
         else:
             bulk_headline_part = (
                 f"Toplu liste güncellendi: {bulk_new_total} yeni, "
-                f"{bulk_changed_total} değişti, {bulk_gone_total} kalktı"
+                f"{bulk_changed_total} değişti, {bulk_gone_total} kaldırıldı"
                 if any_bulk_counts
                 else "Toplu liste güncellendi"
             )

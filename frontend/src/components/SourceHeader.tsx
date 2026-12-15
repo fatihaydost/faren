@@ -2,6 +2,7 @@ import type { ReactNode, RefObject } from "react";
 
 import { useLocale, type Locale } from "../i18n";
 import {
+  formatCount,
   formatDisplayUrl,
   formatTimestampTr,
   isSafeHttpUrl,
@@ -25,6 +26,7 @@ import {
   RefreshIcon,
   ShieldCheckIcon,
 } from "./Icons";
+import { MAX_SCOPE_MARKS, RadarScope, type RadarScopeMark } from "./RadarScope";
 
 export interface SourceHeaderProps {
   readonly detail: SourceDetailDTO;
@@ -157,6 +159,89 @@ function renderGraduationIndicator(
   );
 }
 
+function joinCounts(parts: readonly ReactNode[], conjunction: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  parts.forEach((part, index) => {
+    if (index > 0) {
+      out.push(index === parts.length - 1 ? ` ${conjunction} ` : ", ");
+    }
+    out.push(part);
+  });
+  return out;
+}
+
+/** One plain sentence instead of a stat strip: every number sits in the sentence it proves. */
+function renderBandSignal(detail: SourceDetailDTO, locale: Locale): ReactNode {
+  const en = locale === "en";
+  const total = detail.active_record_count;
+  const summary = detail.latest_run_summary ?? null;
+  const records = (
+    <strong className="num" data-band-stat="records">
+      {formatCount(total, locale)}
+    </strong>
+  );
+  const watching = en ? (
+    <>Watching {records} {total === 1 ? "record" : "records"}.</>
+  ) : (
+    <>{records} kayıt izleniyor.</>
+  );
+  if (summary === null) {
+    return watching;
+  }
+  const counted: ReactNode[] = [];
+  const pushCount = (key: string, value: number, enLabel: string, trLabel: string) => {
+    if (value > 0) {
+      counted.push(
+        <span key={key}>
+          <strong className="num" data-band-stat={key}>
+            {formatCount(value, locale)}
+          </strong>{" "}
+          {en ? enLabel : trLabel}
+        </span>,
+      );
+    }
+  };
+  pushCount("new", summary.new_count, "new", "yeni");
+  pushCount("changed", summary.changed_count, "changed", "değişen");
+  pushCount("gone", summary.gone_count, "removed", "kaldırılan");
+  if (counted.length === 0) {
+    return (
+      <>
+        {watching} {en ? "No changes in the last check." : "Son kontrolde değişiklik yok."}
+      </>
+    );
+  }
+  return en ? (
+    <>
+      {watching} The last check found {joinCounts(counted, "and")}.
+    </>
+  ) : (
+    <>
+      {watching} Son kontrolde {joinCounts(counted, "ve")} kayıt var.
+    </>
+  );
+}
+
+function buildScopeMarks(detail: SourceDetailDTO): {
+  readonly blips: readonly RadarScopeMark[];
+  readonly echoes: readonly RadarScopeMark[];
+} {
+  const summary = detail.latest_run_summary ?? null;
+  const echoCount = summary === null ? 0 : summary.new_count + summary.changed_count;
+  const blipCount = Math.min(
+    MAX_SCOPE_MARKS,
+    Math.max(0, detail.active_record_count - echoCount),
+  );
+  return {
+    blips: Array.from({ length: blipCount }, (_, i) => ({
+      key: `${detail.source_id}:record:${i}`,
+    })),
+    echoes: Array.from({ length: Math.min(MAX_SCOPE_MARKS, echoCount) }, (_, i) => ({
+      key: `${detail.source_id}:echo:${i}`,
+    })),
+  };
+}
+
 export function SourceHeader({
   detail,
   operationalState,
@@ -201,8 +286,10 @@ export function SourceHeader({
     detail.health_state === "confirmed_drift" ||
     detail.health_state === "repairing";
 
+  const scopeMarks = buildScopeMarks(detail);
+
   return (
-    <div className="page-head">
+    <div className="page-head page-head--band">
       <div className="grow">
         <h1>{detail.name}</h1>
 
@@ -274,42 +361,52 @@ export function SourceHeader({
             </span>
           ) : null}
         </div>
+
+        {hasRunOrBaseline ? (
+          <p className="band-signal">{renderBandSignal(detail, locale)}</p>
+        ) : null}
+
+        {onOpenXRay !== undefined || showRunButton ? (
+          <div className="page-head-actions">
+            {showRunButton ? (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={onTriggerRun}
+                disabled={isRunning || isRepairBlockingRun}
+                aria-busy={isRunning}
+              >
+                <RefreshIcon className={isRunning ? "spin" : undefined} />
+                <span>
+                  {isRunning
+                    ? tx("Kontrol ediliyor…", "Checking…")
+                    : tx("Şimdi kontrol et", "Check now")}
+                </span>
+              </button>
+            ) : null}
+
+            {onOpenXRay !== undefined ? (
+              <button
+                ref={xRayButtonRef}
+                type="button"
+                className="btn quiet xray-trigger-btn"
+                onClick={onOpenXRay}
+                aria-haspopup="dialog"
+                data-action="open-xray"
+              >
+                <ActivityIcon />
+                <span>X-Ray</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
-      {onOpenXRay !== undefined || showRunButton ? (
-        <div className="page-head-actions">
-          {onOpenXRay !== undefined ? (
-            <button
-              ref={xRayButtonRef}
-              type="button"
-              className="btn quiet xray-trigger-btn"
-              onClick={onOpenXRay}
-              aria-haspopup="dialog"
-              data-action="open-xray"
-            >
-              <ActivityIcon />
-              <span>X-Ray</span>
-            </button>
-          ) : null}
-
-          {showRunButton ? (
-            <button
-              type="button"
-              className="btn primary"
-              onClick={onTriggerRun}
-              disabled={isRunning || isRepairBlockingRun}
-              aria-busy={isRunning}
-            >
-              <RefreshIcon className={isRunning ? "spin" : undefined} />
-              <span>
-                {isRunning
-                  ? tx("Kontrol ediliyor…", "Checking…")
-                  : tx("Şimdi kontrol et", "Check now")}
-              </span>
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <RadarScope
+        className="page-head-scope"
+        blips={scopeMarks.blips}
+        echoes={scopeMarks.echoes}
+      />
     </div>
   );
 }

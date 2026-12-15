@@ -52,7 +52,7 @@ function getFilterOptions(locale: Locale): readonly FilterOption[] {
   return [
     { mode: "all", label: locale === "en" ? "All" : "Tümü" },
     { mode: "changed", label: locale === "en" ? "Changed" : "Değişenler" },
-    { mode: "gone", label: locale === "en" ? "Removed" : "Kalkanlar" },
+    { mode: "gone", label: locale === "en" ? "Removed" : "Kaldırılanlar" },
   ];
 }
 
@@ -106,7 +106,7 @@ function buildSummaryParts(
     parts.push({
       kind: "gone",
       glyph: <MinusCircleIcon />,
-      label: `${formatCount(summary.goneCount, locale)} ${locale === "en" ? "gone" : "kalktı"}`,
+      label: `${formatCount(summary.goneCount, locale)} ${locale === "en" ? "gone" : "kaldırıldı"}`,
     });
   }
 

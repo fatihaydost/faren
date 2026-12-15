@@ -1387,7 +1387,7 @@ async def test_synthetic_api_key_never_leaks_across_logs_child_loggers_telemetry
                 "HTTPX child logger canary: %s / %s", synthetic_key, opaque_cross_key
             )
             logging.getLogger("faren.llm.openai_transport").warning(
-                "Faren transport canary: %s", synthetic_key
+                "FarenAI transport canary: %s", synthetic_key
             )
 
             async with FaultInjectionLLMStub() as stub:

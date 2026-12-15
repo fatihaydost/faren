@@ -1,4 +1,4 @@
-"""Faren LLMRouter contracts, transports, budget ledger, rate limiter, redaction, and cassettes."""
+"""FarenAI LLMRouter contracts, transports, budget ledger, rate limiter, redaction, cassettes."""
 
 from __future__ import annotations
 

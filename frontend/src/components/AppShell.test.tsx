@@ -217,7 +217,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     const brandDiv = sidebar.querySelector(".brand");
     expect(brandDiv).not.toBeNull();
     const sidebarPicture = brandDiv?.querySelector("picture");
@@ -227,7 +227,7 @@ describe("AppShell", () => {
     expect(sidebarDarkSource).toHaveAttribute("media", "(prefers-color-scheme: dark)");
     expect(sidebarDarkSource).toHaveAttribute("srcset", "/brand/logo-dark.svg");
     expect(sidebarImg).toHaveAttribute("src", "/brand/logo-light.svg");
-    expect(sidebarImg).toHaveAttribute("alt", "Faren");
+    expect(sidebarImg).toHaveAttribute("alt", "FarenAI");
     expect(sidebarImg).toHaveAttribute("width", "103");
     expect(sidebarImg).toHaveAttribute("height", "26");
 
@@ -240,7 +240,7 @@ describe("AppShell", () => {
     expect(mobileDarkSource).toHaveAttribute("media", "(prefers-color-scheme: dark)");
     expect(mobileDarkSource).toHaveAttribute("srcset", "/brand/symbol-dark.svg");
     expect(mobileImg).toHaveAttribute("src", "/brand/symbol-light.svg");
-    expect(mobileImg).toHaveAttribute("alt", "Faren");
+    expect(mobileImg).toHaveAttribute("alt", "FarenAI");
     expect(mobileImg).toHaveAttribute("width", "33");
     expect(mobileImg).toHaveAttribute("height", "24");
 
@@ -267,7 +267,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     expect(within(sidebar).getByText("Kaynaklar")).toBeInTheDocument();
 
     const nav = within(sidebar).getByRole("navigation", { name: "İzlenen kaynaklar" });
@@ -360,7 +360,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     expect(within(sidebar).getByText("Henüz kaynak yok")).toBeInTheDocument();
 
     const mobileBar = container.querySelector(".mbar");
@@ -687,7 +687,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     const addBtn = sidebar.querySelector<HTMLButtonElement>("button.nav-add");
     expect(addBtn).not.toBeNull();
     expect(addBtn).toHaveTextContent("Kaynak ekle");
@@ -1029,7 +1029,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     const labels = Array.from(sidebar.querySelectorAll("p.nav-label"));
     expect(labels.map((el) => el.textContent)).toEqual(["Radarlar", "Kaynaklar"]);
 
@@ -1097,7 +1097,7 @@ describe("AppShell", () => {
     expect(container.querySelectorAll("[style]")).toHaveLength(0);
   });
 
-  it("renders topbar and mobile Uyarılar button with unread badge, aria-current='page', and calm Turkish aria-label", () => {
+  it("renders sidebar inbox and mobile Uyarılar button with unread badge, aria-current='page', and calm Turkish aria-label", () => {
     const onOpenAlerts = vi.fn();
 
     const { container, rerender } = render(
@@ -1116,7 +1116,10 @@ describe("AppShell", () => {
 
     const topbar = container.querySelector<HTMLElement>("header.topbar");
     expect(topbar).not.toBeNull();
-    const desktopAlertsBtn = within(topbar!).getByRole("button", {
+    // M8: Alerts/Actions live in the sidebar inbox nav; the top bar keeps only the breadcrumb and status.
+    const inboxNav = container.querySelector<HTMLElement>("aside.sidebar nav.nav--primary");
+    expect(inboxNav).not.toBeNull();
+    const desktopAlertsBtn = within(inboxNav!).getByRole("button", {
       name: "Uyarılar, 4 okunmamış",
     });
     expect(desktopAlertsBtn).not.toHaveAttribute("aria-current");
@@ -1149,7 +1152,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const activeDesktopBtn = within(topbar!).getByRole("button", {
+    const activeDesktopBtn = within(inboxNav!).getByRole("button", {
       name: "Uyarılar",
     });
     expect(activeDesktopBtn).toHaveAttribute("aria-current", "page");

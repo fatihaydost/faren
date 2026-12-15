@@ -2427,3 +2427,79 @@ async def test_canary_dom_cleaning_offloads_to_thread_without_blocking_event_loo
     assert len(read_threads) == 1
     assert read_threads[0] != loop_thread_id
     assert ticks >= 3
+
+
+def test_ground_canary_records_accepts_joined_list_values_whose_parts_are_on_the_page() -> None:
+    """A comma-joined str (tags rendered as separate links) grounds when every part is on-page."""
+    html_text = """
+    <html><body><main>
+      <div class="quote">
+        <span class="text">The world as we have created it is a process of our thinking.</span>
+        <small class="author">Albert Einstein</small>
+        <div class="tags">
+          <a class="tag" href="/tag/change/">change</a>
+          <a class="tag" href="/tag/deep-thoughts/">deep-thoughts</a>
+          <a class="tag" href="/tag/thinking/">thinking</a>
+        </div>
+      </div>
+    </main></body></html>
+    """
+    cleaned = clean_html_for_agent(html_text, base_url=_BASE_URL)
+    schema = RecordSchema.model_validate(
+        {
+            "fields": [
+                {"name": "text", "type": "str"},
+                {"name": "author", "type": "str"},
+                {"name": "tags", "type": "str", "track_changes": False},
+            ]
+        }
+    )
+    record = {
+        "text": "The world as we have created it is a process of our thinking.",
+        "author": "Albert Einstein",
+        "tags": "change, deep-thoughts, thinking",
+    }
+    grounded = ground_canary_records(
+        [record], cleaned_dom=cleaned, schema=schema, base_url=_BASE_URL
+    )
+    assert grounded == [record]
+
+    # A joined value with a part that is not on the page is still rejected.
+    invented = {**record, "tags": "change, invented-tag"}
+    assert (
+        ground_canary_records([invented], cleaned_dom=cleaned, schema=schema, base_url=_BASE_URL)
+        == []
+    )
+    # Single-character fragments never count as grounding.
+    tiny = {**record, "tags": "c, d"}
+    assert (
+        ground_canary_records([tiny], cleaned_dom=cleaned, schema=schema, base_url=_BASE_URL) == []
+    )
+
+
+@pytest.mark.parametrize("canary_quoted", [True, False])
+def test_compare_canary_ignores_wrapping_quotes_on_str_keys(canary_quoted: bool) -> None:
+    """Pages wrap quotations in “…”; extractor and Canary may disagree on keeping them."""
+    schema = RecordSchema.model_validate(
+        {"fields": [{"name": "text", "type": "str"}, {"name": "author", "type": "str"}]}
+    )
+    texts = ["The world as we have created it.", "It is our choices, Harry.", "Two ways to live."]
+    authors = ["Albert Einstein", "J.K. Rowling", "Albert Einstein"]
+
+    def quoted(text: str) -> str:
+        return f"“{text}”"
+
+    canary = [
+        {"text": quoted(t) if canary_quoted else t, "author": a}
+        for t, a in zip(texts, authors, strict=True)
+    ]
+    extractor: list[tuple[str, dict[str, Any]]] = []
+    for t, a in zip(texts, authors, strict=True):
+        value = t if canary_quoted else quoted(t)
+        extractor.append((f"{value}\x1f{a}", {"text": value, "author": a}))
+
+    passed, overlap, _rows = compare_canary_against_extractor(
+        canary, extractor, schema=schema, record_key=["text", "author"]
+    )
+    assert passed is True
+    assert overlap == 1.0

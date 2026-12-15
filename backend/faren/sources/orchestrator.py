@@ -1172,7 +1172,7 @@ class SourceRunOrchestrator:
                     )
                     for prev in archived_records
                 ]
-                for key, data in validated_records:
+                for position, (key, data) in enumerate(validated_records):
                     prev_existing = prior_by_key.get(key)
                     first_seen = (
                         prev_existing.first_seen if prev_existing is not None else finished_at
@@ -1189,6 +1189,7 @@ class SourceRunOrchestrator:
                             status="active",
                             first_seen=first_seen,
                             last_seen=last_seen,
+                            position=position,
                         )
                     )
 

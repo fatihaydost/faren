@@ -1290,8 +1290,24 @@
       },
       "ExploreApproveRequest": {
         "additionalProperties": false,
-        "description": "Request payload for ``POST /api/explore-sessions/{session_id}/approve`` (accepts ``{}``).",
-        "properties": {},
+        "description": "Request payload for ``POST /api/explore-sessions/{session_id}/approve`` (accepts ``{}``).\n\n``untracked_fields`` lists proposed schema fields whose value changes should NOT raise\nchange events (for example vote counts or ranks). It is applied before the schema is locked.",
+        "properties": {
+          "untracked_fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Untracked Fields"
+          }
+        },
         "title": "ExploreApproveRequest",
         "type": "object"
       },
@@ -8569,7 +8585,7 @@
     }
   },
   "info": {
-    "title": "Faren API",
+    "title": "FarenAI API",
     "version": "0.1.0"
   },
   "openapi": "3.1.0",
@@ -11114,6 +11130,7 @@
     },
     "/api/sources/{source_id}": {
       "delete": {
+        "description": "Delete a draft source; an approved one needs ``?confirm=true`` and loses its history.",
         "operationId": "delete_unapproved_source_api_sources__source_id__delete",
         "parameters": [
           {
@@ -11123,6 +11140,16 @@
             "schema": {
               "title": "Source Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "confirm",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Confirm",
+              "type": "boolean"
             }
           }
         ],
@@ -11134,7 +11161,7 @@
             "description": "Source not found."
           },
           "409": {
-            "description": "Source is already approved, not exploring, or currently busy."
+            "description": "Source is approved and confirm=true was not given, or it is busy, being repaired or being explored."
           },
           "422": {
             "content": {

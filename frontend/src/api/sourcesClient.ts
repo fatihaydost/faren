@@ -2431,11 +2431,16 @@ export async function fetchSourceExploreSession(
 export async function approveExploreSession(
   sessionId: string,
   signal?: AbortSignal,
+  untrackedFields?: readonly string[],
 ): Promise<ExploreApproveResponse> {
   const encodedId = encodeSessionId(sessionId);
+  const body =
+    untrackedFields !== undefined && untrackedFields.length > 0
+      ? JSON.stringify({ untracked_fields: [...new Set(untrackedFields)] })
+      : "{}";
   return requestJson(
     `/api/explore-sessions/${encodedId}/approve`,
-    buildJsonMutationInit("POST", "{}", signal),
+    buildJsonMutationInit("POST", body, signal),
     parseExploreApproveResponse,
     "POST /api/explore-sessions/{session_id}/approve",
   );
@@ -2485,10 +2490,12 @@ export async function fetchSourceProbation(
 export async function deleteUnapprovedSource(
   sourceId: string,
   signal?: AbortSignal,
+  options?: { readonly confirm?: boolean },
 ): Promise<void> {
   const encodedId = encodeSourceId(sourceId);
+  const query = options?.confirm === true ? "?confirm=true" : "";
   const response = await fetch(
-    `/api/sources/${encodedId}`,
+    `/api/sources/${encodedId}${query}`,
     buildJsonMutationInit("DELETE", "{}", signal),
   );
   if (!response.ok) {

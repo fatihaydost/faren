@@ -226,7 +226,7 @@ class McpClientManager:
         ):
             raise McpClientError(
                 "ssrf_blocked",
-                f"Target port {target.port} matches Faren's own loopback port and is blocked",
+                f"Target port {target.port} matches FarenAI's own loopback port and is blocked",
             )
         if target.scheme != "https" and not is_allowed_loopback:
             raise McpClientError(

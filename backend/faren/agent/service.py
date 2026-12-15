@@ -51,6 +51,7 @@ from faren.sandbox.base import SandboxRunner, SnapshotReader
 from faren.sources.models import FetchTier, SnapshotBundle, SourceSpec
 from faren.storage.db import Database
 from faren.storage.repositories import (
+    AppSettingsRepository,
     ExploreSessionRepository,
     ExploreSessionRow,
     FeedbackRepository,
@@ -278,6 +279,23 @@ def _validate_seed_url_sync(seed_url: str, *, fetch_policy: FetchPolicy) -> str:
                 )
 
     return cleaned
+
+
+def _apply_untracked_fields(spec: SourceSpec, untracked: Sequence[str]) -> SourceSpec:
+    """Return ``spec`` with ``track_changes=False`` on the named fields (user approval choice)."""
+    known = {field.name for field in spec.record_schema.fields}
+    unknown = [name for name in untracked if name not in known]
+    if unknown:
+        raise ExploreValidationError(
+            f"untracked_fields contains fields not in the proposed schema: {unknown!r}"
+        )
+    wanted = set(untracked)
+    fields = [
+        field.model_copy(update={"track_changes": False}) if field.name in wanted else field
+        for field in spec.record_schema.fields
+    ]
+    schema = spec.record_schema.model_copy(update={"fields": fields})
+    return SourceSpec.model_validate(spec.model_copy(update={"record_schema": schema}).model_dump())
 
 
 def _collect_llm_secrets(llm: Any, extra_secrets: Sequence[str]) -> tuple[str, ...]:
@@ -854,6 +872,11 @@ class ExploreService:
                 if isinstance(self._snapshot_store, _EphemeralSnapshotStore)
                 else None
             )
+            ui_locale: str | None
+            try:
+                ui_locale = await self._db.run(AppSettingsRepository.get_ui_locale)
+            except Exception:
+                ui_locale = None
             agent = ExplorerAgent(
                 llm=self._llm,
                 sandbox_runner=self._sandbox_runner,
@@ -880,6 +903,7 @@ class ExploreService:
                 locked_record_key=locked_record_key,
                 next_spec_version=next_spec_version,
                 on_progress=_on_progress,
+                ui_locale=ui_locale,
             )
 
             duration_ms = max(0.0, (self._clock() - started_mono) * 1000.0)
@@ -998,8 +1022,15 @@ class ExploreService:
     async def approve_session(
         self,
         session_id: str,
+        *,
+        untracked_fields: Sequence[str] | None = None,
     ) -> tuple[SourceRow, ExploreSessionRow, SourceSpec]:
-        """Atomically approve an ``awaiting_approval`` session, lock schema, and enter probation."""
+        """Atomically approve an ``awaiting_approval`` session, lock schema, and enter probation.
+
+        ``untracked_fields`` turns ``track_changes`` off for the named proposed fields before the
+        schema is locked; unknown names raise ``ExploreValidationError``.
+        """
+        untracked = list(dict.fromkeys(untracked_fields or ()))
         initial_session = await self._db.run(
             lambda conn: ExploreSessionRepository.get(conn, session_id)
         )
@@ -1031,6 +1062,8 @@ class ExploreService:
                     raise ExploreSessionNotFoundError(f"Source not found: {session.source_id!r}")
 
                 candidate_spec = SourceSpec.model_validate(session.candidate_spec.model_dump())
+                if untracked:
+                    candidate_spec = _apply_untracked_fields(candidate_spec, untracked)
 
                 if source.schema_locked and not session.confirm_schema_reset:
                     active_spec = SourceSpecRepository.get_active(conn, source.source_id)
@@ -1633,6 +1666,15 @@ class ExploreService:
 
     async def delete_unapproved_source(self, source_id: str) -> None:
         """Delete an unapproved exploring source and remove its snapshot files on disk."""
+        await self.delete_source(source_id, allow_approved=False)
+
+    async def delete_source(self, source_id: str, *, allow_approved: bool) -> None:
+        """Delete a source with all of its history and remove its snapshot files on disk.
+
+        Approved sources (records, specs, runs, briefs, feedback) are deleted only with
+        ``allow_approved=True``, the API's explicit ``confirm=true``. A source that is busy, being
+        repaired or being explored is never deleted.
+        """
         source_lock = self._orchestrator.get_source_lock(source_id)
         if source_lock.locked():
             raise ExploreConflictError(f"Source {source_id!r} is currently busy")
@@ -1648,7 +1690,10 @@ class ExploreService:
                         f"Source {source.source_id!r} cannot be re-explored while automatic "
                         f"repair is active ({source.health_state!r})"
                     )
-                if source.graduation_state != "exploring" or source.active_spec_version is not None:
+                is_draft = (
+                    source.graduation_state == "exploring" and source.active_spec_version is None
+                )
+                if not is_draft and not allow_approved:
                     raise ExploreConflictError(
                         f"Source {source_id!r} has already been approved or is not exploring "
                         "and cannot be deleted as an unapproved draft"

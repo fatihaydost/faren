@@ -558,7 +558,7 @@ async def _assert_no_leftover_sandbox_containers(config: DockerSandboxConfig) ->
 
 
 class _NoSignalFarenServer(_FarenUvicornServer):
-    """Faren uvicorn server subclass skipping process-wide signal handlers inside pytest."""
+    """FarenAI uvicorn server subclass skipping process-wide signal handlers inside pytest."""
 
     def install_signal_handlers(self) -> None:
         return None
@@ -566,7 +566,7 @@ class _NoSignalFarenServer(_FarenUvicornServer):
 
 @dataclass(frozen=True, slots=True)
 class _FarenServerHandle:
-    """Connection metadata and live FastAPI app handle for a loopback Faren instance."""
+    """Connection metadata and live FastAPI app handle for a loopback FarenAI instance."""
 
     host: str
     port: int
@@ -575,7 +575,7 @@ class _FarenServerHandle:
 
     @property
     def write_headers(self) -> dict[str, str]:
-        """Return Origin + JSON Content-Type headers using Faren's actual dynamic bind_port."""
+        """Return Origin + JSON Content-Type headers using FarenAI's actual dynamic bind_port."""
         return {
             "Origin": f"http://{self.host}:{self.port}",
             "Content-Type": "application/json",
@@ -592,7 +592,7 @@ async def _start_faren_server(
     sandbox_run_base_dir: Path | None = None,
     docker_runner: SandboxRunner | None = None,
 ) -> AsyncIterator[_FarenServerHandle]:
-    """Serve Faren's real FastAPI app on a pre-bound ephemeral loopback TCP socket."""
+    """Serve FarenAI's real FastAPI app on a pre-bound ephemeral loopback TCP socket."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -633,7 +633,7 @@ async def _start_faren_server(
             while True:
                 if serve_task.done():
                     serve_task.result()
-                    raise RuntimeError("Faren uvicorn server exited before becoming healthy")
+                    raise RuntimeError("FarenAI uvicorn server exited before becoming healthy")
                 if server.started:
                     try:
                         resp = await probe.get("/api/health")
@@ -643,7 +643,7 @@ async def _start_faren_server(
                         pass
                 if asyncio.get_running_loop().time() > deadline:
                     raise TimeoutError(
-                        f"Timed out waiting for Faren server on {base_url}/api/health"
+                        f"Timed out waiting for FarenAI server on {base_url}/api/health"
                     )
                 await asyncio.sleep(0.02)
 

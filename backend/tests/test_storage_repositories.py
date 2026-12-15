@@ -992,7 +992,7 @@ def _b64url_json(payload: object) -> str:
 
 def test_cursor_helpers_and_invalid_cursor_errors(tmp_path: Path) -> None:
     rec_cursor = encode_record_cursor("SCH-02\x1fİstanbul")
-    assert decode_record_cursor(rec_cursor) == ("active", "SCH-02\x1fİstanbul")
+    assert decode_record_cursor(rec_cursor) == ("active", 2147483647, "SCH-02\x1fİstanbul")
 
     evt_cursor = encode_change_event_cursor(
         created_at=_BASE_TS, event_id="01ARZ3NDEKTSV4RRFFQ69G5FA1"
@@ -1013,8 +1013,11 @@ def test_cursor_helpers_and_invalid_cursor_errors(tmp_path: Path) -> None:
         _b64url_json({"v": 2, "t": "records", "k": "SCH-01"}),  # missing status
         _b64url_json({"v": 3, "t": "records", "s": "active", "k": "SCH-01"}),
         _b64url_json({"v": True, "t": "records", "s": "active", "k": "SCH-01"}),
-        _b64url_json({"v": 2, "t": "records", "s": "active", "k": "   "}),
-        _b64url_json({"v": 2, "t": "records", "s": "active", "k": "SCH-01", "extra": 1}),
+        _b64url_json({"v": 3, "t": "records", "s": "active", "p": 0, "k": "   "}),
+        _b64url_json({"v": 3, "t": "records", "s": "active", "p": 0, "k": "SCH-01", "x": 1}),
+        _b64url_json({"v": 3, "t": "records", "s": "active", "p": -1, "k": "SCH-01"}),
+        _b64url_json({"v": 3, "t": "records", "s": "active", "p": True, "k": "SCH-01"}),
+        _b64url_json({"v": 2, "t": "records", "s": "active", "k": "SCH-01"}),
         _b64url_json({"v": 1, "t": "change_events", "c": "not-a-ts", "e": "evt_1"}),
         _b64url_json(
             {"v": 1, "t": "change_events", "c": "2026-06-01T12:00:00", "e": "evt_1"}  # naive

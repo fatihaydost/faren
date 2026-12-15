@@ -11,6 +11,8 @@ resetLocaleState("tr");
 
 afterEach(() => {
   resetLocaleState("tr");
+  // App mirrors its view into location.hash; start every test from a clean address.
+  window.history.replaceState(null, "", "/");
   try {
     window.localStorage.removeItem(LOCALE_STORAGE_KEY);
   } catch {

@@ -231,7 +231,7 @@ def _default_reason_for_kind(kind: str, *, locale: Locale = "tr") -> str:
     if kind == "changed":
         return "Kayıt güncellendi"
     if kind == "gone":
-        return "Kayıt listeden kalktı"
+        return "Kayıt listeden kaldırıldı"
     if kind == "bulk_summary":
         return "Toplu liste güncellendi"
     return "Değişiklik tespit edildi"
@@ -276,7 +276,7 @@ def _format_mixed_bulk_note(
                 else:
                     parts.append(
                         f"{label} toplu liste güncellendi "
-                        f"({b_new or 0} yeni, {b_chg or 0} değişti, {b_gone or 0} kalktı)"
+                        f"({b_new or 0} yeni, {b_chg or 0} değişti, {b_gone or 0} kaldırıldı)"
                     )
                 continue
         if is_en:
@@ -568,7 +568,7 @@ def _build_analyst_system_prompt(
     resolved_locale = _validate_locale(locale)
     if resolved_locale == "en":
         base_prompt = (
-            "You are Faren's read-only Change Analyst. You have ZERO write "
+            "You are FarenAI's read-only Change Analyst. You have ZERO write "
             "tools and produce a concise, calm English (en-US) executive summary of confirmed "
             "web changes.\n"
             "Return ONLY a single JSON object matching this exact structure (no extra keys):\n"
@@ -611,7 +611,7 @@ def _build_analyst_system_prompt(
             "changes genuinely warrant user-approved follow-up."
         )
     base_prompt = (
-        "You are Faren's read-only Change Analyst (Değişiklik Analisti). You have ZERO write "
+        "You are FarenAI's read-only Change Analyst (Değişiklik Analisti). You have ZERO write "
         "tools and produce a concise, calm Turkish (tr-TR) executive summary of confirmed web "
         "changes.\n"
         "Return ONLY a single JSON object matching this exact structure (no extra keys):\n"

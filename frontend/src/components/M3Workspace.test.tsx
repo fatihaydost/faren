@@ -1008,7 +1008,7 @@ describe("ScheduleBar", () => {
     });
 
     // Toggle notify_on_gone
-    fireEvent.click(screen.getByLabelText("Kalkan kayıtları bildir"));
+    fireEvent.click(screen.getByLabelText("Kaldırılan kayıtları bildir"));
     expect(onUpdateSchedule).toHaveBeenCalledWith("src_burs", {
       notify_on_gone: true,
     });

@@ -82,6 +82,7 @@ from faren.sources.patch import (
 )
 from faren.storage.db import Database
 from faren.storage.repositories import (
+    AppSettingsRepository,
     ChangeEventRepository,
     RecordRepository,
     RepairAttemptRepository,
@@ -301,7 +302,7 @@ def _build_repair_system_prompt(attempt_number: int) -> str:
         "semantics."
     )
     return (
-        "You are Faren's bounded Repairer Agent. Your ONLY job is to repair a broken Python "
+        "You are FarenAI's bounded Repairer Agent. Your ONLY job is to repair a broken Python "
         "extractor `def extract(reader, log) -> list[dict]` so it cleanly extracts records from "
         "the updated webpage snapshot while strictly preserving the locked RecordSchema and "
         "record_key.\n"
@@ -365,6 +366,7 @@ def _build_repair_initial_user_prompt(
     cleaned_dom: CleanedDomResult,
     xhr_summary: str | None = None,
     has_script_tags: bool = False,
+    ui_locale: str | None = None,
 ) -> str:
     if not isinstance(spec.extractor, ExtractorCode):
         raise RuntimeError(
@@ -434,6 +436,9 @@ def _build_repair_initial_user_prompt(
             "If the page migrated to client-side JavaScript rendering, you may upgrade "
             '`fetch_plan.tier` to `"browser"` using `update_fetch_plan`.'
         )
+    language = {"tr": "Turkish", "en": "English"}.get(ui_locale or "")
+    if language is not None:
+        parts.append(f"Interface language: {language}. Write the patch `summary` in {language}.")
     return "\n\n".join(parts)
 
 
@@ -455,8 +460,10 @@ class RepairerAgent:
         turn_deadline_s: float = DEFAULT_REPAIR_TURN_DEADLINE_S,
         sandbox_timeout_s: float = DEFAULT_TIMEOUT_S,
         inspect_timeout_s: float = INSPECT_TIMEOUT_S,
+        ui_locale: str | None = None,
     ) -> None:
         self._llm = llm
+        self._ui_locale = ui_locale
         self._sandbox_runner = sandbox_runner
         self._fetcher = fetcher
         self._snapshot_store = snapshot_store
@@ -801,6 +808,7 @@ class RepairerAgent:
                         cleaned_dom=cleaned_dom,
                         xhr_summary=xhr_summary,
                         has_script_tags=has_script_tags,
+                        ui_locale=self._ui_locale,
                     ),
                 },
             ]
@@ -2170,6 +2178,11 @@ class RepairerService:
         if self._llm is None:
             raise RuntimeError("RepairerService._run_repair_job called without configured LLM")
         prior_feedback: str | None = None
+        ui_locale: str | None
+        try:
+            ui_locale = await self._db.run(AppSettingsRepository.get_ui_locale)
+        except Exception:
+            ui_locale = None
         agent = RepairerAgent(
             llm=self._llm,
             sandbox_runner=self._sandbox_runner,
@@ -2180,6 +2193,7 @@ class RepairerService:
             clock=self._clock,
             max_turns=self._max_turns,
             max_tokens=self._max_attempt_tokens,
+            ui_locale=ui_locale,
         )
 
         try:

@@ -1,4 +1,4 @@
-"""Container-only build-time license allowlist audit for Faren's sandbox image.
+"""Container-only build-time license allowlist audit for FarenAI's sandbox image.
 
 Executed during ``docker build`` via:
     python3 /opt/faren/license_audit.py /opt/faren/license_allowlist.json

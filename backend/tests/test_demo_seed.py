@@ -251,7 +251,7 @@ def test_demo_host_normalization_and_fetch_policy() -> None:
 def test_format_demo_instructions_contains_exact_curl_commands_and_recovery_note(
     tmp_path: Path,
 ) -> None:
-    """Startup banner includes run trigger curl, all fixture mode toggles, and M1/M4 note."""
+    """Startup banner lists run curl, fixture mode toggles, rebaseline note and pin hints."""
     db_file = tmp_path / "faren-demo.db"
     banner = format_demo_instructions(
         api_base_url="http://127.0.0.1:8000",
@@ -280,7 +280,10 @@ def test_format_demo_instructions_contains_exact_curl_commands_and_recovery_note
 
     assert "v3_keydrift" in banner
     assert "rebaseline" in banner
-    assert "M4" in banner
+    assert "arrives in M4" not in banner
+    assert "Image pins:" in banner
+    assert "sandbox build" in banner
+    assert "browser build" in banner
 
 
 def test_main_dispatches_demo_subcommand_and_preserves_legacy_server_mode(
@@ -352,7 +355,7 @@ def test_main_dispatches_demo_subcommand_and_preserves_legacy_server_mode(
 async def test_serve_demo_runs_both_servers_executes_real_run_and_shuts_down_cleanly(
     tmp_path: Path,
 ) -> None:
-    """serve_demo seeds DB, runs Faren API + fixture concurrently, serves live runs, exits fast."""
+    """serve_demo seeds DB, runs FarenAI API + fixture together, serves live runs, exits fast."""
     api_sock, api_port = _bind_ephemeral_loopback_socket()
     fixture_sock, fixture_port = _bind_ephemeral_loopback_socket()
     db_path = tmp_path / "serve-demo.db"
@@ -522,7 +525,7 @@ async def test_seed_demo_source_appends_immutable_spec_version_when_fixture_port
 async def test_serve_demo_stops_peer_server_when_one_server_exits_early(
     tmp_path: Path,
 ) -> None:
-    """If the fixture server exits early, serve_demo promptly shuts down Faren API too."""
+    """If the fixture server exits early, serve_demo promptly shuts down FarenAI API too."""
     api_sock, api_port = _bind_ephemeral_loopback_socket()
     fixture_sock, fixture_port = _bind_ephemeral_loopback_socket()
     db_path = tmp_path / "peer-shutdown.db"
@@ -551,7 +554,7 @@ async def test_serve_demo_stops_peer_server_when_one_server_exits_early(
     )
     try:
         await asyncio.wait_for(ready_event.wait(), timeout=5.0)
-        # Stop ONLY the fixture server; peer shutdown must stop Faren API cleanly.
+        # Stop ONLY the fixture server; peer shutdown must stop FarenAI API cleanly.
         servers_ref["fixture"].should_exit = True
         await asyncio.wait_for(demo_task, timeout=3.0)
         assert servers_ref["api"].should_exit is True

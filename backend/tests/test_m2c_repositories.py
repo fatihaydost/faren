@@ -249,25 +249,28 @@ def test_field_def_label_validation_and_schema_lock_ignores_label() -> None:
 
 
 async def test_records_pagination_active_before_gone_and_v2_cursor(tmp_path: Path) -> None:
-    """RecordRepository orders active before gone using cursor v2 and rejects legacy v1 cursors."""
-    # Verify cursor v2 encoding/decoding contract directly.
+    """RecordRepository orders active before gone using cursor v3 and rejects legacy cursors."""
+    # Verify cursor v3 encoding/decoding contract directly.
     c_active = encode_record_cursor("REC-02")
-    assert decode_record_cursor(c_active) == ("active", "REC-02")
-    c_gone = encode_record_cursor("REC-01\x1fİstanbul", status="gone")
-    assert decode_record_cursor(c_gone) == ("gone", "REC-01\x1fİstanbul")
+    assert decode_record_cursor(c_active) == ("active", 2147483647, "REC-02")
+    c_gone = encode_record_cursor("REC-01\x1fİstanbul", status="gone", position=4)
+    assert decode_record_cursor(c_gone) == ("gone", 4, "REC-01\x1fİstanbul")
 
-    # Decode raw payload to verify exact v2 JSON structure.
+    # Decode raw payload to verify exact v3 JSON structure.
     padded = c_gone + ("=" * ((-len(c_gone)) % 4))
     raw_payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
-    assert raw_payload == {"v": 2, "t": "records", "s": "gone", "k": "REC-01\x1fİstanbul"}
+    assert raw_payload == {"v": 3, "t": "records", "s": "gone", "p": 4, "k": "REC-01\x1fİstanbul"}
 
-    # Legacy v1 cursor MUST be rejected with InvalidCursorError.
+    # Legacy v1 and v2 cursors MUST be rejected with InvalidCursorError.
     legacy_v1 = _b64url_json({"v": 1, "t": "records", "k": "REC-02"})
     with pytest.raises(InvalidCursorError):
         decode_record_cursor(legacy_v1)
+    legacy_v2 = _b64url_json({"v": 2, "t": "records", "s": "active", "k": "REC-02"})
+    with pytest.raises(InvalidCursorError):
+        decode_record_cursor(legacy_v2)
 
     # Invalid status inside v2 payload is also rejected.
-    bad_status_v2 = _b64url_json({"v": 2, "t": "records", "s": "deleted", "k": "REC-02"})
+    bad_status_v2 = _b64url_json({"v": 3, "t": "records", "s": "deleted", "p": 0, "k": "REC-02"})
     with pytest.raises(InvalidCursorError):
         decode_record_cursor(bad_status_v2)
 
@@ -367,7 +370,7 @@ async def test_records_pagination_active_before_gone_and_v2_cursor(tmp_path: Pat
             assert g1.total_count == 3
             assert [r.record_key for r in g1.items] == ["REC-01", "REC-03"]
             assert g1.next_cursor is not None
-            assert decode_record_cursor(g1.next_cursor) == ("gone", "REC-03")
+            assert decode_record_cursor(g1.next_cursor) == ("gone", 2147483647, "REC-03")
             g2 = RecordRepository.list_paginated(
                 conn, "src_1", status="gone", limit=2, cursor=g1.next_cursor
             )
@@ -1249,3 +1252,62 @@ async def test_snapshot_pin_and_source_delete(tmp_path: Path) -> None:
         await db.run(_exercise)
     finally:
         await db.close()
+
+
+def test_records_follow_page_order_across_runs_and_pagination(tmp_path: Path) -> None:
+    """Records list in extraction (page) order; gone rows keep their last position."""
+    from faren.records.diff import compute_record_diff
+    from faren.storage.db import open_connection, run_migrations
+
+    schema = _make_spec().record_schema
+    conn = open_connection(tmp_path / "order.db")
+    try:
+        run_migrations(conn)
+        SourceRepository.insert(conn, _make_source("src_1"))
+
+        def _rec(key: str) -> tuple[str, dict[str, Any]]:
+            return key, {"title": f"T {key}"}
+
+        first = compute_record_diff(
+            [],
+            [_rec("C"), _rec("A"), _rec("B")],
+            schema=schema,
+            source_id="src_1",
+            run_id="run_1",
+            now=_BASE_TS,
+            baseline_established=False,
+        )
+        RecordRepository.upsert_many(conn, "src_1", first.next_records)
+        page = RecordRepository.list_paginated(conn, "src_1", limit=10)
+        assert [r.record_key for r in page.items] == ["C", "A", "B"]
+
+        previous = RecordRepository.list_all(conn, "src_1")
+        second = compute_record_diff(
+            previous,
+            [_rec("D"), _rec("B"), _rec("C")],
+            schema=schema,
+            source_id="src_1",
+            run_id="run_2",
+            now=_BASE_TS + timedelta(minutes=5),
+            baseline_established=True,
+        )
+        RecordRepository.upsert_many(conn, "src_1", second.next_records)
+
+        p1 = RecordRepository.list_paginated(conn, "src_1", limit=2)
+        assert [r.record_key for r in p1.items] == ["D", "B"]
+        assert p1.next_cursor is not None
+        p2 = RecordRepository.list_paginated(conn, "src_1", limit=2, cursor=p1.next_cursor)
+        assert [r.record_key for r in p2.items] == ["C", "A"]
+        assert [r.status for r in p2.items] == ["active", "gone"]
+        assert p2.next_cursor is None
+
+        # A caller without a position keeps the stored page order.
+        untouched = RecordRepository.get(conn, "src_1", "D")
+        assert untouched is not None
+        RecordRepository.upsert_many(
+            conn, "src_1", [untouched.model_copy(update={"position": None})]
+        )
+        again = RecordRepository.get(conn, "src_1", "D")
+        assert again is not None and again.position == 0
+    finally:
+        conn.close()

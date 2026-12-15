@@ -921,12 +921,28 @@ async def test_end_to_end_http_explore_approve_replay_to_scripted(tmp_path: Path
         )
         assert bad_approve.status_code == 422
 
+        # Unknown untracked field -> 422 and the session stays awaiting approval.
+        unknown_field_approve = await client.post(
+            f"/api/explore-sessions/{session_id}/approve",
+            headers=_JSON_WRITE_HEADERS,
+            json={"untracked_fields": ["not_a_field"]},
+        )
+        assert unknown_field_approve.status_code == 422
+        still_waiting = await client.get(f"/api/explore-sessions/{session_id}")
+        assert still_waiting.json()["state"] == "awaiting_approval"
+
         approve_resp = await client.post(
             f"/api/explore-sessions/{session_id}/approve",
             headers=_JSON_WRITE_HEADERS,
-            content=b"{}",
+            json={"untracked_fields": ["amount"]},
         )
         assert approve_resp.status_code == 200
+        tracked_by_name = {
+            field["name"]: field["track_changes"]
+            for field in approve_resp.json()["source"]["record_schema"]["fields"]
+        }
+        assert tracked_by_name["amount"] is False
+        assert tracked_by_name["title"] is True
         approved = ExploreApproveResponse.model_validate(approve_resp.json())
         assert approved.session.state == "approved"
         assert approved.source.source_id == source_id
@@ -1248,6 +1264,12 @@ async def test_reject_reexplore_and_delete_unapproved_source_routes(tmp_path: Pa
             headers=_JSON_WRITE_HEADERS,
         )
         assert del_approved.status_code == 409
+        # confirm=false is the same as omitting it.
+        del_unconfirmed = await client.delete(
+            f"/api/sources/{src_b}?confirm=false",
+            headers=_JSON_WRITE_HEADERS,
+        )
+        assert del_unconfirmed.status_code == 409
 
         # Seed a record & change_event on source B to verify re-explore keep vs reset semantics.
         now = datetime.now(UTC)
@@ -1407,6 +1429,27 @@ async def test_reject_reexplore_and_delete_unapproved_source_routes(tmp_path: Pa
             json={"retry": False},
         )
         assert no_llm_reject_ok.status_code == 200
+
+        # An approved source with history is deleted only with confirm=true, and all of its
+        # records, runs and specs go with it.
+        assert (await client.get(f"/api/sources/{src_b}")).json()["active_spec_version"] is not None
+        del_confirmed = await client.delete(
+            f"/api/sources/{src_b}?confirm=true",
+            headers=_JSON_WRITE_HEADERS,
+        )
+        assert del_confirmed.status_code == 204
+        assert (await client.get(f"/api/sources/{src_b}")).status_code == 404
+
+        def _count_rows(conn: sqlite3.Connection) -> int:
+            total = 0
+            for table in ("records", "runs", "source_specs", "change_events"):
+                row = conn.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE source_id = ?", (src_b,)
+                ).fetchone()
+                total += int(row[0])
+            return total
+
+        assert await app.state.db.run(_count_rows) == 0
 
 
 async def test_sources_list_detail_and_health_expose_m2c_fields(

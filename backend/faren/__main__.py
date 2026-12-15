@@ -1,4 +1,4 @@
-"""CLI entrypoint for running Faren's localhost-only FastAPI server."""
+"""CLI entrypoint for running FarenAI's localhost-only FastAPI server."""
 
 from __future__ import annotations
 
@@ -125,7 +125,7 @@ def validate_bind_host(host: str) -> str:
     if normalized not in ALLOWED_LOOPBACK_HOSTS:
         allowed = ", ".join(sorted(ALLOWED_LOOPBACK_HOSTS))
         raise ValueError(
-            f"Refusing non-loopback bind host {host!r}; Faren v1 binds strictly to loopback "
+            f"Refusing non-loopback bind host {host!r}; FarenAI v1 binds strictly to loopback "
             f"addresses ({allowed})."
         )
     return normalized
@@ -168,7 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for ``python -m faren`` and the ``faren`` CLI."""
     parser = argparse.ArgumentParser(
         prog="faren",
-        description="Run Faren's localhost-only FastAPI server.",
+        description="Run FarenAI's localhost-only FastAPI server.",
     )
     parser.add_argument(
         "--host",
@@ -198,9 +198,9 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
     demo_parser = subparsers.add_parser(
         "demo",
-        help="Run Faren API alongside the local breakable scholarship fixture server.",
+        help="Run FarenAI API alongside the local breakable scholarship fixture server.",
         description=(
-            "Seed the local M1 scholarship demo source idempotently and run Faren's API "
+            "Seed the local M1 scholarship demo source idempotently and run FarenAI's API "
             "alongside the standalone breakable scholarship fixture server on loopback."
         ),
     )
@@ -214,7 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--port",
         type=_parse_port_arg,
         default=argparse.SUPPRESS,
-        help=f"Faren API TCP port (default: {DEFAULT_PORT}).",
+        help=f"FarenAI API TCP port (default: {DEFAULT_PORT}).",
     )
     demo_parser.add_argument(
         "--fixture-port",
@@ -240,8 +240,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sandbox_parser = subparsers.add_parser(
         "sandbox",
-        help="Manage Faren's hardened Docker sandbox image.",
-        description="Build and manage Faren's locked-inputs Docker sandbox image.",
+        help="Manage FarenAI's hardened Docker sandbox image.",
+        description="Build and manage FarenAI's locked-inputs Docker sandbox image.",
     )
     sandbox_subparsers = sandbox_parser.add_subparsers(
         dest="sandbox_command",
@@ -251,7 +251,7 @@ def build_parser() -> argparse.ArgumentParser:
         "build",
         help="Build the locked-inputs faren-sandbox Docker image.",
         description=(
-            "Build Faren's hardened Docker sandbox image from pinned inputs, run the "
+            "Build FarenAI's hardened Docker sandbox image from pinned inputs, run the "
             "build-time license allowlist audit, and print the built tag and Image ID."
         ),
     )
@@ -279,8 +279,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     browser_parser = subparsers.add_parser(
         "browser",
-        help="Manage Faren's isolated faren-browser (Playwright/Chromium) image.",
-        description="Build and manage Faren's locked-inputs faren-browser Docker image.",
+        help="Manage FarenAI's isolated faren-browser (Playwright/Chromium) image.",
+        description="Build and manage FarenAI's locked-inputs faren-browser Docker image.",
     )
     browser_subparsers = browser_parser.add_subparsers(
         dest="browser_command",
@@ -290,7 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
         "build",
         help="Build the locked-inputs faren-browser Docker image.",
         description=(
-            "Build Faren's isolated Playwright/Chromium faren-browser image from pinned "
+            "Build FarenAI's isolated Playwright/Chromium faren-browser image from pinned "
             "inputs, run the build-time license allowlist audit, and print the built tag "
             "and Image ID."
         ),

@@ -318,7 +318,7 @@ async def test_m2a_m3_m2b_m5_memory_isolation_and_single_instance_flock(
     async with _lifespan_client(app_one) as client_one:
         assert (await client_one.get("/api/health")).status_code == 200
         assert (db_path.parent / INSTANCE_LOCK_FILENAME).exists()
-        with pytest.raises(InstanceLockError, match="Another Faren instance"):
+        with pytest.raises(InstanceLockError, match="Another FarenAI instance"):
             async with _lifespan_client(app_two):
                 pass
 
@@ -927,7 +927,7 @@ async def test_m2c_wd_demo_preseed_lock_refuses_startup_before_seeding(
     fresh_lock = DataDirInstanceLock(fresh_dir / INSTANCE_LOCK_FILENAME)
     fresh_lock.acquire()
     try:
-        with pytest.raises(InstanceLockError, match="Another Faren instance"):
+        with pytest.raises(InstanceLockError, match="Another FarenAI instance"):
             await serve_demo(
                 host="127.0.0.1",
                 port=18001,
@@ -952,7 +952,7 @@ async def test_m2c_wd_demo_preseed_lock_refuses_startup_before_seeding(
     holder_lock = DataDirInstanceLock(existing_dir / INSTANCE_LOCK_FILENAME)
     holder_lock.acquire()
     try:
-        with pytest.raises(InstanceLockError, match="Another Faren instance"):
+        with pytest.raises(InstanceLockError, match="Another FarenAI instance"):
             await serve_demo(
                 host="127.0.0.1",
                 port=18002,

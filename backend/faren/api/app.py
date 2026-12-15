@@ -1,4 +1,4 @@
-"""FastAPI application factory for Faren's localhost-only v1 API."""
+"""FastAPI application factory for FarenAI's localhost-only v1 API."""
 
 from __future__ import annotations
 
@@ -526,7 +526,7 @@ def _resolve_startup_fetch_policy(
                     f"[{allow_ip}]:{allow_port}" if ":" in allow_ip else f"{allow_ip}:{allow_port}"
                 )
                 raise ValueError(
-                    f"Dev loopback origin {formatted!r} matches Faren self API port {bind_port}"
+                    f"Dev loopback origin {formatted!r} matches FarenAI self API port {bind_port}"
                 )
         return fetch_policy
 
@@ -663,7 +663,7 @@ def create_app(
     mcp_transport: httpx.AsyncBaseTransport | None = None,
     telegram_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
-    """Create the Faren FastAPI app without opening SQLite or touching disk until lifespan start."""
+    """Create the FarenAI FastAPI app without opening SQLite or touching disk before lifespan."""
     if (
         isinstance(heartbeat_interval_s, bool)
         or not math.isfinite(heartbeat_interval_s)
@@ -1580,7 +1580,7 @@ def create_app(
                 ephemeral_mem_dir.cleanup()
 
     app = _FarenFastAPI(
-        title="Faren API",
+        title="FarenAI API",
         version=__version__,
         lifespan=lifespan,
         openapi_url="/openapi.json",

@@ -283,7 +283,7 @@ def render_telegram_alert_message(
     prefix = _severity_prefix(alert.severity, locale=locale)
     clean_title = strip_url_like_text(redact_secrets(alert.title, secrets))
     if not clean_title:
-        clean_title = "Faren change alert" if locale == "en" else "Faren değişiklik bildirimi"
+        clean_title = "FarenAI change alert" if locale == "en" else "FarenAI değişiklik bildirimi"
     clean_body = strip_url_like_text(redact_secrets(alert.body, secrets))
 
     lines: list[str] = [f"{prefix} {clean_title}"]
@@ -513,7 +513,9 @@ class TelegramService:
             and self._self_bind_port is not None
             and target.port == self._self_bind_port
         ):
-            raise TelegramDeliveryError("Telegram endpoint cannot target Faren's own loopback port")
+            raise TelegramDeliveryError(
+                "Telegram endpoint cannot target FarenAI's own loopback port"
+            )
         if target.scheme != "https" and not is_allowed_loopback:
             raise TelegramDeliveryError(
                 "Remote Telegram API calls must use https://api.telegram.org"
@@ -640,9 +642,9 @@ class TelegramService:
             locale if locale is not None else await self._db.run(self._resolve_locale_tx)
         )
         text = (
-            "Faren Telegram connection verified."
+            "FarenAI Telegram connection verified."
             if resolved_locale == "en"
-            else "Faren Telegram bağlantısı doğrulandı."
+            else "FarenAI Telegram bağlantısı doğrulandı."
         )
         now = self._now()
         try:

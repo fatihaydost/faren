@@ -244,7 +244,7 @@ class _ScoringAnalystLLM:
                     record_key=self._record_key,
                     priority="medium",
                     score=0.72,
-                    reason="Kayıt listeden kalktı",
+                    reason="Kayıt listeden kaldırıldı",
                 )
             ],
         )

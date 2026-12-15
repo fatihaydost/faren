@@ -265,6 +265,15 @@ def _normalize_text(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).strip().split()).lower()
 
 
+# Typographic and ASCII quotes that pages wrap around quotations and titles; an extractor and
+# the Canary may disagree on whether they belong to the value.
+_WRAPPING_QUOTES = "\"'\u201c\u201d\u201e\u201f\u2018\u2019\u201a\u201b\u00ab\u00bb\u2039\u203a"
+
+
+def _strip_wrapping_quotes(text: str) -> str:
+    return text.strip().strip(_WRAPPING_QUOTES).strip()
+
+
 def _fold_for_date_matching(text: str) -> str:
     """Fold NFC text to lowercase while normalizing Turkish uppercase ``İ`` and ``I`` to ``i``."""
     nfc = unicodedata.normalize("NFC", text)
@@ -641,6 +650,19 @@ def _is_scalar_non_bool(value: Any) -> bool:
     return value is not None and not isinstance(value, (bool, dict, list, set, tuple))
 
 
+_JOINED_LIST_SEPARATOR_RE = re.compile(r"\s*[,;|]\s*")
+
+
+def _is_text_grounded(norm_val: str, index: _DomGroundingIndex) -> bool:
+    if not norm_val:
+        return False
+    if norm_val in index.plain_text_norm:
+        return True
+    if any(norm_val in attr for attr in index.attr_values_norm):
+        return True
+    return any(norm_val in href for href in index.resolved_hrefs_norm)
+
+
 def _is_field_grounded(
     field_def: FieldDef,
     value: Any,
@@ -661,11 +683,14 @@ def _is_field_grounded(
         return False
 
     if field_def.type == "str":
-        if norm_val in index.plain_text_norm:
+        if _is_text_grounded(norm_val, index):
             return True
-        if any(norm_val in attr for attr in index.attr_values_norm):
-            return True
-        return any(norm_val in href for href in index.resolved_hrefs_norm)
+        # Extractors often join repeated elements (tag links, category chips) into one value.
+        # Accept it only when every joined part is itself on the page.
+        parts = [_normalize_text(part) for part in _JOINED_LIST_SEPARATOR_RE.split(raw_str) if part]
+        if len(parts) >= 2 and all(len(part) >= 2 for part in parts):
+            return all(_is_text_grounded(part, index) for part in parts)
+        return False
 
     if field_def.type in {"int", "float"}:
         candidates = _parse_numeric_candidates_from_value(value)
@@ -811,7 +836,9 @@ def _values_match_tolerantly(
     if field_def.type == "str":
         if not _is_scalar_non_bool(canary_val) or not _is_scalar_non_bool(extractor_val):
             return False
-        return _normalize_text(str(canary_val)) == _normalize_text(str(extractor_val))
+        norm_a = _normalize_text(str(canary_val))
+        norm_b = _normalize_text(str(extractor_val))
+        return norm_a == norm_b or _strip_wrapping_quotes(norm_a) == _strip_wrapping_quotes(norm_b)
 
     if field_def.type == "int":
         cand_a = _parse_numeric_candidates_from_value(canary_val)
@@ -902,7 +929,12 @@ def _coerce_key_component_candidates(
         normalized = normalize_key_value(raw_value)
     except ValueError:
         return ()
-    return (normalized,) if normalized else ()
+    if not normalized:
+        return ()
+    unquoted = _strip_wrapping_quotes(normalized)
+    if field_def.type == "str" and unquoted and unquoted != normalized:
+        return (normalized, unquoted)
+    return (normalized,)
 
 
 def _build_canary_canonical_key_candidates(
@@ -1023,6 +1055,12 @@ def _compare_primary_key_mode(
         entry = (ext_idx, ext_key, ext_data)
         ext_by_key.setdefault(ext_key, entry)
         ext_by_lower.setdefault(ext_key.lower(), []).append(entry)
+        unquoted_key = KEY_SEPARATOR.join(
+            _strip_wrapping_quotes(part) for part in ext_key.split(KEY_SEPARATOR)
+        )
+        if unquoted_key != ext_key:
+            ext_by_key.setdefault(unquoted_key, entry)
+            ext_by_lower.setdefault(unquoted_key.lower(), []).append(entry)
         if single_url_key:
             canon = _canonicalize_url(ext_key, base_url=base_url)
             if canon is not None:
@@ -1352,7 +1390,7 @@ def _account_router_error(
 
 def _build_canary_system_prompt() -> str:
     return (
-        "You are Faren's independent DOM verification extractor. Extract structured records "
+        "You are FarenAI's independent DOM verification extractor. Extract structured records "
         "directly from a single cleaned static HTML snapshot.\n"
         'Return ONLY a JSON object of the exact form {"records": [{...}, ...]} with NO extra '
         "top-level keys.\n"

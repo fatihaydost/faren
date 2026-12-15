@@ -1,4 +1,4 @@
-"""Faren backend package."""
+"""FarenAI backend package."""
 
 __version__: str = "0.1.0"
 

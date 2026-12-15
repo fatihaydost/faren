@@ -85,7 +85,7 @@ def build_container_name(run_id: str) -> str:
 
 
 def validate_container_name(container_name: str) -> str:
-    """Validate a Faren sandbox container name (``faren-sb-<run_id>``)."""
+    """Validate a FarenAI sandbox container name (``faren-sb-<run_id>``)."""
     if (
         not isinstance(container_name, str)
         or ".." in container_name

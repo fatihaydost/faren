@@ -2,7 +2,7 @@
 
 Every test in this module is marked ``@pytest.mark.fixture`` and runs the complete real stack:
 - Standalone breakable scholarship fixture uvicorn server (``start_fixture_server``).
-- Real Faren FastAPI + ``_FarenUvicornServer`` bound to a pre-bound ephemeral loopback TCP socket
+- Real FarenAI FastAPI + ``_FarenUvicornServer`` bound to a pre-bound ephemeral loopback TCP socket
   with ``ForbiddenLLM()`` injected to prove zero LLM access in M1a.
 - Real ``httpx.AsyncClient(trust_env=False)`` over loopback TCP (both REST and live SSE).
 - Real SQLite WAL file and real on-disk ``SnapshotStore`` directory.
@@ -61,7 +61,7 @@ _UNSET: object = object()
 
 
 class _NoSignalFarenServer(_FarenUvicornServer):
-    """Faren uvicorn server subclass skipping process-wide signal handlers inside pytest."""
+    """FarenAI uvicorn server subclass skipping process-wide signal handlers inside pytest."""
 
     def install_signal_handlers(self) -> None:
         return None
@@ -69,7 +69,7 @@ class _NoSignalFarenServer(_FarenUvicornServer):
 
 @dataclass(frozen=True, slots=True)
 class FarenServerHandle:
-    """Connection metadata for a running real Faren uvicorn instance."""
+    """Connection metadata for a running real FarenAI uvicorn instance."""
 
     host: str
     port: int
@@ -77,7 +77,7 @@ class FarenServerHandle:
 
     @property
     def write_headers(self) -> dict[str, str]:
-        """Return Origin + JSON Content-Type headers using Faren's actual dynamic bind_port."""
+        """Return Origin + JSON Content-Type headers using FarenAI's actual dynamic bind_port."""
         return {
             "Origin": f"http://{self.host}:{self.port}",
             "Content-Type": "application/json",
@@ -93,7 +93,7 @@ async def start_faren_server(
     heartbeat_interval_s: float = 5.0,
     analyst_llm: Any = _UNSET,
 ) -> AsyncIterator[FarenServerHandle]:
-    """Serve Faren's real FastAPI app on a pre-bound ephemeral loopback TCP socket (C2).
+    """Serve FarenAI's real FastAPI app on a pre-bound ephemeral loopback TCP socket (C2).
 
     Binds ``("127.0.0.1", 0)`` first, passes the OS-assigned ``actual_port`` into
     ``create_app(bind_port=actual_port, llm=ForbiddenLLM(), ...)``, serves via
@@ -141,7 +141,7 @@ async def start_faren_server(
             while True:
                 if serve_task.done():
                     serve_task.result()
-                    raise RuntimeError("Faren uvicorn server exited before becoming healthy")
+                    raise RuntimeError("FarenAI uvicorn server exited before becoming healthy")
                 if server.started:
                     try:
                         resp = await probe.get("/api/health")
@@ -151,7 +151,7 @@ async def start_faren_server(
                         pass
                 if asyncio.get_running_loop().time() > deadline:
                     raise TimeoutError(
-                        f"Timed out waiting for Faren server on {base_url}/api/health"
+                        f"Timed out waiting for FarenAI server on {base_url}/api/health"
                     )
                 await asyncio.sleep(0.02)
 

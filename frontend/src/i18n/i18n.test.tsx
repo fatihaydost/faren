@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -22,6 +23,7 @@ import { AppShell } from "../components/AppShell";
 import { ChangeFeed } from "../components/ChangeFeed";
 import { ExploreCreatePanel } from "../components/ExploreCreatePanel";
 import { ExploreWorkspace } from "../components/ExploreWorkspace";
+import { LanguageSetting } from "../components/LanguageSetting";
 import { RecordsTable } from "../components/RecordsTable";
 import {
   RecordsToolbar,
@@ -72,7 +74,10 @@ const EN_SCHEMA: RecordSchema = {
 };
 
 function collectVisibleCopy(container: HTMLElement): string[] {
-  const chunks: string[] = [container.textContent ?? ""];
+  // The language options name each language in itself ("Türkçe"), by design.
+  const textRoot = container.cloneNode(true) as HTMLElement;
+  textRoot.querySelectorAll("[data-locale-btn]").forEach((node) => node.remove());
+  const chunks: string[] = [textRoot.textContent ?? ""];
   for (const attr of ["aria-label", "placeholder", "title"]) {
     for (const el of container.querySelectorAll(`[${attr}]`)) {
       // Ignore the language switcher's own "Türkçe" / "TR" label.
@@ -365,7 +370,7 @@ describe("locale detection and AppShell live switcher", () => {
     expect(localizeProbationBadge(null, "en")).toBeNull();
   });
 
-  it("switches live between TR and EN in AppShell, updates html lang, and persists to localStorage", () => {
+  it("switches live between TR and EN from the Settings language control, updates the shell and html lang, and persists to localStorage", () => {
     setActiveLocale("tr", { persist: false });
 
     const { container } = render(
@@ -377,7 +382,7 @@ describe("locale detection and AppShell live switcher", () => {
           sseStatus="connected"
           onStartCreate={vi.fn()}
         >
-          <p>Workspace body</p>
+          <LanguageSetting />
         </AppShell>
       </LocaleProvider>,
     );
@@ -395,8 +400,8 @@ describe("locale detection and AppShell live switcher", () => {
     expect(screen.getByText("Live")).toBeInTheDocument();
     assertCleanEnglish(container);
 
-    // Toggle back via mobile button
-    fireEvent.click(container.querySelector('[data-locale-toggle="mobile"]')!);
+    // Toggle back via the same control
+    fireEvent.click(container.querySelector('[data-locale-btn="tr"]')!);
     expect(getActiveLocale()).toBe("tr");
     expect(document.documentElement.lang).toBe("tr");
     expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("tr");
@@ -709,8 +714,11 @@ describe("Core workspace views in English (zero Turkish or jargon leaks)", () =>
       expect(screen.getByText("Henüz izlenen kaynak yok.")).toBeInTheDocument();
     });
 
-    fireEvent.click(container.querySelector('[data-locale-btn="en"]')!);
-
+    // M8: the control itself lives in Settings (covered by LanguageSetting.test.tsx); here the
+    // whole live App must follow an active-locale change without a reload.
+    act(() => {
+      setActiveLocale("en", { persist: false });
+    });
     await waitFor(() => {
       expect(screen.getByText("No monitored sources yet.")).toBeInTheDocument();
     });

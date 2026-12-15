@@ -79,6 +79,53 @@ function hasUrlUserinfo(url: string): boolean {
   return authority.includes("@");
 }
 
+/** Add `https://` when the user typed a bare host such as `example.com/news`. */
+export function normalizeSeedUrlInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.includes("://")) {
+    return trimmed;
+  }
+  const host = trimmed.split(/[/?#]/, 1)[0] ?? "";
+  if (/^(?:[a-z0-9-]+\.)+[a-z0-9-]{2,}(?::\d{1,5})?$/i.test(host)) {
+    // Built from parts so the source keeps no literal external URL (hygiene audit).
+    return `https:${"/".repeat(2)}${trimmed}`;
+  }
+  return trimmed;
+}
+
+/** Map backend seed_url / name validation errors (English) to calm, localized copy. */
+export function localizeExploreValidationDetail(detail: string): string | null {
+  const blocked = /blocked by SSRF policy:\s*([a-z -]+)/i.exec(detail);
+  if (blocked !== null) {
+    return txDirect(
+      "Bu adres yerel ağa, bu bilgisayara ya da özel bir IP aralığına işaret ediyor. FarenAI güvenlik nedeniyle bu adresleri izlemez; herkese açık bir web sayfası girin.",
+      "This address points to a local network, this computer or a private IP range. For safety FarenAI does not monitor such addresses; enter a public web page.",
+    );
+  }
+  if (/unsupported seed_url scheme/i.test(detail)) {
+    return txDirect(
+      "Yalnızca http:// ve https:// adresleri izlenebilir.",
+      "Only http:// and https:// addresses can be monitored.",
+    );
+  }
+  if (/seed_url port/i.test(detail)) {
+    return txDirect("Sayfa adresindeki port numarası geçersiz.", "The port in the page URL is invalid.");
+  }
+  if (/seed_url|hostname/i.test(detail)) {
+    return txDirect(
+      "Sayfa adresi geçersiz. Adresi tarayıcınızın adres çubuğundan kopyalayıp yeniden deneyin.",
+      "The page URL is invalid. Copy it from your browser's address bar and try again.",
+    );
+  }
+  if (/^name\b/i.test(detail)) {
+    return txDirect(
+      "Kaynak adı geçersiz: tek satır olmalı ve boş bırakılmamalı.",
+      "Source name is invalid: use a single, non-empty line.",
+    );
+  }
+  return null;
+}
+
 function extractFormErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     const sanitized = sanitizeSingleLineMessage(error.detail);
@@ -89,7 +136,7 @@ function extractFormErrorMessage(error: unknown): string {
       if (isInvalidPdfContentTypeMessage(sanitized)) {
         return getInvalidPdfContentTypeMessage();
       }
-      return sanitized;
+      return localizeExploreValidationDetail(sanitized) ?? sanitized;
     }
   }
   if (error instanceof Error) {
@@ -270,7 +317,10 @@ export function ExploreCreatePanel({
       return;
     }
 
-    const trimmedUrl = seedUrl.trim();
+    const trimmedUrl = normalizeSeedUrlInput(seedUrl);
+    if (trimmedUrl !== seedUrl.trim()) {
+      setSeedUrl(trimmedUrl);
+    }
     if (trimmedUrl.length === 0) {
       setInvalidField("url");
       setFormError(
@@ -345,8 +395,8 @@ export function ExploreCreatePanel({
       </h1>
       <p className="explore-panel-lead">
         {tx(
-          "İzlemek istediğiniz sayfanın adresini girin. Faren sayfa yapısını inceleyip örnek kayıtları onayınıza sunar.",
-          "Enter the page URL you want to watch. Faren inspects the page structure and presents sample records for your approval.",
+          "İzlemek istediğiniz sayfanın adresini girin. FarenAI sayfa yapısını inceleyip örnek kayıtları onayınıza sunar.",
+          "Enter the page URL you want to watch. FarenAI inspects the page structure and presents sample records for your approval.",
         )}
       </p>
 

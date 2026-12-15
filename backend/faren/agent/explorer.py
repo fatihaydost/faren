@@ -350,7 +350,7 @@ def _build_system_prompt(
             "(e.g. 'Load more', tabs), never form submit/delete/auth buttons."
         )
     return (
-        "You are Faren's bounded Explorer Agent. Inspect a single already-fetched "
+        "You are FarenAI's bounded Explorer Agent. Inspect a single already-fetched "
         f"{fetch_tier} snapshot and author a deterministic Python extractor plus a typed "
         "RecordSchema.\n"
         f"Turn budget: at most {max_turns} total turns for this session (calling `finish` "
@@ -372,6 +372,10 @@ def _build_system_prompt(
         '`type` (`"str"|"int"|"float"|"bool"|"date"|"url"`), '
         "`required` (bool, default true), `track_changes` (bool, default true), "
         "and optional `label` (single-line display label <= 40 chars or null).\n"
+        "- Set `track_changes` to false for volatile counters that move on almost every "
+        "visit (rank or position numbers, vote/score/point/like/view/comment counts, relative "
+        "ages such as `3 hours ago`) unless the user's goal explicitly asks to follow them; "
+        "every tracked field that changes raises a user-facing alert.\n"
         "- `expectations` (extra=forbid, optional object; omit or include only known keys): "
         "`min_records` (int >= 0), `can_be_empty` (bool), `max_drop_ratio` (0..1), "
         "`max_churn_ratio` (0..1), `min_key_overlap` (0..1), `min_fill_rate` (0..1). "
@@ -400,6 +404,9 @@ def _build_system_prompt(
     )
 
 
+_UI_LANGUAGE_NAMES: dict[str, str] = {"tr": "Turkish", "en": "English"}
+
+
 def _build_initial_user_message(
     *,
     seed_url: str,
@@ -412,6 +419,7 @@ def _build_initial_user_message(
     locked_schema: RecordSchema | None,
     locked_record_key: Sequence[str] | None,
     secrets: Sequence[str],
+    ui_locale: str | None = None,
 ) -> str:
     safe_seed_url = escape_untrusted_delimiters(seed_url)
     sections: list[str] = [
@@ -419,6 +427,12 @@ def _build_initial_user_message(
         f"Acquisition tier: {fetch_tier}",
         f"Snapshot documents: {len(bundle.documents)}",
     ]
+    language = _UI_LANGUAGE_NAMES.get(ui_locale or "")
+    if language is not None:
+        sections.append(
+            f"Interface language: {language}. Write every field `label` and the `summary` in "
+            f"{language}; keep field `name` values ASCII identifiers."
+        )
     if goal is not None:
         sections.append(f"User monitoring goal: {goal}")
     if feedback_note is not None:
@@ -1339,6 +1353,7 @@ class ExplorerAgent:
         locked_record_key: Sequence[str] | None = None,
         next_spec_version: int = 1,
         on_progress: Callable[[int, int], Awaitable[None]] | None = None,
+        ui_locale: str | None = None,
     ) -> ExplorerOutcome:
         """Run a bounded exploration session and return ``awaiting_approval`` or ``failed``."""
         _require_non_blank(source_id, "source_id")
@@ -1446,6 +1461,7 @@ class ExplorerAgent:
                         locked_schema=locked_schema,
                         locked_record_key=locked_key_list,
                         secrets=self._secrets,
+                        ui_locale=ui_locale,
                     ),
                 },
             ]

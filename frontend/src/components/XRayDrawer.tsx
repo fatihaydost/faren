@@ -198,6 +198,13 @@ export function XRayDrawer({
   const tabSnapshotsRef = useRef<HTMLButtonElement | null>(null);
 
   const [activeTab, setActiveTab] = useState<XRayTab>("timeline");
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    // Each tab opens at its top instead of the previous tab's scroll offset.
+    if (bodyRef.current !== null) {
+      bodyRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
   const [isEditorDirty, setIsEditorDirty] = useState(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
@@ -633,7 +640,7 @@ export function XRayDrawer({
           </button>
         </div>
 
-        <div className="xray-body">
+        <div className="xray-body" ref={bodyRef}>
           <div
             id="xray-panel-timeline"
             role="tabpanel"

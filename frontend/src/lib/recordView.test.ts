@@ -577,7 +577,7 @@ describe("deriveLatestRunDiffs (C1 latest-run truth rule)", () => {
     }),
   ];
 
-  it("computes exact latest-run highlights and summary counts (1 yeni · 2 değişti · 1 kalktı)", () => {
+  it("computes exact latest-run highlights and summary counts (1 yeni · 2 değişti · 1 kaldırıldı)", () => {
     const diffs = deriveLatestRunDiffs(v2Events, v2Ts);
 
     expect(diffs.isFromLatestRun).toBe(true);
@@ -590,7 +590,7 @@ describe("deriveLatestRunDiffs (C1 latest-run truth rule)", () => {
       total: 4,
     });
     expect(formatLatestRunSummaryTr(diffs.summary)).toBe(
-      "1 yeni · 2 değişti · 1 kalktı",
+      "1 yeni · 2 değişti · 1 kaldırıldı",
     );
     expect(Object.keys(diffs.byRecordKey).sort()).toEqual([
       "ann-chg-1",
@@ -2140,5 +2140,24 @@ describe("M4a Slice 2 self-healing states, repair eligibility, and scoped error 
         /\b(Builtin|LLM|daily|repair|confirmed_drift|repairing|healthy|exploring|snapshot|src_)\b/i,
       );
     }
+  });
+});
+
+
+describe("deriveTableColumns list-like fields", () => {
+  it("does not pick a tags field as the row title", () => {
+    const derived = deriveTableColumns(
+      {
+        fields: [
+          { name: "text", type: "str", required: true, track_changes: true, label: null },
+          { name: "author", type: "str", required: true, track_changes: true, label: null },
+          { name: "tags", type: "str", required: true, track_changes: true, label: null },
+        ],
+      },
+      ["text", "author"],
+      "tr",
+    );
+    expect(derived.titleField).toBeNull();
+    expect(derived.columns.map((column) => column.name)).toEqual(["tags"]);
   });
 });

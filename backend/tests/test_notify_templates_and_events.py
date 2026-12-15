@@ -345,7 +345,7 @@ def test_build_fallback_host_brief_single_source_and_multi_source_and_gone() -> 
     assert gone_item.score == 0.4
     assert gone_item.url == "https://yok.gov.tr/ilan/9"
     assert "SECRET_API_XYZ" not in gone_item.title
-    assert "kalktı" in gone_item.reason.lower()
+    assert "kaldırıldı" in gone_item.reason.lower()
 
 
 def test_build_fallback_host_brief_bulk_summary_without_record_key() -> None:
@@ -372,7 +372,7 @@ def test_build_fallback_host_brief_bulk_summary_without_record_key() -> None:
     assert "Toplu liste güncellendi" in headline
     assert "14 yeni" in headline
     assert "2 değişti" in headline
-    assert "12 kalktı" in headline
+    assert "12 kaldırıldı" in headline
     assert "Dönem Kataloğu" in summary
 
     # Mixed bulk_summary (src_catalog) + record-level new (src_burs) attributes each source cleanly.
@@ -570,8 +570,8 @@ def test_render_web_alert_from_brief_severity_links_dedup_cap_secrets_and_probat
         source_id="src_1",
         source_name="KBU Duyurular",
         run_id="run_3",
-        headline="KBU Duyurular: 1 kalkan kayıt",
-        summary="Bir kayıt listeden kalktı.",
+        headline="KBU Duyurular: 1 kaldırılan kayıt",
+        summary="Bir kayıt listeden kaldırıldı.",
         items=[
             ItemScore(
                 source_id="src_1",
@@ -579,7 +579,7 @@ def test_render_web_alert_from_brief_severity_links_dedup_cap_secrets_and_probat
                 title="Eski Duyuru",
                 priority="low",
                 score=0.4,
-                reason="Kayıt listeden kalktı",
+                reason="Kayıt listeden kaldırıldı",
                 url=None,
             )
         ],

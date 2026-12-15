@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Annotated
 
-from fastapi import APIRouter, Body, HTTPException, Request, Response
+from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 
 from faren.agent.service import (
     ExploreConflictError,
@@ -204,12 +204,16 @@ def create_explore_router() -> APIRouter:
         request: Request,
         body: Annotated[ExploreApproveRequest, Body()] = _EMPTY_APPROVE_REQUEST,
     ) -> ExploreApproveResponse:
-        _ = body
         db = _require_db(request)
         service = _require_explore_service(request)
 
         try:
-            updated_source, updated_session, _saved_spec = await service.approve_session(session_id)
+            updated_source, updated_session, _saved_spec = await service.approve_session(
+                session_id,
+                untracked_fields=body.untracked_fields,
+            )
+        except ExploreValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except ExploreSessionNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ExploreConflictError as exc:
@@ -411,17 +415,24 @@ def create_explore_router() -> APIRouter:
         response_class=Response,
         responses={
             404: {"description": "Source not found."},
-            409: {"description": "Source is already approved, not exploring, or currently busy."},
+            409: {
+                "description": (
+                    "Source is approved and confirm=true was not given, or it is busy, "
+                    "being repaired or being explored."
+                )
+            },
         },
     )
     async def delete_unapproved_source(
         source_id: str,
         request: Request,
+        confirm: Annotated[bool, Query()] = False,
     ) -> Response:
+        """Delete a draft source; an approved one needs ``?confirm=true`` and loses its history."""
         service = _require_explore_service(request)
 
         try:
-            await service.delete_unapproved_source(source_id)
+            await service.delete_source(source_id, allow_approved=confirm)
         except ExploreSessionNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ExploreConflictError as exc:

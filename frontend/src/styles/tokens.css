@@ -151,7 +151,21 @@
   --danger: var(--bi-danger);
   --info: var(--bi-info);
   --nav-active: var(--bi-surface-alt);
-  --sidebar: var(--bi-background);
+  --sidebar: color-mix(in srgb, var(--bi-background) 45%, var(--bi-surface-alt));
+  /* M8 hybrid redesign: radar band, card depth, sidebar selection */
+  --nav-selected: var(--bi-surface);
+  --band-bg: var(--bi-primary-900);
+  --band-bg-deep: #163a34;
+  --band-text: #ffffff;
+  --band-muted: #d4e4e0;
+  --band-faint: #a9c7c0;
+  --band-hair: rgba(255, 255, 255, 0.16);
+  --band-press: rgba(255, 255, 255, 0.08);
+  --band-danger-press: rgba(254, 132, 110, 0.12);
+  --band-dot: var(--bi-primary-300);
+  --band-echo: var(--bi-brand-2);
+  --band-echo-text: #ff9aa5;
+  --shadow-pop: 0 10px 30px color-mix(in srgb, var(--bi-neutral-950) 14%, transparent);
   --status-ok-bg: var(--bi-success-50);
   --banner-warn-bg: var(--bi-warning-50);
   --banner-warn-border: var(--bi-warning-200);
@@ -169,7 +183,7 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --radius-sm: 0.25rem;
   --radius-md: 0.5rem;
-  --radius-lg: 0.625rem;
+  --radius-lg: 0.75rem;
   --radius-pill: 9999px;
 
   /* M0 Compatibility Aliases (mapped to Set A semantic tokens) */
@@ -230,7 +244,20 @@
   --danger: var(--bi-danger);
   --info: var(--bi-info);
   --nav-active: var(--bi-surface);
-  --sidebar: var(--bi-background);
+  --sidebar: color-mix(in srgb, var(--bi-background) 55%, var(--bi-surface));
+  --nav-selected: var(--bi-surface-alt);
+  --band-bg: #12302b;
+  --band-bg-deep: #0e2420;
+  --band-text: #f1f4f3;
+  --band-muted: #b9cdc8;
+  --band-faint: #93b0a9;
+  --band-hair: rgba(255, 255, 255, 0.12);
+  --band-press: rgba(255, 255, 255, 0.07);
+  --band-danger-press: rgba(254, 132, 110, 0.12);
+  --band-dot: var(--bi-primary-400);
+  --band-echo: var(--bi-accent-500);
+  --band-echo-text: #ff9aa5;
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.5);
   --status-ok-bg: var(--bi-success-950);
   --banner-warn-bg: var(--bi-warning-950);
   --banner-warn-border: var(--bi-warning-800);
@@ -297,7 +324,20 @@
     --danger: var(--bi-danger);
     --info: var(--bi-info);
     --nav-active: var(--bi-surface);
-    --sidebar: var(--bi-background);
+    --sidebar: color-mix(in srgb, var(--bi-background) 55%, var(--bi-surface));
+    --nav-selected: var(--bi-surface-alt);
+    --band-bg: #12302b;
+    --band-bg-deep: #0e2420;
+    --band-text: #f1f4f3;
+    --band-muted: #b9cdc8;
+    --band-faint: #93b0a9;
+    --band-hair: rgba(255, 255, 255, 0.12);
+    --band-press: rgba(255, 255, 255, 0.07);
+    --band-danger-press: rgba(254, 132, 110, 0.12);
+    --band-dot: var(--bi-primary-400);
+    --band-echo: var(--bi-accent-500);
+    --band-echo-text: #ff9aa5;
+    --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.5);
     --status-ok-bg: var(--bi-success-950);
     --banner-warn-bg: var(--bi-warning-950);
     --banner-warn-border: var(--bi-warning-800);
