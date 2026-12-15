@@ -261,12 +261,12 @@ describe("Self-hosted fonts and brand assets", () => {
 });
 
 describe("index.html local-only Turkish shell contract", () => {
-  it("sets lang='tr', title 'Faren', color-scheme 'light dark', local favicon, and zero external URLs", async () => {
+  it("sets lang='tr', title 'FarenAI', color-scheme 'light dark', local favicon, and zero external URLs", async () => {
     const { fs, indexHtmlPath } = await loadTestFs();
     const html = fs.readFileSync(indexHtmlPath, "utf8");
 
     expect(html).toMatch(/<html\s+lang="tr"\s*>/i);
-    expect(html).toMatch(/<title>\s*Faren\s*<\/title>/);
+    expect(html).toMatch(/<title>\s*FarenAI\s*<\/title>/);
     expect(html).toMatch(
       /<meta\s+name="color-scheme"\s+content="light dark"\s*\/?>/i,
     );

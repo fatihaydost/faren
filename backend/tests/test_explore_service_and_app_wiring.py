@@ -1239,10 +1239,10 @@ async def test_app_health_pin_source_separate_rundir_lock_and_cli_lock_error(
     )
     async with _lifespan_client(app_a):
         assert (shared_runs / INSTANCE_LOCK_FILENAME).exists()
-        with pytest.raises(InstanceLockError, match="Another Faren instance"):
+        with pytest.raises(InstanceLockError, match="Another FarenAI instance"):
             async with _lifespan_client(app_b):
                 pass
-        with pytest.raises(InstanceLockError, match="Another Faren instance"):
+        with pytest.raises(InstanceLockError, match="Another FarenAI instance"):
             async with _lifespan_client(app_mem_ext):
                 pass
     # Released cleanly after app_a exits.
@@ -1296,7 +1296,7 @@ async def test_app_health_pin_source_separate_rundir_lock_and_cli_lock_error(
         )
         assert demo_rc == 1, f"stderr={demo_err!r}"
         assert "Error:" in demo_err
-        assert "Another Faren instance" in demo_err
+        assert "Another FarenAI instance" in demo_err
         assert "Traceback" not in demo_err
         assert "Traceback" not in demo_out
 
@@ -1309,7 +1309,7 @@ async def test_app_health_pin_source_separate_rundir_lock_and_cli_lock_error(
         )
         assert srv_rc == 1, f"stderr={srv_err!r}"
         assert "Error:" in srv_err
-        assert "Another Faren instance" in srv_err
+        assert "Another FarenAI instance" in srv_err
         assert "Traceback" not in srv_err
         assert "Traceback" not in srv_out
 
@@ -1317,7 +1317,7 @@ async def test_app_health_pin_source_separate_rundir_lock_and_cli_lock_error(
         from faren.__main__ import _FarenUvicornServer
 
         def _raise_lock_on_run(_self: _FarenUvicornServer) -> None:
-            raise InstanceLockError("Another Faren instance is holding the lock")
+            raise InstanceLockError("Another FarenAI instance is holding the lock")
 
         monkeypatch.setattr(_FarenUvicornServer, "run", _raise_lock_on_run)
         capsys.readouterr()
@@ -1325,7 +1325,7 @@ async def test_app_health_pin_source_separate_rundir_lock_and_cli_lock_error(
             cli_main(["--db-path", str(locked_db), "--port", "18404"])
         assert srv_exit.value.code == 1
         captured = capsys.readouterr()
-        assert "Error: Another Faren instance is holding the lock" in captured.err
+        assert "Error: Another FarenAI instance is holding the lock" in captured.err
         assert "Traceback" not in captured.err
 
         # Also test in-process demo main() in a worker thread (own event loop) against real flock!
@@ -1351,7 +1351,7 @@ async def test_app_health_pin_source_separate_rundir_lock_and_cli_lock_error(
         assert demo_code == 1
         demo_captured = capsys.readouterr()
         assert "Error:" in demo_captured.err
-        assert "Another Faren instance" in demo_captured.err
+        assert "Another FarenAI instance" in demo_captured.err
         assert "Traceback" not in demo_captured.err
     finally:
         holder.release()

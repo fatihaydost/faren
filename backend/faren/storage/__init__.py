@@ -1,4 +1,4 @@
-"""Storage layer for Faren (SQLite WAL database, migrations, and transactional repositories)."""
+"""Storage layer for FarenAI (SQLite WAL database, migrations, and transactional repositories)."""
 
 from faren.storage.db import (
     DEFAULT_MIGRATIONS_DIR,

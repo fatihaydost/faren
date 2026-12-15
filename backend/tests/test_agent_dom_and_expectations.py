@@ -447,7 +447,7 @@ def test_clean_html_for_agent_validation_small_cap_and_ignores_base_tag() -> Non
     assert empty.original_chars == 0
 
     tiny = clean_html_for_agent(
-        "<main><p>Hello World From Faren</p></main>",
+        "<main><p>Hello World From FarenAI</p></main>",
         base_url="https://example.org",
         max_chars=5,
     )

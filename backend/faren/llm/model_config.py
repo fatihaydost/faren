@@ -210,7 +210,7 @@ def validate_target_base_url_security(
         if hostname in _LOOPBACK_HOSTS:
             if self_bind_port is not None and effective_port == self_bind_port:
                 raise PaidModelNotAllowedError(
-                    f"Loopback openai_compat target {target.name!r} cannot target Faren's own "
+                    f"Loopback openai_compat target {target.name!r} cannot target FarenAI's own "
                     f"API port ({self_bind_port})",
                     target_name=target.name,
                     provider=target.provider,
@@ -247,7 +247,7 @@ def assert_target_billing_allowed(
     env: Mapping[str, str] | None = None,
     self_bind_port: int | None = None,
 ) -> None:
-    """Enforce Faren's base_url security guard (C1) and ``:free``-only billing guard (B-R1)."""
+    """Enforce FarenAI's base_url security guard (C1) and ``:free``-only billing guard (B-R1)."""
     if target.provider == "fake":
         return
 

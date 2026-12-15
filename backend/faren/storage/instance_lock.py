@@ -1,4 +1,4 @@
-"""Single-instance POSIX file lock for Faren's data directory (M2a m3, M2b m5)."""
+"""Single-instance POSIX file lock for FarenAI's data directory (M2a m3, M2b m5)."""
 
 from __future__ import annotations
 
@@ -12,11 +12,11 @@ INSTANCE_LOCK_FILENAME: str = ".faren.lock"
 
 
 class InstanceLockError(RuntimeError):
-    """Raised when the Faren data directory lock is held by another instance or unsafe."""
+    """Raised when the FarenAI data directory lock is held by another instance or unsafe."""
 
 
 class DataDirInstanceLock:
-    """Non-blocking exclusive ``flock`` guarding a Faren data directory against concurrent runs."""
+    """Non-blocking exclusive ``flock`` guarding a FarenAI data directory from concurrent runs."""
 
     def __init__(self, lock_path: Path) -> None:
         if not isinstance(lock_path, Path):
@@ -70,13 +70,13 @@ class DataDirInstanceLock:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise InstanceLockError(
-                    f"Another Faren instance is already using data directory {parent} "
+                    f"Another FarenAI instance is already using data directory {parent} "
                     f"(lock held on {self._lock_path})"
                 ) from exc
             except OSError as exc:
                 if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
                     raise InstanceLockError(
-                        f"Another Faren instance is already using data directory {parent} "
+                        f"Another FarenAI instance is already using data directory {parent} "
                         f"(lock held on {self._lock_path})"
                     ) from exc
                 raise InstanceLockError(

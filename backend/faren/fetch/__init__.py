@@ -1,4 +1,4 @@
-"""Faren fetch package (SSRF validation, HTTP fetching, and snapshot storage)."""
+"""FarenAI fetch package (SSRF validation, HTTP fetching, and snapshot storage)."""
 
 from __future__ import annotations
 

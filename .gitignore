@@ -37,3 +37,6 @@ docs/brand/**/board.png
 .idea/
 .vscode/
 *.swp
+
+# Local frontend symlink used by extra worktrees
+frontend/node_modules

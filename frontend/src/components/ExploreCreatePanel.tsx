@@ -98,8 +98,8 @@ export function localizeExploreValidationDetail(detail: string): string | null {
   const blocked = /blocked by SSRF policy:\s*([a-z -]+)/i.exec(detail);
   if (blocked !== null) {
     return txDirect(
-      "Bu adres yerel ağa, bu bilgisayara ya da özel bir IP aralığına işaret ediyor. Faren güvenlik nedeniyle bu adresleri izlemez; herkese açık bir web sayfası girin.",
-      "This address points to a local network, this computer or a private IP range. For safety Faren does not monitor such addresses; enter a public web page.",
+      "Bu adres yerel ağa, bu bilgisayara ya da özel bir IP aralığına işaret ediyor. FarenAI güvenlik nedeniyle bu adresleri izlemez; herkese açık bir web sayfası girin.",
+      "This address points to a local network, this computer or a private IP range. For safety FarenAI does not monitor such addresses; enter a public web page.",
     );
   }
   if (/unsupported seed_url scheme/i.test(detail)) {
@@ -395,8 +395,8 @@ export function ExploreCreatePanel({
       </h1>
       <p className="explore-panel-lead">
         {tx(
-          "İzlemek istediğiniz sayfanın adresini girin. Faren sayfa yapısını inceleyip örnek kayıtları onayınıza sunar.",
-          "Enter the page URL you want to watch. Faren inspects the page structure and presents sample records for your approval.",
+          "İzlemek istediğiniz sayfanın adresini girin. FarenAI sayfa yapısını inceleyip örnek kayıtları onayınıza sunar.",
+          "Enter the page URL you want to watch. FarenAI inspects the page structure and presents sample records for your approval.",
         )}
       </p>
 

@@ -1,4 +1,4 @@
-"""Deterministic OpenAPI JSON exporter for Faren's FastAPI contract."""
+"""Deterministic OpenAPI JSON exporter for FarenAI's FastAPI contract."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ DEFAULT_OUTPUT_PATH: Path = Path("frontend/openapi.json")
 
 
 def export_openapi_schema(output_path: Path = DEFAULT_OUTPUT_PATH) -> dict[str, Any]:
-    """Export Faren's OpenAPI schema as sorted UTF-8 JSON without touching SQLite."""
+    """Export FarenAI's OpenAPI schema as sorted UTF-8 JSON without touching SQLite."""
     app = create_app(db_path=None)
     schema = app.openapi()
 
@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for ``python -m faren.api.export_openapi``."""
     parser = argparse.ArgumentParser(
         prog="faren.api.export_openapi",
-        description="Export Faren's deterministic OpenAPI JSON schema without opening SQLite.",
+        description="Export FarenAI's deterministic OpenAPI JSON schema without opening SQLite.",
     )
     parser.add_argument(
         "output_path",
@@ -47,7 +47,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """CLI entrypoint that writes Faren's deterministic OpenAPI schema to disk."""
+    """CLI entrypoint that writes FarenAI's deterministic OpenAPI schema to disk."""
     args = parse_args(argv)
     export_openapi_schema(args.output_path)
 

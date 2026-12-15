@@ -187,7 +187,7 @@ def validate_mcp_endpoint_url_static(
         canonical_ip = str(literal_ip)
         if _is_plain_loopback(literal_ip) and self_bind_port is not None and port == self_bind_port:
             raise ValueError(
-                f"endpoint_url port {port} targets Faren's own loopback port and is blocked"
+                f"endpoint_url port {port} targets FarenAI's own loopback port and is blocked"
             )
         block_reason = classify_ip_blocked(literal_ip)
         if block_reason is not None:

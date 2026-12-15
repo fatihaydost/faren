@@ -576,7 +576,7 @@ async def test_model_configs_api_guards_per_role_fallback_and_hot_reload(
             )
             assert res_exfil.status_code == 422
 
-            # Reject openai_compat targeting Faren's own bind_port (r3 self-SSRF)
+            # Reject openai_compat targeting FarenAI's own bind_port (r3 self-SSRF)
             res_self = await c.put(
                 "/api/model-configs/analyst",
                 headers=LOCAL_ORIGIN_HEADERS,

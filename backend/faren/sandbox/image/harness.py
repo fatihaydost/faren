@@ -454,7 +454,7 @@ def run_harness(in_dir: Path, out_dir: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for the container-only sandbox harness."""
-    parser = argparse.ArgumentParser(description="Faren container extractor harness")
+    parser = argparse.ArgumentParser(description="FarenAI container extractor harness")
     parser.add_argument("--in-dir", type=Path, default=Path("/in"))
     parser.add_argument("--out-dir", type=Path, default=Path("/out"))
     args = parser.parse_args(argv)

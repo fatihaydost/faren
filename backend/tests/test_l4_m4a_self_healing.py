@@ -1,6 +1,6 @@
 """L4 M4a-2 self-healing suites: Health Canary + patch-based Repairer + manual repair/rebaseline.
 
-Every test runs Faren's real stack over real loopback TCP sockets: the breakable scholarship
+Every test runs FarenAI's real stack over real loopback TCP sockets: the breakable scholarship
 fixture server (``start_fixture_server``), real ``Tier1HttpFetcher`` behind a narrow
 ``FetchPolicy(dev_loopback_allow=...)``, real SQLite WAL, real on-disk ``SnapshotStore``, real
 FastAPI + ``LocalhostGuardMiddleware`` (dynamic ``Origin``), the real ``SourceRunOrchestrator``,
@@ -550,12 +550,12 @@ def _make_router(
 
 
 # =============================================================================
-# Loopback Faren server, live SSE collector, REST and DB helpers
+# Loopback FarenAI server, live SSE collector, REST and DB helpers
 # =============================================================================
 
 
 class _NoSignalFarenServer(_FarenUvicornServer):
-    """Faren uvicorn server subclass skipping process-wide signal handlers inside pytest."""
+    """FarenAI uvicorn server subclass skipping process-wide signal handlers inside pytest."""
 
     def install_signal_handlers(self) -> None:
         return None
@@ -588,7 +588,7 @@ async def _start_faren(
     enable_self_healing: bool | None = None,
     docker_bin: str | None = None,
 ) -> AsyncIterator[_FarenHandle]:
-    """Serve Faren's real FastAPI app on a pre-bound ephemeral loopback TCP socket.
+    """Serve FarenAI's real FastAPI app on a pre-bound ephemeral loopback TCP socket.
 
     The Analyst is wired with ``analyst_llm=None`` (host fallback only) so every scripted LLM
     step below belongs to the Health Canary, the probation Canary, or the Repairer.
@@ -634,13 +634,13 @@ async def _start_faren(
             while True:
                 if serve_task.done():
                     serve_task.result()
-                    raise RuntimeError("Faren uvicorn server exited before becoming healthy")
+                    raise RuntimeError("FarenAI uvicorn server exited before becoming healthy")
                 if server.started:
                     with suppress(httpx.HTTPError):
                         if (await probe.get("/api/health")).status_code == 200:
                             break
                 if asyncio.get_running_loop().time() > deadline:
-                    raise TimeoutError(f"Timed out waiting for Faren on {base_url}/api/health")
+                    raise TimeoutError(f"Timed out waiting for FarenAI on {base_url}/api/health")
                 await asyncio.sleep(0.02)
         yield _FarenHandle(host="127.0.0.1", port=actual_port, base_url=base_url, app=app)
     finally:
@@ -959,7 +959,7 @@ def _real_docker_runner(faren: _FarenHandle, expected_image_id: str) -> DockerSa
 
 @dataclass(frozen=True, slots=True)
 class _ServerFactory:
-    """Starts Faren over the same DB/snapshots with a chosen LLM (router or ForbiddenLLM)."""
+    """Starts FarenAI over the same DB/snapshots with a chosen LLM (router or ForbiddenLLM)."""
 
     db_path: Path
     snapshot_dir: Path

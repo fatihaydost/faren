@@ -1,4 +1,4 @@
-"""Shared exception base types for Faren."""
+"""Shared exception base types for FarenAI."""
 
 
 class ModelCorrectableError(Exception):

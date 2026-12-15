@@ -1390,7 +1390,7 @@ def _account_router_error(
 
 def _build_canary_system_prompt() -> str:
     return (
-        "You are Faren's independent DOM verification extractor. Extract structured records "
+        "You are FarenAI's independent DOM verification extractor. Extract structured records "
         "directly from a single cleaned static HTML snapshot.\n"
         'Return ONLY a JSON object of the exact form {"records": [{...}, ...]} with NO extra '
         "top-level keys.\n"

@@ -1,6 +1,6 @@
 """L4 M3 multi-source Radar + change-triggered Analyst suites (fixture twin + real Docker).
 
-Every test runs Faren's real stack over real loopback TCP sockets: a dedicated multi-page
+Every test runs FarenAI's real stack over real loopback TCP sockets: a dedicated multi-page
 pricing/announcements fixture server (uvicorn on a pre-bound loopback socket), real
 ``Tier1HttpFetcher`` behind a narrow ``FetchPolicy(dev_loopback_allow=...)``, real SQLite WAL,
 real on-disk ``SnapshotStore``, real FastAPI + ``LocalhostGuardMiddleware`` (dynamic ``Origin``),
@@ -237,7 +237,9 @@ class M3FixtureSite:
             self.modes[page] = mode
 
     def build_app(self) -> FastAPI:
-        app = FastAPI(title="Faren M3 Pricing/Announcements Fixture", docs_url=None, redoc_url=None)
+        app = FastAPI(
+            title="FarenAI M3 Pricing/Announcements Fixture", docs_url=None, redoc_url=None
+        )
 
         @app.get("/_fixture/health")
         async def health() -> dict[str, str]:
@@ -262,7 +264,7 @@ class M3FixtureSite:
 
 
 # =============================================================================
-# Loopback server plumbing (fixture + real Faren)
+# Loopback server plumbing (fixture + real FarenAI)
 # =============================================================================
 
 

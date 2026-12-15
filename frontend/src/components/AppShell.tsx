@@ -712,7 +712,7 @@ export function AppShell({
               />
               <img
                 src="/brand/logo-light.svg"
-                alt="Faren"
+                alt="FarenAI"
                 width={103}
                 height={26}
               />
@@ -949,7 +949,7 @@ export function AppShell({
               <img
                 className="sym"
                 src="/brand/symbol-light.svg"
-                alt="Faren"
+                alt="FarenAI"
                 width={33}
                 height={24}
               />

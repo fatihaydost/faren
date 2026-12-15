@@ -568,7 +568,7 @@ def _build_analyst_system_prompt(
     resolved_locale = _validate_locale(locale)
     if resolved_locale == "en":
         base_prompt = (
-            "You are Faren's read-only Change Analyst. You have ZERO write "
+            "You are FarenAI's read-only Change Analyst. You have ZERO write "
             "tools and produce a concise, calm English (en-US) executive summary of confirmed "
             "web changes.\n"
             "Return ONLY a single JSON object matching this exact structure (no extra keys):\n"
@@ -611,7 +611,7 @@ def _build_analyst_system_prompt(
             "changes genuinely warrant user-approved follow-up."
         )
     base_prompt = (
-        "You are Faren's read-only Change Analyst (Değişiklik Analisti). You have ZERO write "
+        "You are FarenAI's read-only Change Analyst (Değişiklik Analisti). You have ZERO write "
         "tools and produce a concise, calm Turkish (tr-TR) executive summary of confirmed web "
         "changes.\n"
         "Return ONLY a single JSON object matching this exact structure (no extra keys):\n"

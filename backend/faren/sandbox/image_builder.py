@@ -50,7 +50,7 @@ DEFAULT_DOCKER_INSPECT_TIMEOUT_S: float = 10.0
 
 
 class SandboxImageBuildError(RuntimeError):
-    """Raised when building or inspecting the local Faren sandbox image fails."""
+    """Raised when building or inspecting the local FarenAI sandbox image fails."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,7 +356,7 @@ def build_sandbox_image(
     build_timeout_s: float = DEFAULT_DOCKER_BUILD_TIMEOUT_S,
     inspect_timeout_s: float = DEFAULT_DOCKER_INSPECT_TIMEOUT_S,
 ) -> BuiltSandboxImage:
-    """Build the locked-inputs Faren sandbox image and return its tag and verified Image ID."""
+    """Build the locked-inputs FarenAI sandbox image and return its tag and verified Image ID."""
     dockerfile_path = SANDBOX_IMAGE_DIR / "Dockerfile"
     if not dockerfile_path.is_file():
         raise SandboxImageBuildError(f"Missing sandbox Dockerfile at {dockerfile_path}")

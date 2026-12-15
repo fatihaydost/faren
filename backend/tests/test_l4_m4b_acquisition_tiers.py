@@ -1,6 +1,6 @@
 """L4 M4b acquisition-tiers E2E suites (PDF, Browser SPA + XHR, XHR Promotion, Static->SPA).
 
-Every test runs Faren's real stack over real loopback TCP sockets against ``start_fixture_server``:
+Every test runs FarenAI's real stack over loopback TCP sockets against ``start_fixture_server``:
 - ``@pytest.mark.fixture`` (CI ``Backend``): non-Docker L4 twin using ``LocalTestRunner`` and a
   deterministic fake browser fetcher covering PDF auto-upgrade, SPA XHR diffing, and static->SPA
   self-healing.

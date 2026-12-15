@@ -227,7 +227,7 @@ describe("AppShell", () => {
     expect(sidebarDarkSource).toHaveAttribute("media", "(prefers-color-scheme: dark)");
     expect(sidebarDarkSource).toHaveAttribute("srcset", "/brand/logo-dark.svg");
     expect(sidebarImg).toHaveAttribute("src", "/brand/logo-light.svg");
-    expect(sidebarImg).toHaveAttribute("alt", "Faren");
+    expect(sidebarImg).toHaveAttribute("alt", "FarenAI");
     expect(sidebarImg).toHaveAttribute("width", "103");
     expect(sidebarImg).toHaveAttribute("height", "26");
 
@@ -240,7 +240,7 @@ describe("AppShell", () => {
     expect(mobileDarkSource).toHaveAttribute("media", "(prefers-color-scheme: dark)");
     expect(mobileDarkSource).toHaveAttribute("srcset", "/brand/symbol-dark.svg");
     expect(mobileImg).toHaveAttribute("src", "/brand/symbol-light.svg");
-    expect(mobileImg).toHaveAttribute("alt", "Faren");
+    expect(mobileImg).toHaveAttribute("alt", "FarenAI");
     expect(mobileImg).toHaveAttribute("width", "33");
     expect(mobileImg).toHaveAttribute("height", "24");
 

@@ -350,7 +350,7 @@ def _build_system_prompt(
             "(e.g. 'Load more', tabs), never form submit/delete/auth buttons."
         )
     return (
-        "You are Faren's bounded Explorer Agent. Inspect a single already-fetched "
+        "You are FarenAI's bounded Explorer Agent. Inspect a single already-fetched "
         f"{fetch_tier} snapshot and author a deterministic Python extractor plus a typed "
         "RecordSchema.\n"
         f"Turn budget: at most {max_turns} total turns for this session (calling `finish` "

@@ -231,7 +231,7 @@ function renderOperationalHealthBanner(
             <p>
               {locale === "en" ? (
                 <>
-                  <strong>Automatically repairing extractor…</strong> Faren is
+                  <strong>Automatically repairing extractor…</strong> FarenAI is
                   patching the extractor for the updated layout and testing it
                   in an isolated sandbox (
                   <span className="num">
@@ -241,7 +241,7 @@ function renderOperationalHealthBanner(
                 </>
               ) : (
                 <>
-                  <strong>Çıkarıcı otomatik onarılıyor…</strong> Faren güncel
+                  <strong>Çıkarıcı otomatik onarılıyor…</strong> FarenAI güncel
                   sayfa yapısına uygun yama üretip yalıtılmış ortamda test ediyor
                   (
                   <span className="num">

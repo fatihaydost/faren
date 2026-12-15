@@ -301,7 +301,7 @@ def _build_repair_system_prompt(attempt_number: int) -> str:
         "semantics."
     )
     return (
-        "You are Faren's bounded Repairer Agent. Your ONLY job is to repair a broken Python "
+        "You are FarenAI's bounded Repairer Agent. Your ONLY job is to repair a broken Python "
         "extractor `def extract(reader, log) -> list[dict]` so it cleanly extracts records from "
         "the updated webpage snapshot while strictly preserving the locked RecordSchema and "
         "record_key.\n"

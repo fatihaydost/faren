@@ -1077,7 +1077,7 @@ export function McpServersTab({
 
                               <div className="mcp-tool-policy-col">
                                 <label htmlFor={policySelectId}>
-                                  {tx("Faren politikası", "Faren policy")}
+                                  {tx("FarenAI politikası", "FarenAI policy")}
                                 </label>
                                 <select
                                   id={policySelectId}

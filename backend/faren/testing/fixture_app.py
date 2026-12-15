@@ -1,7 +1,7 @@
 """Standalone deterministic, breakable scholarship fixture FastAPI server (L4 target).
 
 This module is strictly segregated under ``faren.testing`` and is NEVER mounted
-into Faren's production API. It provides:
+into FarenAI's production API. It provides:
 
 - Pure ``render_fixture_html(mode)`` for socket-free L1 extractor tests.
 - ``create_fixture_app(...)`` for in-process ASGI tests and ``faren demo``.
@@ -620,7 +620,7 @@ def create_fixture_app(
     validated_mode = _validate_fixture_mode(initial_mode)
     validated_delay = _validate_timeout_delay(timeout_delay_s)
 
-    app = FastAPI(title="Faren Scholarship Fixture", docs_url=None, redoc_url=None)
+    app = FastAPI(title="FarenAI Scholarship Fixture", docs_url=None, redoc_url=None)
     app.state.fixture_mode = validated_mode
     app.state.timeout_delay_s = validated_delay
     app.state.shutdown_event = None
@@ -830,7 +830,7 @@ async def start_ssrf_trap_server(
     validated_port = _validate_bind_port(port)
     hits: list[str] = []
 
-    trap_app = FastAPI(title="Faren SSRF Trap", docs_url=None, redoc_url=None)
+    trap_app = FastAPI(title="FarenAI SSRF Trap", docs_url=None, redoc_url=None)
 
     @trap_app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "DELETE", "HEAD"])
     async def trap_any(full_path: str, request: Request) -> Response:

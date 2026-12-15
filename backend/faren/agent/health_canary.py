@@ -333,7 +333,7 @@ def _account_failed_call(
 
 def _build_system_prompt() -> str:
     return (
-        "You are Faren's Health Canary. A previously healthy extractor returned few or zero "
+        "You are FarenAI's Health Canary. A previously healthy extractor returned few or zero "
         "records from a web page. Decide from a single cleaned static HTML snapshot whether "
         "the page currently lists items matching the provided RecordSchema.\n"
         'Return ONLY a JSON object of the exact form {"items_present": <bool>, '

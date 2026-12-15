@@ -181,7 +181,7 @@ def extract_fixture_announcements(
 
 
 def create_default_builtin_registry() -> BuiltinExtractorRegistry:
-    """Return a fresh ``BuiltinExtractorRegistry`` populated with Faren's built-in extractors."""
+    """Return a fresh ``BuiltinExtractorRegistry`` populated with FarenAI's built-in extractors."""
     from faren.sandbox.builtin_runner import BuiltinExtractorRegistry as RuntimeRegistry
 
     return RuntimeRegistry(

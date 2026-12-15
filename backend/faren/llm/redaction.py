@@ -1,4 +1,4 @@
-"""Secret redaction utilities and handler/log-record-factory filters for Faren LLM calls (b1)."""
+"""Secret redaction utilities and handler/log-record-factory filters for FarenAI LLM calls (b1)."""
 
 from __future__ import annotations
 

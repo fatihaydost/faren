@@ -19,7 +19,7 @@ _ALLOWED_DNS_HOST_CHARS: frozenset[str] = frozenset("abcdefghijklmnopqrstuvwxyz0
 
 
 class SSRFBlockedError(Exception):
-    """Raised when a URL or resolved IP address is denied by Faren's SSRF policy."""
+    """Raised when a URL or resolved IP address is denied by FarenAI's SSRF policy."""
 
     def __init__(self, url: str, reason: str) -> None:
         self.url = url
@@ -228,7 +228,7 @@ def parse_dev_loopback_origins(
             )
         if self_api_port is not None and port == self_api_port:
             raise ValueError(
-                f"Dev loopback origin {entry!r} matches Faren self API port {self_api_port}"
+                f"Dev loopback origin {entry!r} matches FarenAI self API port {self_api_port}"
             )
 
         canonical = (str(ip_obj), port)

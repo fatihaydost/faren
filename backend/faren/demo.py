@@ -244,9 +244,9 @@ def format_demo_instructions(
     modes_block = "\n\n".join(mode_lines)
     return (
         "\n"
-        "Faren Demo is running\n"
+        "FarenAI Demo is running\n"
         "=====================\n"
-        f"  Faren API:    {api_base_url} (health: {api_base_url}/api/health)\n"
+        f"  FarenAI API:    {api_base_url} (health: {api_base_url}/api/health)\n"
         f"  SSE stream:   {api_base_url}/api/events\n"
         f"  Fixture app:  {fixture_base_url}/announcements\n"
         f"  Fixture mode: {fixture_base_url}/_fixture/mode\n"
@@ -273,7 +273,7 @@ def format_demo_instructions(
 
 
 class _SharedSignalFarenServer(_FarenUvicornServer):
-    """Faren uvicorn server whose signal handling is coordinated with the fixture server."""
+    """FarenAI uvicorn server whose signal handling is coordinated with the fixture server."""
 
     def __init__(self, config: uvicorn.Config, *, started_event: asyncio.Event) -> None:
         super().__init__(config)
@@ -298,7 +298,7 @@ class _SharedSignalFarenServer(_FarenUvicornServer):
 
 
 class _SharedSignalFixtureServer(uvicorn.Server):
-    """Standalone fixture uvicorn server coordinated with Faren's shutdown signals."""
+    """Standalone fixture uvicorn server coordinated with FarenAI's shutdown signals."""
 
     def __init__(self, config: uvicorn.Config, *, started_event: asyncio.Event) -> None:
         super().__init__(config)
@@ -359,7 +359,7 @@ async def serve_demo(
     fixture_sockets: list[socket.socket] | None = None,
     on_ready: Callable[[_FarenUvicornServer, uvicorn.Server], None] | None = None,
 ) -> None:
-    """Seed the demo database and run Faren API + scholarship fixture servers concurrently."""
+    """Seed the demo database and run FarenAI API + scholarship fixture servers concurrently."""
     normalized_host = validate_bind_host(host)
     valid_port = _validate_port(port, label="port")
     valid_fixture_port = _validate_port(fixture_port, label="fixture_port")
@@ -510,7 +510,7 @@ def run_demo(
     db_path: Path | None = None,
     heartbeat_interval_s: float = DEFAULT_HEARTBEAT_INTERVAL_S,
 ) -> None:
-    """Synchronously launch the seeded M1 demo (Faren API + scholarship fixture server)."""
+    """Synchronously launch the seeded M1 demo (FarenAI API + scholarship fixture server)."""
     asyncio.run(
         serve_demo(
             host=host,
