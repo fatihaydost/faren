@@ -39,7 +39,7 @@ This walkthrough exercises the full Faren v1.0 loop locally against the built-in
    npm install
    npm run dev
    ```
-   Open `http://127.0.0.1:5173`. Toggle **`TR | EN`** in the topbar at any time to switch both the UI and server-generated briefings live.
+   Open `http://127.0.0.1:5173`. Pick **Türkçe / English** under **Settings → Interface language** at any time to switch both the UI and server-generated briefings live.
 
 ---
 

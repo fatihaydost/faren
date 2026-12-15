@@ -39,7 +39,7 @@ Group related sources under one Radar, run scheduled or manual checks, and read 
 ![Academic Funding Radar band with its status sentence above linked sources and the consolidated summary](docs/screenshots/radar-briefs-en-light.png)
 
 ### Self-Healing Verification & Native Bilingual UI (`TR | EN`)
-Switch between **Turkish (`TR`)** and **English (`EN`)** live from the topbar (desktop) or header bar (mobile), via `?lang=tr|en`, or automatically from browser language. Below: a source automatically repaired to `v2` while awaiting post-repair verification (`Doğrulama 1/2`), keeping its last healthy records visible as stale until the first live check completes.
+Switch between **Turkish (`TR`)** and **English (`EN`)** live under **Settings → Interface language**, via `?lang=tr|en`, or automatically from browser language. Below: a source automatically repaired to `v2` while awaiting post-repair verification (`Doğrulama 1/2`), keeping its last healthy records visible as stale until the first live check completes.
 
 ![Turkish interface showing post-repair self-healing verification v2 and TR/EN switcher](docs/screenshots/self-healing-tr-light.png)
 
@@ -79,7 +79,7 @@ Vote `👍 / 👎` on change summaries in the web UI or straight from Telegram i
 ![Settings Preferences tab displaying Telegram alert status alongside deterministic mute and boost rules](docs/screenshots/settings-preferences-telegram-en-light.png)
 
 ### Responsive Mobile Cards
-Every view adapts cleanly to `360px` viewports with `>= 44px` touch targets, zero horizontal overflow, and a one-tap language switch.
+Every view adapts cleanly to `360px` viewports with `>= 44px` touch targets, zero horizontal overflow, and the language choice one tap away in Settings.
 
 <p align="center">
   <img alt="Faren mobile responsive view at 360px width" src="docs/screenshots/mobile-live-table-en.png" width="360" />
