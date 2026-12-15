@@ -59,6 +59,7 @@ import {
   type Locale,
 } from "./i18n";
 import { formatCount, sanitizeSingleLine } from "./lib/format";
+import { formatRouteHash, parseRouteHash, readInitialRoute } from "./lib/route";
 import {
   deriveLatestRunDiffs,
   deriveSourceOperationalState,
@@ -112,6 +113,7 @@ function hasExplicitClientLocale(): boolean {
 
 function AppContent({ now, ...monitorOptions }: AppProps) {
   const { locale } = useLocale();
+  const [initialRoute] = useState(readInitialRoute);
   const sseEventHandlerRef = useRef<((event: SSEEvent) => void) | null>(null);
   const sseReconnectHandlerRef = useRef<(() => void) | null>(null);
   const externalOnSseEvent = monitorOptions.onSseEvent;
@@ -222,6 +224,7 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
     clearRunNotice,
   } = useSourceMonitor({
     ...monitorOptions,
+    initialSourceId: monitorOptions.initialSourceId ?? initialRoute?.sourceId ?? null,
     onSseEvent: handleForwardSseEvent,
     onSseReconnect: handleForwardSseReconnect,
   });
@@ -278,6 +281,7 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
     clearFeedbackError,
   } = useRadarsAndAlerts({
     activeSourceId: selectedSourceId,
+    initialRadarId: initialRoute?.radarId ?? null,
     onSourceScheduleUpdated: handleRefreshSourcesAfterM3Mutation,
     onRadarMembershipChanged: handleRefreshSourcesAfterM3Mutation,
   });
@@ -289,7 +293,9 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
     setActionsRefreshSeq((seq) => seq + 1);
   };
 
-  const [activeView, setActiveView] = useState<ActiveView>("source");
+  const [activeView, setActiveView] = useState<ActiveView>(
+    initialRoute?.view ?? "source",
+  );
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("records");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<RecordsFilterMode>("all");
@@ -501,6 +507,83 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
     [clearFeedbackError, selectRadar, selectedRadarId, refreshRadarDetail],
   );
 
+  // Keep the address bar in step with the visible view (bookmarks, reload, Back/Forward).
+  const routeHash = formatRouteHash({
+    view: effectiveView,
+    sourceId: selectedSourceId,
+    radarId: selectedRadarId,
+  });
+  const hasSyncedRouteRef = useRef(false);
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const isInitialSync = !hasSyncedRouteRef.current;
+    if (effectiveView === "source" && selectedSourceId === null && isInitialSync) {
+      // Sources are still loading; keep whatever hash the page was opened with.
+      return;
+    }
+    hasSyncedRouteRef.current = true;
+    if (window.location.hash === routeHash) {
+      return;
+    }
+    const target =
+      routeHash.length > 0
+        ? routeHash
+        : `${window.location.pathname}${window.location.search}`;
+    if (isInitialSync) {
+      window.history.replaceState(window.history.state, "", target);
+    } else {
+      window.history.pushState(null, "", target);
+    }
+  }, [routeHash, effectiveView, selectedSourceId]);
+
+  const handleSelectSourceRef = useRef(handleSelectSource);
+  handleSelectSourceRef.current = handleSelectSource;
+  const handleSelectRadarRef = useRef(handleSelectRadar);
+  handleSelectRadarRef.current = handleSelectRadar;
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const applyLocationRoute = (): void => {
+      const route = parseRouteHash(window.location.hash);
+      setIsXRayOpen(false);
+      if (route === null) {
+        setActiveView("source");
+        return;
+      }
+      if (route.view === "source" && route.sourceId !== null) {
+        handleSelectSourceRef.current(route.sourceId);
+        return;
+      }
+      if (route.view === "radar" && route.radarId !== null) {
+        handleSelectRadarRef.current(route.radarId);
+        return;
+      }
+      setActiveView(route.view);
+    };
+    window.addEventListener("popstate", applyLocationRoute);
+    return () => window.removeEventListener("popstate", applyLocationRoute);
+  }, []);
+
+  // A new page starts at the top instead of inheriting the previous page's scroll offset.
+  const scrollKey = `${effectiveView}|${selectedSourceId ?? ""}|${selectedRadarId ?? ""}`;
+  const prevScrollKeyRef = useRef(scrollKey);
+  useEffect(() => {
+    if (prevScrollKeyRef.current === scrollKey) {
+      return;
+    }
+    prevScrollKeyRef.current = scrollKey;
+    if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+      try {
+        window.scrollTo({ top: 0, left: 0 });
+      } catch {
+        // jsdom and very old engines: ignore.
+      }
+    }
+  }, [scrollKey]);
+
   const handleOpenCreateRadar = useCallback((): void => {
     returnViewRef.current =
       effectiveView === "radar" && selectedRadarId !== null
@@ -588,7 +671,8 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
   );
 
   const handleApproveSession = useCallback(
-    (sessionId: string) => approveSession(sessionId),
+    (sessionId: string, untrackedFields?: readonly string[]) =>
+      approveSession(sessionId, untrackedFields),
     [approveSession],
   );
 

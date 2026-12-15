@@ -1676,8 +1676,14 @@ export interface components {
         /**
          * ExploreApproveRequest
          * @description Request payload for ``POST /api/explore-sessions/{session_id}/approve`` (accepts ``{}``).
+         *
+         *     ``untracked_fields`` lists proposed schema fields whose value changes should NOT raise
+         *     change events (for example vote counts or ranks). It is applied before the schema is locked.
          */
-        ExploreApproveRequest: Record<string, never>;
+        ExploreApproveRequest: {
+            /** Untracked Fields */
+            untracked_fields?: string[] | null;
+        };
         /**
          * ExploreApproveResponse
          * @description Response payload returned by ``POST /api/explore-sessions/{session_id}/approve``.

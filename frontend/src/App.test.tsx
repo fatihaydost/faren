@@ -1145,6 +1145,64 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("App hash routing", () => {
+  it("opens the view named in the address, mirrors navigation into it and follows Back", async () => {
+    createMockBackend(buildStandardV2Fixture());
+    window.history.replaceState(null, "", "/#/settings");
+
+    render(<App invalidationDebounceMs={0} now={FIXED_NOW} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Ayarlar" }),
+      ).toBeInTheDocument();
+    });
+    expect(window.location.hash).toBe("#/settings");
+
+    const sourceButtons = await screen.findAllByRole("button", {
+      name: /Burs duyuruları/,
+    });
+    fireEvent.click(sourceButtons[0] as HTMLElement);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+    });
+    expect(window.location.hash).toBe("#/sources/src_burs");
+
+    act(() => {
+      window.history.back();
+    });
+    await waitFor(() => {
+      expect(window.location.hash).toBe("#/settings");
+    });
+    act(() => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Ayarlar" }),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("falls back to the first source when the address names an unknown source", async () => {
+    createMockBackend(buildStandardV2Fixture());
+    window.history.replaceState(null, "", "/#/sources/src_missing");
+
+    render(<App invalidationDebounceMs={0} now={FIXED_NOW} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
+      ).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(window.location.hash).toBe("#/sources/src_burs");
+    });
+  });
+});
+
 describe("App M1b integration", () => {
   it("hydrates from REST, renders Set A live table, inline diffs, clickable summary, and zero theme toggle", async () => {
     const harness = createMockBackend(buildStandardV2Fixture());
@@ -1208,7 +1266,7 @@ describe("App M1b integration", () => {
 
     // Toolbar summary shows latest-run counts
     const summaryButton = screen.getByRole("button", {
-      name: /Son kontrolde: 1 yeni · 1 değişti · 1 kalktı/,
+      name: /Son kontrolde: 1 yeni · 1 değişti · 1 kaldırıldı/,
     });
     expect(summaryButton).toBeInTheDocument();
 
@@ -1260,7 +1318,7 @@ describe("App M1b integration", () => {
     // Clicking toolbar summary jumps straight to Değişiklikler tab and transfers focus cleanly
     fireEvent.click(
       screen.getByRole("button", {
-        name: /Son kontrolde: 1 yeni · 1 değişti · 1 kalktı/,
+        name: /Son kontrolde: 1 yeni · 1 değişti · 1 kaldırıldı/,
       }),
     );
 
@@ -1392,8 +1450,8 @@ describe("App M1b integration", () => {
       within(screen.getByRole("table")).queryByText("Lisansüstü Robotik Bursu"),
     ).not.toBeInTheDocument();
 
-    // Segmented filter to Kalkanlar + search produces filtered empty state with clear button
-    fireEvent.click(screen.getByRole("button", { name: /Kalkanlar/ }));
+    // Segmented filter to Kaldırılanlar + search produces filtered empty state with clear button
+    fireEvent.click(screen.getByRole("button", { name: /Kaldırılanlar/ }));
     expect(
       screen.getByText("Aramanızla eşleşen kayıt yok."),
     ).toBeInTheDocument();
@@ -3121,7 +3179,7 @@ describe("App M2c Explore & Graduation integration", () => {
     await waitFor(() => {
       expect(
         screen.getByRole("button", {
-          name: /Son kontrolde: 30 yeni · 25 değişti · 10 kalktı/,
+          name: /Son kontrolde: 30 yeni · 25 değişti · 10 kaldırıldı/,
         }),
       ).toBeInTheDocument();
     });
@@ -4111,7 +4169,7 @@ describe("App M4a Slice 1 manual rebaseline integration (C9, m8)", () => {
     expect(
       container.querySelector('[data-rebaseline-confirm="true"]'),
     ).toHaveTextContent(
-      "Eski kayıtlar arşivlenir (Kalkanlar filtresi altında görünmeye devam eder) ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez.",
+      "Eski kayıtlar arşivlenir (Kaldırılanlar filtresi altında görünmeye devam eder) ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez.",
     );
 
     // Switch to src_other_drift -> confirmation MUST reset synchronously (no leak)

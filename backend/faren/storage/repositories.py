@@ -106,7 +106,9 @@ DEFAULT_STALE_EXPLORE_FAILURE_REASON: str = (
 )
 
 _CHANGE_EVENT_CURSOR_VERSION: int = 1
-_RECORD_CURSOR_VERSION: int = 2
+_RECORD_CURSOR_VERSION: int = 3
+RECORD_POSITION_UNKNOWN: int = 2147483647
+"""Stored ``records.position`` for rows whose page order is not known yet (sorted last)."""
 _RADAR_BRIEF_CURSOR_VERSION: int = 1
 _ALERT_CURSOR_VERSION: int = 1
 _RUN_EVENT_CURSOR_VERSION: int = 1
@@ -269,28 +271,45 @@ def _decode_cursor_payload(cursor: str, *, expected_version: int) -> dict[str, A
     return cast(dict[str, Any], parsed)
 
 
-def encode_record_cursor(record_key: str, *, status: RecordStatus = "active") -> str:
-    """Encode an opaque v2 base64url cursor for ``RecordRepository.list_paginated``."""
+def encode_record_cursor(
+    record_key: str,
+    *,
+    status: RecordStatus = "active",
+    position: int | None = None,
+) -> str:
+    """Encode an opaque v3 base64url cursor for ``RecordRepository.list_paginated``."""
     _require_non_blank(record_key, "record_key")
     if status not in ("active", "gone"):
         raise ValueError(f"Invalid record status for cursor: {status!r}")
+    resolved_position = RECORD_POSITION_UNKNOWN if position is None else position
+    if isinstance(resolved_position, bool) or resolved_position < 0:
+        raise ValueError(f"Invalid record position for cursor: {resolved_position!r}")
     return _encode_cursor_payload(
-        {"v": _RECORD_CURSOR_VERSION, "t": "records", "s": status, "k": record_key}
+        {
+            "v": _RECORD_CURSOR_VERSION,
+            "t": "records",
+            "s": status,
+            "p": resolved_position,
+            "k": record_key,
+        }
     )
 
 
-def decode_record_cursor(cursor: str) -> tuple[RecordStatus, str]:
-    """Decode and validate an opaque v2 ``records`` cursor into ``(status, record_key)``."""
+def decode_record_cursor(cursor: str) -> tuple[RecordStatus, int, str]:
+    """Decode an opaque v3 ``records`` cursor into ``(status, position, record_key)``."""
     payload = _decode_cursor_payload(cursor, expected_version=_RECORD_CURSOR_VERSION)
-    if set(payload.keys()) != {"v", "t", "s", "k"} or payload.get("t") != "records":
+    if set(payload.keys()) != {"v", "t", "s", "p", "k"} or payload.get("t") != "records":
         raise InvalidCursorError("Cursor is not a valid records pagination cursor")
     status = payload.get("s")
     if status not in ("active", "gone"):
         raise InvalidCursorError("Records cursor status must be 'active' or 'gone'")
+    position = payload.get("p")
+    if not isinstance(position, int) or isinstance(position, bool) or position < 0:
+        raise InvalidCursorError("Records cursor position must be a non-negative integer")
     record_key = payload.get("k")
     if not isinstance(record_key, str) or not record_key.strip():
         raise InvalidCursorError("Records cursor key must be a non-blank string")
-    return cast(RecordStatus, status), record_key
+    return cast(RecordStatus, status), position, record_key
 
 
 def encode_change_event_cursor(*, created_at: datetime, event_id: str) -> str:
@@ -1143,7 +1162,17 @@ def _row_to_record(row: sqlite3.Row) -> Record:
         status=cast(RecordStatus, str(row["status"])),
         first_seen=parse_sqlite_utc(str(row["first_seen"])),
         last_seen=parse_sqlite_utc(str(row["last_seen"])),
+        position=_row_record_position(row),
     )
+
+
+def _row_record_position(row: sqlite3.Row) -> int | None:
+    if "position" not in row.keys():
+        return None
+    raw = row["position"]
+    if raw is None or int(raw) == RECORD_POSITION_UNKNOWN:
+        return None
+    return int(raw)
 
 
 def _row_to_change_event(row: sqlite3.Row) -> ChangeEvent:
@@ -2069,6 +2098,10 @@ class SnapshotRepository:
         return deleted
 
 
+def _record_position_param(record: Record) -> int:
+    return RECORD_POSITION_UNKNOWN if record.position is None else record.position
+
+
 class RecordRepository:
     """Transactional CRUD and cursor-paginated query repository for the ``records`` table."""
 
@@ -2077,8 +2110,10 @@ class RecordRepository:
         """Insert a single record strictly; raises ``IntegrityError`` on duplicate key."""
         conn.execute(
             """
-            INSERT INTO records (source_id, record_key, data_json, status, first_seen, last_seen)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO records (
+                source_id, record_key, data_json, status, first_seen, last_seen, position
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 source_id,
@@ -2087,6 +2122,7 @@ class RecordRepository:
                 record.status,
                 format_sqlite_utc(record.first_seen),
                 format_sqlite_utc(record.last_seen),
+                _record_position_param(record),
             ),
         )
         return record
@@ -2108,16 +2144,23 @@ class RecordRepository:
                 record.status,
                 format_sqlite_utc(record.first_seen),
                 format_sqlite_utc(record.last_seen),
+                _record_position_param(record),
             )
             for record in records
         ]
         conn.executemany(
             """
-            INSERT INTO records (source_id, record_key, data_json, status, first_seen, last_seen)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO records (
+                source_id, record_key, data_json, status, first_seen, last_seen, position
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source_id, record_key) DO UPDATE SET
                 data_json = excluded.data_json,
                 status = excluded.status,
+                position = CASE
+                    WHEN excluded.position = 2147483647 THEN records.position
+                    ELSE excluded.position
+                END,
                 first_seen = CASE
                     WHEN records.first_seen <= excluded.first_seen THEN records.first_seen
                     ELSE excluded.first_seen
@@ -2133,7 +2176,7 @@ class RecordRepository:
         """Return a single record for ``(source_id, record_key)``, or ``None`` if absent."""
         row = conn.execute(
             """
-            SELECT record_key, data_json, status, first_seen, last_seen
+            SELECT record_key, data_json, status, first_seen, last_seen, position
             FROM records
             WHERE source_id = ? AND record_key = ?
             """,
@@ -2154,20 +2197,20 @@ class RecordRepository:
         if status == "all":
             rows = conn.execute(
                 """
-                SELECT record_key, data_json, status, first_seen, last_seen
+                SELECT record_key, data_json, status, first_seen, last_seen, position
                 FROM records
                 WHERE source_id = ?
-                ORDER BY record_key ASC
+                ORDER BY position ASC, record_key ASC
                 """,
                 (source_id,),
             ).fetchall()
         else:
             rows = conn.execute(
                 """
-                SELECT record_key, data_json, status, first_seen, last_seen
+                SELECT record_key, data_json, status, first_seen, last_seen, position
                 FROM records
                 WHERE source_id = ? AND status = ?
-                ORDER BY record_key ASC
+                ORDER BY position ASC, record_key ASC
                 """,
                 (source_id, status),
             ).fetchall()
@@ -2217,61 +2260,66 @@ class RecordRepository:
             if cursor_pair is None:
                 rows = conn.execute(
                     """
-                    SELECT record_key, data_json, status, first_seen, last_seen
+                    SELECT record_key, data_json, status, first_seen, last_seen, position
                     FROM records
                     WHERE source_id = ?
-                    ORDER BY status ASC, record_key ASC
+                    ORDER BY status ASC, position ASC, record_key ASC
                     LIMIT ?
                     """,
                     (source_id, fetch_limit),
                 ).fetchall()
             else:
-                after_status, after_key = cursor_pair
+                after_status, after_position, after_key = cursor_pair
                 rows = conn.execute(
                     """
-                    SELECT record_key, data_json, status, first_seen, last_seen
+                    SELECT record_key, data_json, status, first_seen, last_seen, position
                     FROM records
                     WHERE source_id = ?
-                      AND (status, record_key) > (?, ?)
-                    ORDER BY status ASC, record_key ASC
+                      AND (status, position, record_key) > (?, ?, ?)
+                    ORDER BY status ASC, position ASC, record_key ASC
                     LIMIT ?
                     """,
-                    (source_id, after_status, after_key, fetch_limit),
+                    (source_id, after_status, after_position, after_key, fetch_limit),
                 ).fetchall()
         else:
             if cursor_pair is None:
                 rows = conn.execute(
                     """
-                    SELECT record_key, data_json, status, first_seen, last_seen
+                    SELECT record_key, data_json, status, first_seen, last_seen, position
                     FROM records
                     WHERE source_id = ? AND status = ?
-                    ORDER BY status ASC, record_key ASC
+                    ORDER BY status ASC, position ASC, record_key ASC
                     LIMIT ?
                     """,
                     (source_id, status, fetch_limit),
                 ).fetchall()
             else:
-                after_status, after_key = cursor_pair
+                after_status, after_position, after_key = cursor_pair
                 if after_status != status:
                     raise InvalidCursorError(
                         f"Records cursor status {after_status!r} does not match filter {status!r}"
                     )
                 rows = conn.execute(
                     """
-                    SELECT record_key, data_json, status, first_seen, last_seen
+                    SELECT record_key, data_json, status, first_seen, last_seen, position
                     FROM records
-                    WHERE source_id = ? AND status = ? AND record_key > ?
-                    ORDER BY status ASC, record_key ASC
+                    WHERE source_id = ? AND status = ?
+                      AND (position, record_key) > (?, ?)
+                    ORDER BY status ASC, position ASC, record_key ASC
                     LIMIT ?
                     """,
-                    (source_id, status, after_key, fetch_limit),
+                    (source_id, status, after_position, after_key, fetch_limit),
                 ).fetchall()
 
         has_more = len(rows) > validated_limit
         page_rows = rows[:validated_limit]
         items = [_row_to_record(row) for row in page_rows]
         next_cursor = (
-            encode_record_cursor(items[-1].record_key, status=items[-1].status)
+            encode_record_cursor(
+                items[-1].record_key,
+                status=items[-1].status,
+                position=items[-1].position,
+            )
             if has_more and items
             else None
         )

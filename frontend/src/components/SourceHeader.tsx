@@ -203,7 +203,7 @@ function renderBandSignal(detail: SourceDetailDTO, locale: Locale): ReactNode {
   };
   pushCount("new", summary.new_count, "new", "yeni");
   pushCount("changed", summary.changed_count, "changed", "değişen");
-  pushCount("gone", summary.gone_count, "removed", "kalkan");
+  pushCount("gone", summary.gone_count, "removed", "kaldırılan");
   if (counted.length === 0) {
     return (
       <>

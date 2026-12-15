@@ -251,7 +251,7 @@ def test_demo_host_normalization_and_fetch_policy() -> None:
 def test_format_demo_instructions_contains_exact_curl_commands_and_recovery_note(
     tmp_path: Path,
 ) -> None:
-    """Startup banner includes run trigger curl, all fixture mode toggles, and M1/M4 note."""
+    """Startup banner lists run curl, fixture mode toggles, rebaseline note and pin hints."""
     db_file = tmp_path / "faren-demo.db"
     banner = format_demo_instructions(
         api_base_url="http://127.0.0.1:8000",
@@ -280,7 +280,10 @@ def test_format_demo_instructions_contains_exact_curl_commands_and_recovery_note
 
     assert "v3_keydrift" in banner
     assert "rebaseline" in banner
-    assert "M4" in banner
+    assert "arrives in M4" not in banner
+    assert "Image pins:" in banner
+    assert "sandbox build" in banner
+    assert "browser build" in banner
 
 
 def test_main_dispatches_demo_subcommand_and_preserves_legacy_server_mode(

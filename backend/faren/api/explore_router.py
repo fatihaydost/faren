@@ -204,12 +204,16 @@ def create_explore_router() -> APIRouter:
         request: Request,
         body: Annotated[ExploreApproveRequest, Body()] = _EMPTY_APPROVE_REQUEST,
     ) -> ExploreApproveResponse:
-        _ = body
         db = _require_db(request)
         service = _require_explore_service(request)
 
         try:
-            updated_source, updated_session, _saved_spec = await service.approve_session(session_id)
+            updated_source, updated_session, _saved_spec = await service.approve_session(
+                session_id,
+                untracked_fields=body.untracked_fields,
+            )
+        except ExploreValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except ExploreSessionNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ExploreConflictError as exc:

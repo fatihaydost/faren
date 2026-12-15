@@ -363,12 +363,12 @@ function renderEmptyFilterMessage(
     }
     return hasMore
       ? {
-          title: "Yüklenen kayıtlar içinde kalkan kayıt yok.",
+          title: "Yüklenen kayıtlar içinde kaldırılan kayıt yok.",
           detail:
             "Daha fazla yükle ile kalan kayıtları kontrol edin veya filtreyi Tümü olarak değiştirin.",
         }
       : {
-          title: "Kalkan kayıt yok.",
+          title: "Kaldırılan kayıt yok.",
           detail: "Tüm kayıtları görmek için filtreyi Tümü olarak değiştirin.",
         };
   }

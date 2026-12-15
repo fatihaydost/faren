@@ -231,7 +231,7 @@ def _default_reason_for_kind(kind: str, *, locale: Locale = "tr") -> str:
     if kind == "changed":
         return "Kayıt güncellendi"
     if kind == "gone":
-        return "Kayıt listeden kalktı"
+        return "Kayıt listeden kaldırıldı"
     if kind == "bulk_summary":
         return "Toplu liste güncellendi"
     return "Değişiklik tespit edildi"
@@ -276,7 +276,7 @@ def _format_mixed_bulk_note(
                 else:
                     parts.append(
                         f"{label} toplu liste güncellendi "
-                        f"({b_new or 0} yeni, {b_chg or 0} değişti, {b_gone or 0} kalktı)"
+                        f"({b_new or 0} yeni, {b_chg or 0} değişti, {b_gone or 0} kaldırıldı)"
                     )
                 continue
         if is_en:

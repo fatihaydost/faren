@@ -230,7 +230,7 @@ export function ScheduleBar({
               );
             }}
           />
-          <span>{t("Kalkan kayıtları bildir", "Notify when records disappear")}</span>
+          <span>{t("Kaldırılan kayıtları bildir", "Notify when records disappear")}</span>
         </label>
 
         <div className="schedule-field">

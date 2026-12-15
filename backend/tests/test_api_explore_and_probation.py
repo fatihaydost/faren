@@ -921,12 +921,28 @@ async def test_end_to_end_http_explore_approve_replay_to_scripted(tmp_path: Path
         )
         assert bad_approve.status_code == 422
 
+        # Unknown untracked field -> 422 and the session stays awaiting approval.
+        unknown_field_approve = await client.post(
+            f"/api/explore-sessions/{session_id}/approve",
+            headers=_JSON_WRITE_HEADERS,
+            json={"untracked_fields": ["not_a_field"]},
+        )
+        assert unknown_field_approve.status_code == 422
+        still_waiting = await client.get(f"/api/explore-sessions/{session_id}")
+        assert still_waiting.json()["state"] == "awaiting_approval"
+
         approve_resp = await client.post(
             f"/api/explore-sessions/{session_id}/approve",
             headers=_JSON_WRITE_HEADERS,
-            content=b"{}",
+            json={"untracked_fields": ["amount"]},
         )
         assert approve_resp.status_code == 200
+        tracked_by_name = {
+            field["name"]: field["track_changes"]
+            for field in approve_resp.json()["source"]["record_schema"]["fields"]
+        }
+        assert tracked_by_name["amount"] is False
+        assert tracked_by_name["title"] is True
         approved = ExploreApproveResponse.model_validate(approve_resp.json())
         assert approved.session.state == "approved"
         assert approved.source.source_id == source_id

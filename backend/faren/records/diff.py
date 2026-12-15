@@ -104,6 +104,7 @@ def compute_record_diff(
         prior_all[prev_record.record_key] = prev_record
 
     current_map: dict[str, dict[str, Any]] = {}
+    current_position: dict[str, int] = {}
     for record_key, record_data in current_validated:
         _require_non_blank(record_key, "record_key")
         if not isinstance(record_data, dict):
@@ -114,6 +115,7 @@ def compute_record_diff(
         if record_key in current_map:
             raise ValueError(f"Duplicate record_key {record_key!r} in current_validated")
         current_map[record_key] = record_data
+        current_position[record_key] = len(current_position)
 
     if not baseline_established:
         baseline_records = [
@@ -123,6 +125,7 @@ def compute_record_diff(
                 status="active",
                 first_seen=now_utc,
                 last_seen=now_utc,
+                position=current_position[key],
             )
             for key in sorted(current_map)
         ]
@@ -164,6 +167,7 @@ def compute_record_diff(
                         status="active",
                         first_seen=prev.first_seen,
                         last_seen=effective_now,
+                        position=current_position[key],
                     )
                 )
                 changed_fields = [
@@ -200,6 +204,7 @@ def compute_record_diff(
                         status="active",
                         first_seen=first_seen,
                         last_seen=effective_now,
+                        position=current_position[key],
                     )
                 )
                 new_keys.append(key)
@@ -226,6 +231,7 @@ def compute_record_diff(
                     status="gone",
                     first_seen=prev.first_seen,
                     last_seen=prev.last_seen,
+                    position=prev.position,
                 )
             )
             gone_keys.append(key)
@@ -253,6 +259,7 @@ def compute_record_diff(
                     status="gone",
                     first_seen=prev_gone.first_seen,
                     last_seen=prev_gone.last_seen,
+                    position=prev_gone.position,
                 )
             )
 

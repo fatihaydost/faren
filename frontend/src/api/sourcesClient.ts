@@ -2431,11 +2431,16 @@ export async function fetchSourceExploreSession(
 export async function approveExploreSession(
   sessionId: string,
   signal?: AbortSignal,
+  untrackedFields?: readonly string[],
 ): Promise<ExploreApproveResponse> {
   const encodedId = encodeSessionId(sessionId);
+  const body =
+    untrackedFields !== undefined && untrackedFields.length > 0
+      ? JSON.stringify({ untracked_fields: [...new Set(untrackedFields)] })
+      : "{}";
   return requestJson(
     `/api/explore-sessions/${encodedId}/approve`,
-    buildJsonMutationInit("POST", "{}", signal),
+    buildJsonMutationInit("POST", body, signal),
     parseExploreApproveResponse,
     "POST /api/explore-sessions/{session_id}/approve",
   );

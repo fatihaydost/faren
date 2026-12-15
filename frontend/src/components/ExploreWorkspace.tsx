@@ -55,7 +55,10 @@ export interface ExploreWorkspaceProps {
   readonly session: ExploreSessionDTO | null;
   readonly probation?: ProbationStatusResponse | null;
   readonly isMutating?: boolean;
-  readonly onApprove: (sessionId: string) => void | Promise<unknown>;
+  readonly onApprove: (
+    sessionId: string,
+    untrackedFields?: readonly string[],
+  ) => void | Promise<unknown>;
   readonly onReject: (
     sessionId: string,
     payload: ExploreRejectRequest,
@@ -790,6 +793,23 @@ export function ExploreWorkspace({
   const [reExploreFeedback, setReExploreFeedback] = useState("");
   const [confirmReset, setConfirmReset] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  // Fields the user switched off before approval, keyed by session so a new proposal resets it.
+  const [untrackedChoice, setUntrackedChoice] = useState<{
+    readonly sessionId: string | null;
+    readonly names: readonly string[];
+  }>({ sessionId: null, names: [] });
+  const sessionIdForChoice = session?.session_id ?? null;
+  const userUntracked =
+    untrackedChoice.sessionId === sessionIdForChoice ? untrackedChoice.names : [];
+  const toggleFieldTracking = (fieldName: string): void => {
+    setUntrackedChoice((prev) => {
+      const current = prev.sessionId === sessionIdForChoice ? prev.names : [];
+      const names = current.includes(fieldName)
+        ? current.filter((name) => name !== fieldName)
+        : [...current, fieldName];
+      return { sessionId: sessionIdForChoice, names };
+    });
+  };
 
   const scopedProbationFailure: ProbationVerificationDTO | null =
     probation !== null &&
@@ -1201,11 +1221,15 @@ export function ExploreWorkspace({
               {tx("Alanlar:", "Fields:", locale)}
             </span>
             <ul className="explore-field-list">
-              {spec.record_schema.fields.map((field) => (
+              {spec.record_schema.fields.map((field) => {
+                const isTracked =
+                  field.track_changes && !userUntracked.includes(field.name);
+                const canToggle = field.track_changes;
+                return (
                 <li
                   key={field.name}
                   className={
-                    field.track_changes
+                    isTracked
                       ? "explore-field-item"
                       : "explore-field-item explore-field-item--untracked"
                   }
@@ -1222,20 +1246,51 @@ export function ExploreWorkspace({
                       {tx("Zorunlu", "Required", locale)}
                     </span>
                   ) : null}
-                  <span
-                    className={
-                      field.track_changes
-                        ? "explore-tag explore-tag--tracked"
-                        : "explore-tag explore-tag--untracked"
-                    }
-                  >
-                    {field.track_changes
-                      ? tx("Değişiklik izlenir", "Tracked", locale)
-                      : tx("İzlenmez", "Not tracked", locale)}
-                  </span>
+                  {canToggle ? (
+                    <button
+                      type="button"
+                      className={
+                        isTracked
+                          ? "explore-tag explore-tag--tracked explore-tag--toggle"
+                          : "explore-tag explore-tag--untracked explore-tag--toggle"
+                      }
+                      aria-pressed={isTracked}
+                      aria-label={
+                        isTracked
+                          ? tx(
+                              `${getFieldLabel(field, locale)}: değişiklikleri izleniyor. İzlemeyi kapat.`,
+                              `${getFieldLabel(field, locale)}: changes tracked. Stop tracking.`,
+                              locale,
+                            )
+                          : tx(
+                              `${getFieldLabel(field, locale)}: değişiklikleri izlenmiyor. İzlemeyi aç.`,
+                              `${getFieldLabel(field, locale)}: changes not tracked. Track changes.`,
+                              locale,
+                            )
+                      }
+                      disabled={isMutating}
+                      onClick={() => toggleFieldTracking(field.name)}
+                    >
+                      {isTracked
+                        ? tx("Değişiklik izlenir", "Tracked", locale)
+                        : tx("İzlenmez", "Not tracked", locale)}
+                    </button>
+                  ) : (
+                    <span className="explore-tag explore-tag--untracked">
+                      {tx("İzlenmez", "Not tracked", locale)}
+                    </span>
+                  )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
+            <p className="explore-field-hint">
+              {tx(
+                "İzlenen bir alan değiştiğinde uyarı gelir. Sıra, puan, oy ya da görüntülenme gibi sürekli değişen alanların etiketine tıklayıp izlemeyi kapatabilirsiniz; şema onaydan sonra kilitlenir.",
+                "A tracked field raises an alert when it changes. Click the tag of fields that change all the time (rank, score, votes, views) to stop tracking them; the schema is locked after approval.",
+                locale,
+              )}
+            </p>
           </div>
 
           <div className="explore-schema-row">
@@ -1310,7 +1365,11 @@ export function ExploreWorkspace({
             type="button"
             className="btn primary"
             onClick={() => {
-              invokeCallbackSafely(onApprove(session.session_id));
+              invokeCallbackSafely(
+                userUntracked.length > 0
+                  ? onApprove(session.session_id, userUntracked)
+                  : onApprove(session.session_id),
+              );
             }}
             disabled={isMutating}
             aria-busy={isMutating}

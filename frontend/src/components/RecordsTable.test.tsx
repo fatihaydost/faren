@@ -849,7 +849,7 @@ describe("RecordsTable", () => {
       />,
     );
     expect(
-      screen.getByText("Yüklenen kayıtlar içinde kalkan kayıt yok."),
+      screen.getByText("Yüklenen kayıtlar içinde kaldırılan kayıt yok."),
     ).toBeInTheDocument();
 
     rerender(
@@ -892,7 +892,7 @@ describe("RecordsTable", () => {
         now={FIXED_NOW}
       />,
     );
-    expect(screen.getByText("Kalkan kayıt yok.")).toBeInTheDocument();
+    expect(screen.getByText("Kaldırılan kayıt yok.")).toBeInTheDocument();
   });
 });
 
@@ -931,7 +931,7 @@ describe("RecordsToolbar", () => {
     const filterGroup = screen.getByRole("group", { name: "Kayıt filtresi" });
     const allBtn = within(filterGroup).getByRole("button", { name: "Tümü 5" });
     const changedBtn = within(filterGroup).getByRole("button", { name: "Değişenler 3" });
-    const goneBtn = within(filterGroup).getByRole("button", { name: "Kalkanlar 1" });
+    const goneBtn = within(filterGroup).getByRole("button", { name: "Kaldırılanlar 1" });
 
     expect(allBtn).toHaveAttribute("aria-pressed", "true");
     expect(allBtn).toHaveClass("seg-btn", "is-active");
@@ -948,7 +948,7 @@ describe("RecordsToolbar", () => {
 
     // Clickable latest-run summary bar
     const summaryBtn = screen.getByRole("button", {
-      name: "Son kontrolde: 1 yeni · 2 değişti · 1 kalktı",
+      name: "Son kontrolde: 1 yeni · 2 değişti · 1 kaldırıldı",
     });
     expect(summaryBtn).toHaveClass("toolbar-summary");
     expect(summaryBtn).toHaveAttribute("data-summary-mode", "latest-run");
@@ -982,7 +982,7 @@ describe("RecordsToolbar", () => {
     });
     expect(summaryBtn).toBeInTheDocument();
     expect(summaryBtn.textContent).not.toContain("yeni");
-    expect(summaryBtn.textContent).not.toContain("kalktı");
+    expect(summaryBtn.textContent).not.toContain("kaldırıldı");
   });
 
   it("hides summary bar for silent baseline, bulk_summary latest run, and incident latest run", () => {
@@ -1056,7 +1056,7 @@ describe("RecordsToolbar", () => {
     const filterGroup = screen.getByRole("group", { name: "Kayıt filtresi" });
     expect(within(filterGroup).getByRole("button", { name: "Tümü" })).toBeInTheDocument();
     expect(within(filterGroup).getByRole("button", { name: "Değişenler" })).toBeInTheDocument();
-    expect(within(filterGroup).getByRole("button", { name: "Kalkanlar" })).toBeInTheDocument();
+    expect(within(filterGroup).getByRole("button", { name: "Kaldırılanlar" })).toBeInTheDocument();
     expect(filterGroup.querySelectorAll(".seg-count")).toHaveLength(0);
 
     const scopeLabel = container.querySelector(".toolbar-scope");
@@ -1142,8 +1142,8 @@ describe("RecordsToolbar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Değişenler 3" }));
     expect(getRowKeys()).toEqual(["SCH-2026-07", "SCH-2026-02", "SCH-2026-04"]);
 
-    // Filter to Kalkanlar (gone = 1 row)
-    fireEvent.click(screen.getByRole("button", { name: "Kalkanlar 1" }));
+    // Filter to Kaldırılanlar (gone = 1 row)
+    fireEvent.click(screen.getByRole("button", { name: "Kaldırılanlar 1" }));
     expect(getRowKeys()).toEqual(["SCH-2026-06"]);
 
     // Back to Tümü + Turkish search

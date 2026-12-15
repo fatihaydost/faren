@@ -720,7 +720,7 @@ describe("StateBanner", () => {
     expect(statusNotice).toHaveClass("state-banner", "state-banner--warn");
     expect(statusNotice.querySelector("svg.i")).not.toBeNull();
     expect(statusNotice).toHaveTextContent(
-      'Son kontrolde sayfadan beklenen kayıtlar alınamadı. Sayfa düzeni değişmiş veya liste geçici olarak boş gelmiş olabilir. Emin olana kadar hiçbir kaydı kalktı saymıyoruz; önceki kayıtlar gösteriliyor. Üst üste 3 kontrol böyle geçerse "İlgilenmeniz gerekiyor" olur; bu 2.\'si.',
+      'Son kontrolde sayfadan beklenen kayıtlar alınamadı. Sayfa düzeni değişmiş veya liste geçici olarak boş gelmiş olabilir. Emin olana kadar hiçbir kaydı kaldırılmış saymıyoruz; önceki kayıtlar gösteriliyor. Üst üste 3 kontrol böyle geçerse "İlgilenmeniz gerekiyor" olur; bu 2.\'si.',
     );
 
     const detailCode = statusNotice.querySelector("code.state-banner-detail");
@@ -1200,7 +1200,7 @@ describe("StateBanner", () => {
     );
     expect(confirmRegion).not.toBeNull();
     expect(confirmRegion).toHaveTextContent(
-      "Eski kayıtlar arşivlenir (Kalkanlar filtresi altında görünmeye devam eder) ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez.",
+      "Eski kayıtlar arşivlenir (Kaldırılanlar filtresi altında görünmeye devam eder) ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez.",
     );
 
     // Cancel closes confirmation panel without invoking onRebaseline

@@ -6,7 +6,7 @@ import logging
 import re
 import threading
 import traceback
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 REDACTED_TOKEN: str = "[REDACTED]"
@@ -114,15 +114,57 @@ def redact_secrets(text: str, secrets: Iterable[str] = ()) -> str:
     return scrubbed
 
 
+def _scrub_log_arg(value: object, secrets: Sequence[str]) -> object:
+    """Redact one ``%``-format argument, keeping its type unless it carries a secret."""
+    if isinstance(value, str):
+        return redact_secrets(value, secrets)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    try:
+        text = str(value)
+    except Exception:
+        return value
+    scrubbed = redact_secrets(text, secrets)
+    return value if scrubbed == text else scrubbed
+
+
+def _scrub_log_args(args: object, secrets: Sequence[str]) -> object:
+    if isinstance(args, tuple):
+        return tuple(_scrub_log_arg(item, secrets) for item in args)
+    if isinstance(args, Mapping):
+        return {key: _scrub_log_arg(item, secrets) for key, item in args.items()}
+    return args
+
+
 def _scrub_log_record(record: logging.LogRecord, secrets: Sequence[str]) -> logging.LogRecord:
-    """Scrub ``record.msg``, ``record.args``, ``record.exc_text``, and ``record.stack_info``."""
+    """Scrub ``record.msg``, ``record.args``, ``record.exc_text``, and ``record.stack_info``.
+
+    ``record.args`` keeps its shape when possible: formatters such as uvicorn's
+    ``AccessFormatter`` unpack it positionally, so replacing it with ``None`` breaks every
+    access log line. The pre-rendered message is used only when per-argument redaction is not
+    enough (a secret split across the template and its arguments, or an unrenderable record).
+    """
     try:
         rendered = record.getMessage()
     except Exception:
         rendered = str(record.msg)
     scrubbed_msg = redact_secrets(rendered, secrets)
-    record.msg = scrubbed_msg
-    record.args = None
+
+    candidate_msg = redact_secrets(record.msg, secrets) if isinstance(record.msg, str) else None
+    candidate_args = _scrub_log_args(record.args, secrets) if record.args else record.args
+    kept_structure = False
+    if candidate_msg is not None and record.args:
+        try:
+            recomposed = candidate_msg % candidate_args
+        except Exception:
+            recomposed = None
+        if recomposed is not None and recomposed == scrubbed_msg:
+            record.msg = candidate_msg
+            record.args = candidate_args  # type: ignore[assignment]
+            kept_structure = True
+    if not kept_structure:
+        record.msg = scrubbed_msg
+        record.args = None
     if isinstance(getattr(record, "message", None), str):
         record.message = scrubbed_msg
 

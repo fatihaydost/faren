@@ -2652,6 +2652,38 @@
   color: var(--muted);
 }
 
+.explore-tag--toggle {
+  min-height: 28px;
+  border: 1px solid var(--border);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.explore-tag--toggle.explore-tag--untracked {
+  border-style: dashed;
+}
+
+.explore-tag--toggle:hover:not(:disabled) {
+  border-color: var(--text);
+}
+
+.explore-tag--toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.explore-tag--toggle:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.explore-field-hint {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .explore-expectations {
   margin: 0;
   font-size: 13.5px;
@@ -5538,8 +5570,17 @@
   }
 
   .mbar-switcher {
+    position: static;
     min-width: 0;
     flex: 1 1 0;
+  }
+
+  /* Anchor the menu to the full-width bar, not the narrow switch button, so names fit. */
+  .mbar-menu {
+    left: 8px;
+    right: 8px;
+    top: calc(100% + 4px);
+    max-height: calc(100dvh - 80px);
   }
 
   .mbar-alerts {

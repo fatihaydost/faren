@@ -148,7 +148,7 @@ function renderOperationalHealthBanner(
                   <p className="state-banner-confirm-copy">
                     {locale === "en"
                       ? "Previous records will be archived (and remain visible under Removed) while the site's current list is saved as the new baseline. Feedback on archived records is cleared; this action sends no alerts and makes no language model calls."
-                      : "Eski kayıtlar arşivlenir (Kalkanlar filtresi altında görünmeye devam eder) ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez."}
+                      : "Eski kayıtlar arşivlenir (Kaldırılanlar filtresi altında görünmeye devam eder) ve sitenin güncel kayıtları yeni başlangıç noktası olarak kaydedilir. Eski kayıtlara ait geri bildirimler temizlenir; bu işlem bildirim veya dil modeli çağrısı üretmez."}
                   </p>
                   <div className="state-banner-confirm-actions">
                     <button
@@ -563,7 +563,7 @@ function renderOperationalHealthBanner(
                     Son kontrolde sayfadan beklenen kayıtlar alınamadı.
                   </strong>{" "}
                   Sayfa düzeni değişmiş veya liste geçici olarak boş gelmiş
-                  olabilir. Emin olana kadar hiçbir kaydı kalktı saymıyoruz;
+                  olabilir. Emin olana kadar hiçbir kaydı kaldırılmış saymıyoruz;
                   önceki kayıtlar gösteriliyor. Üst üste{" "}
                   {operationalState.suspectEscalationThreshold} kontrol böyle
                   geçerse &quot;İlgilenmeniz gerekiyor&quot; olur; bu{" "}

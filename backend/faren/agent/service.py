@@ -280,6 +280,23 @@ def _validate_seed_url_sync(seed_url: str, *, fetch_policy: FetchPolicy) -> str:
     return cleaned
 
 
+def _apply_untracked_fields(spec: SourceSpec, untracked: Sequence[str]) -> SourceSpec:
+    """Return ``spec`` with ``track_changes=False`` on the named fields (user approval choice)."""
+    known = {field.name for field in spec.record_schema.fields}
+    unknown = [name for name in untracked if name not in known]
+    if unknown:
+        raise ExploreValidationError(
+            f"untracked_fields contains fields not in the proposed schema: {unknown!r}"
+        )
+    wanted = set(untracked)
+    fields = [
+        field.model_copy(update={"track_changes": False}) if field.name in wanted else field
+        for field in spec.record_schema.fields
+    ]
+    schema = spec.record_schema.model_copy(update={"fields": fields})
+    return SourceSpec.model_validate(spec.model_copy(update={"record_schema": schema}).model_dump())
+
+
 def _collect_llm_secrets(llm: Any, extra_secrets: Sequence[str]) -> tuple[str, ...]:
     collected: list[str] = [s for s in extra_secrets if isinstance(s, str) and s]
     if isinstance(llm, LLMRouter):
@@ -998,8 +1015,15 @@ class ExploreService:
     async def approve_session(
         self,
         session_id: str,
+        *,
+        untracked_fields: Sequence[str] | None = None,
     ) -> tuple[SourceRow, ExploreSessionRow, SourceSpec]:
-        """Atomically approve an ``awaiting_approval`` session, lock schema, and enter probation."""
+        """Atomically approve an ``awaiting_approval`` session, lock schema, and enter probation.
+
+        ``untracked_fields`` turns ``track_changes`` off for the named proposed fields before the
+        schema is locked; unknown names raise ``ExploreValidationError``.
+        """
+        untracked = list(dict.fromkeys(untracked_fields or ()))
         initial_session = await self._db.run(
             lambda conn: ExploreSessionRepository.get(conn, session_id)
         )
@@ -1031,6 +1055,8 @@ class ExploreService:
                     raise ExploreSessionNotFoundError(f"Source not found: {session.source_id!r}")
 
                 candidate_spec = SourceSpec.model_validate(session.candidate_spec.model_dump())
+                if untracked:
+                    candidate_spec = _apply_untracked_fields(candidate_spec, untracked)
 
                 if source.schema_locked and not session.confirm_schema_reset:
                     active_spec = SourceSpecRepository.get_active(conn, source.source_id)

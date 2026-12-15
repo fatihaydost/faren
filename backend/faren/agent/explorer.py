@@ -372,6 +372,10 @@ def _build_system_prompt(
         '`type` (`"str"|"int"|"float"|"bool"|"date"|"url"`), '
         "`required` (bool, default true), `track_changes` (bool, default true), "
         "and optional `label` (single-line display label <= 40 chars or null).\n"
+        "- Set `track_changes` to false for volatile counters that move on almost every "
+        "visit (rank or position numbers, vote/score/point/like/view/comment counts, relative "
+        "ages such as `3 hours ago`) unless the user's goal explicitly asks to follow them; "
+        "every tracked field that changes raises a user-facing alert.\n"
         "- `expectations` (extra=forbid, optional object; omit or include only known keys): "
         "`min_records` (int >= 0), `can_be_empty` (bool), `max_drop_ratio` (0..1), "
         "`max_churn_ratio` (0..1), `min_key_overlap` (0..1), `min_fill_rate` (0..1). "

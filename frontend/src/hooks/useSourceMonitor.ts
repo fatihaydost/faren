@@ -168,6 +168,7 @@ export interface UseSourceMonitorResult {
   ) => Promise<ExploreStartResponse>;
   readonly approveSession: (
     sessionId: string,
+    untrackedFields?: readonly string[],
   ) => Promise<ExploreApproveResponse | null>;
   readonly rejectSession: (
     sessionId: string,
@@ -1822,7 +1823,10 @@ export function useSourceMonitor(
   );
 
   const approveSession = useCallback(
-    async (sessionId: string): Promise<ExploreApproveResponse | null> => {
+    async (
+      sessionId: string,
+      untrackedFields?: readonly string[],
+    ): Promise<ExploreApproveResponse | null> => {
       if (!mountedRef.current || activeExploreMutationsRef.current > 0) {
         return null;
       }
@@ -1831,10 +1835,17 @@ export function useSourceMonitor(
       setRunNotice(null);
       setError(null);
       try {
-        const res = await clientRef.current.approveExploreSession(
-          sessionId,
-          controller.signal,
-        );
+        const res =
+          untrackedFields !== undefined && untrackedFields.length > 0
+            ? await clientRef.current.approveExploreSession(
+                sessionId,
+                controller.signal,
+                untrackedFields,
+              )
+            : await clientRef.current.approveExploreSession(
+                sessionId,
+                controller.signal,
+              );
         if (!mountedRef.current || controller.signal.aborted) {
           return null;
         }

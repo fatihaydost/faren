@@ -972,7 +972,7 @@ async def test_partial_omission_dedup_hallucination_rejection_and_verified_urls(
         # Omitted rec_3 (gone) appended with low priority, score 0.35, verified URL from record.
         assert items[2]["priority"] == "low"
         assert items[2]["score"] == 0.35
-        assert items[2]["reason"] == "Kayıt listeden kalktı"
+        assert items[2]["reason"] == "Kayıt listeden kaldırıldı"
         assert items[2]["url"] == "https://example.edu.tr/burs/3"
         assert items[2]["title"] == "Kapanan İlan"
 

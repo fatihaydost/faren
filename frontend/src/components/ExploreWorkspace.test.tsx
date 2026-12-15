@@ -291,8 +291,8 @@ describe("ExploreCreatePanel", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveAttribute("data-error", "explore-form");
 
-    // 3. Relative URL without scheme
-    fireEvent.change(urlInput, { target: { value: "ornek.edu.tr/duyurular" } });
+    // 3. Relative path without a host
+    fireEvent.change(urlInput, { target: { value: "/duyurular" } });
     fireEvent.click(submitBtn);
     expect(onSubmit).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveAttribute("data-error", "explore-form");
@@ -727,6 +727,46 @@ describe("ExploreWorkspace — Sub-state B (awaiting_approval)", () => {
     expect(container.querySelector("details.explore-model-note")).toHaveTextContent(
       "Model notu eklenmedi.",
     );
+  });
+
+  it("lets the user switch off change tracking per field before approving", () => {
+    const onApprove = vi.fn();
+    const session = makeSession({
+      session_id: "exp_track_1",
+      state: "awaiting_approval",
+      candidate_spec: makeCandidateSpec(),
+      preview_records: [{ id: "1", title: "Deneme", deadline: "2026-12-01", stipend: 1000, url: "https://ornek.edu.tr/1" }],
+      preview_record_count: 1,
+    });
+    render(
+      <ExploreWorkspace
+        detail={makeDetail({ active_spec_version: null, latest_explore_state: "awaiting_approval" })}
+        session={session}
+        onApprove={onApprove}
+        onReject={vi.fn()}
+        onReExplore={vi.fn()}
+        onDeleteSource={vi.fn()}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const toggles = screen.getAllByRole("button", { name: /değişiklikleri izleniyor/ });
+    expect(toggles.length).toBeGreaterThan(1);
+    const firstToggle = toggles[0] as HTMLElement;
+    expect(firstToggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(firstToggle);
+    expect(firstToggle).toHaveAttribute("aria-pressed", "false");
+    expect(firstToggle).toHaveTextContent("İzlenmez");
+    const fieldName = firstToggle.closest("li")?.getAttribute("data-field-name");
+    expect(fieldName).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Onayla ve izlemeyi başlat" }));
+    expect(onApprove).toHaveBeenCalledWith("exp_track_1", [fieldName]);
+
+    // Switching it back on approves with no overrides.
+    fireEvent.click(firstToggle);
+    fireEvent.click(screen.getByRole("button", { name: "Onayla ve izlemeyi başlat" }));
+    expect(onApprove).toHaveBeenLastCalledWith("exp_track_1");
   });
 
   it("handles approve, inline feedback retry, cancel, and unapproved-only Kaynağı sil", () => {

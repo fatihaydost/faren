@@ -1290,8 +1290,24 @@
       },
       "ExploreApproveRequest": {
         "additionalProperties": false,
-        "description": "Request payload for ``POST /api/explore-sessions/{session_id}/approve`` (accepts ``{}``).",
-        "properties": {},
+        "description": "Request payload for ``POST /api/explore-sessions/{session_id}/approve`` (accepts ``{}``).\n\n``untracked_fields`` lists proposed schema fields whose value changes should NOT raise\nchange events (for example vote counts or ranks). It is applied before the schema is locked.",
+        "properties": {
+          "untracked_fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Untracked Fields"
+          }
+        },
         "title": "ExploreApproveRequest",
         "type": "object"
       },

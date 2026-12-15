@@ -93,9 +93,7 @@ STARTER_TEMPLATES: tuple[StarterTemplate, ...] = (
         title_tr="Fiyat & Stok Takibi",
         title_en="Price & Stock Watch",
         summary_tr="Ürün fiyat düşüşlerini ve tekrar stoğa giren ürünleri anında yakalayın.",
-        summary_en=(
-            "Catch price drops and back-in-stock alerts without refresh spam."
-        ),
+        summary_en=("Catch price drops and back-in-stock alerts without refresh spam."),
         goal_tr="Ürün adı, güncel fiyat, para birimi, stok durumu ve ürün bağlantısını takip et.",
         goal_en=(
             "Track product title, current price, currency, stock availability, and product link."

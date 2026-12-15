@@ -232,6 +232,10 @@ export function getFieldLabel(
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** Comma-list style fields (tags, categories) make poor row titles; prefer the record key. */
+const LIST_LIKE_FIELD_NAME =
+  /^(?:tags?|labels?|categor(?:y|ies)|keywords?|topics?|etiket(?:ler)?|kategori(?:ler)?)$/i;
+
 /**
  * Derives schema-driven primary title, external URL action, and tracked display columns.
  * Fields with track_changes === false (e.g., views_text) and recordKey fields are excluded from display columns.
@@ -262,7 +266,10 @@ export function deriveTableColumns(
         !keySet.has(field.name),
     ) ??
     trackedFields.find(
-      (field) => field.type === "str" && !keySet.has(field.name),
+      (field) =>
+        field.type === "str" &&
+        !keySet.has(field.name) &&
+        !LIST_LIKE_FIELD_NAME.test(field.name),
     ) ??
     trackedFields.find(
       (field) => field.name === "title" && field.type !== "url",
@@ -489,7 +496,7 @@ export function parseBulkSummaryCounts(
 
 /**
  * Formats non-zero latest-run diff counts into Turkish summary parts
- * (e.g., "1 yeni · 2 değişti · 1 kalktı"), or null when total is 0.
+ * (e.g., "1 yeni · 2 değişti · 1 kaldırıldı"), or null when total is 0.
  */
 export function formatLatestRunSummaryTr(
   summary: LatestRunDiffSummary,
@@ -507,7 +514,7 @@ export function formatLatestRunSummaryTr(
     parts.push(`${summary.changedCount} ${tx("değişti", "changed", locale)}`);
   }
   if (summary.goneCount > 0) {
-    parts.push(`${summary.goneCount} ${tx("kalktı", "gone", locale)}`);
+    parts.push(`${summary.goneCount} ${tx("kaldırıldı", "gone", locale)}`);
   }
 
   return parts.length > 0 ? parts.join(" · ") : null;

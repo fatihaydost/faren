@@ -707,9 +707,29 @@ class ExploreStartResponse(BaseModel):
 
 
 class ExploreApproveRequest(BaseModel):
-    """Request payload for ``POST /api/explore-sessions/{session_id}/approve`` (accepts ``{}``)."""
+    """Request payload for ``POST /api/explore-sessions/{session_id}/approve`` (accepts ``{}``).
+
+    ``untracked_fields`` lists proposed schema fields whose value changes should NOT raise
+    change events (for example vote counts or ranks). It is applied before the schema is locked.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+    untracked_fields: list[str] | None = Field(default=None, max_length=64)
+
+    @field_validator("untracked_fields")
+    @classmethod
+    def _validate_untracked_fields(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        for name in value:
+            if not isinstance(name, str) or not name.strip() or len(name) > 64:
+                raise ValueError("untracked_fields entries must be non-blank names (<= 64 chars)")
+            if name in cleaned:
+                raise ValueError(f"Duplicate untracked field {name!r}")
+            cleaned.append(name)
+        return cleaned
 
 
 class ExploreApproveResponse(BaseModel):

@@ -1276,6 +1276,18 @@ describe("M2c sourcesClient extensions (D5, m3, m12)", () => {
     await expect(approveExploreSession("  ")).rejects.toThrow(/sessionId/i);
   });
 
+
+  it("approveExploreSession sends untracked_fields when the user switched fields off", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response("{}", { status: 500, headers: { "Content-Type": "application/json" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      approveExploreSession("exp_1", undefined, ["score", "rank", "score"]),
+    ).rejects.toThrow();
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({ untracked_fields: ["score", "rank"] });
+  });
   it("rejectExploreSession sends POST /api/explore-sessions/{id}/reject with JSON payload and parses nullable next_session", async () => {
     const controller = new AbortController();
     const payload: ExploreRejectRequest = {

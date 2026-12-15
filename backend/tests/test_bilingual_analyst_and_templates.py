@@ -69,7 +69,7 @@ _TURKISH_TEMPLATE_LEAKS: tuple[str, ...] = (
     "kaynak",
     "değişiklik",
     "değişti",
-    "kalktı",
+    "kaldırıldı",
     "yeni",
     "toplu",
     "güncellendi",
@@ -736,7 +736,7 @@ def test_analyst_bilingual_helpers_and_missing_record_key_runtime_error() -> Non
     # 2. _default_reason_for_kind (all 4 kinds + fallback).
     assert _default_reason_for_kind("new", locale="tr") == "Yeni kayıt eklendi"
     assert _default_reason_for_kind("changed", locale="tr") == "Kayıt güncellendi"
-    assert _default_reason_for_kind("gone", locale="tr") == "Kayıt listeden kalktı"
+    assert _default_reason_for_kind("gone", locale="tr") == "Kayıt listeden kaldırıldı"
     assert _default_reason_for_kind("bulk_summary", locale="tr") == "Toplu liste güncellendi"
     assert _default_reason_for_kind("other", locale="tr") == "Değişiklik tespit edildi"
 
@@ -771,7 +771,7 @@ def test_analyst_bilingual_helpers_and_missing_record_key_runtime_error() -> Non
     tr_note = _format_mixed_bulk_note(
         bulk_events, source_names=source_names, secrets=(), locale="tr"
     )
-    assert "Catalog A toplu liste güncellendi (1 yeni, 1 değişti, 0 kalktı)" in tr_note
+    assert "Catalog A toplu liste güncellendi (1 yeni, 1 değişti, 0 kaldırıldı)" in tr_note
     assert "Kaynak toplu liste güncellendi" in tr_note
     assert "(+1 toplu güncelleme daha)" in tr_note
 
