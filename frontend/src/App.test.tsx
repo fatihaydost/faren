@@ -3516,8 +3516,8 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
       expect(screen.getByText("Model özeti")).toBeInTheDocument();
     });
 
-    const topbar = container.querySelector<HTMLElement>("header.topbar")!;
-    const alertsTopBtn = within(topbar).getByRole("button", {
+    const inboxNav = container.querySelector<HTMLElement>("aside.sidebar nav.nav--primary")!;
+    const alertsTopBtn = within(inboxNav).getByRole("button", {
       name: /Uyarılar, 1 okunmamış/,
     });
     expect(alertsTopBtn).toBeInTheDocument();
@@ -3836,7 +3836,8 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
     );
 
     const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
-    const topbar = container.querySelector<HTMLElement>("header.topbar")!;
+    // M8: the alerts entry lives in the sidebar inbox nav.
+    const topbar = container.querySelector<HTMLElement>("aside.sidebar nav.nav--primary")!;
 
     await waitFor(() => {
       expect(
@@ -4549,9 +4550,9 @@ describe("Static CSS & Component Hygiene Audit", () => {
     ).toEqual([]);
     expect(css.match(/(?:https?:)?\/\/[^\s"'`)<>]+/gi) ?? []).toEqual([]);
 
-    // Required desktop & mobile layout invariants
-    expect(css).toContain("256px");
-    expect(css).toContain("56px");
+    // Required desktop & mobile layout invariants (M8: 268px tree sidebar, 52px breadcrumb bar)
+    expect(css).toContain("268px");
+    expect(css).toContain("52px");
     expect(css).toContain("1180px");
     expect(css).toContain("60px");
     expect(css).toMatch(/@media\s*\(\s*max-width\s*:\s*720px\s*\)/);

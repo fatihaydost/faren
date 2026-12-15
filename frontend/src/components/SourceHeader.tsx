@@ -2,6 +2,7 @@ import type { ReactNode, RefObject } from "react";
 
 import { useLocale, type Locale } from "../i18n";
 import {
+  formatCount,
   formatDisplayUrl,
   formatTimestampTr,
   isSafeHttpUrl,
@@ -25,6 +26,7 @@ import {
   RefreshIcon,
   ShieldCheckIcon,
 } from "./Icons";
+import { RadarScope, type RadarScopeMark } from "./RadarScope";
 
 export interface SourceHeaderProps {
   readonly detail: SourceDetailDTO;
@@ -157,6 +159,64 @@ function renderGraduationIndicator(
   );
 }
 
+interface BandStat {
+  readonly key: string;
+  readonly value: number;
+  readonly label: string;
+  readonly tone?: "echo";
+}
+
+function buildBandStats(detail: SourceDetailDTO, locale: Locale): readonly BandStat[] {
+  const en = locale === "en";
+  const summary = detail.latest_run_summary ?? null;
+  const stats: BandStat[] = [
+    {
+      key: "records",
+      value: detail.active_record_count,
+      label: en ? (detail.active_record_count === 1 ? "record" : "records") : "kayıt",
+    },
+  ];
+  if (summary !== null) {
+    stats.push({
+      key: "new",
+      value: summary.new_count,
+      label: en ? "new in last check" : "son kontrolde yeni",
+      tone: summary.new_count > 0 ? "echo" : undefined,
+    });
+    stats.push({
+      key: "changed",
+      value: summary.changed_count,
+      label: en ? "changed" : "değişen",
+      tone: summary.changed_count > 0 ? "echo" : undefined,
+    });
+    if (summary.gone_count > 0) {
+      stats.push({
+        key: "gone",
+        value: summary.gone_count,
+        label: en ? "removed" : "kalkan",
+      });
+    }
+  }
+  return stats;
+}
+
+function buildScopeMarks(detail: SourceDetailDTO): {
+  readonly blips: readonly RadarScopeMark[];
+  readonly echoes: readonly RadarScopeMark[];
+} {
+  const summary = detail.latest_run_summary ?? null;
+  const echoCount = summary === null ? 0 : summary.new_count + summary.changed_count;
+  const blipCount = Math.max(0, detail.active_record_count - echoCount);
+  return {
+    blips: Array.from({ length: blipCount }, (_, i) => ({
+      key: `${detail.source_id}:record:${i}`,
+    })),
+    echoes: Array.from({ length: echoCount }, (_, i) => ({
+      key: `${detail.source_id}:echo:${i}`,
+    })),
+  };
+}
+
 export function SourceHeader({
   detail,
   operationalState,
@@ -201,8 +261,11 @@ export function SourceHeader({
     detail.health_state === "confirmed_drift" ||
     detail.health_state === "repairing";
 
+  const bandStats = hasRunOrBaseline ? buildBandStats(detail, locale) : [];
+  const scopeMarks = buildScopeMarks(detail);
+
   return (
-    <div className="page-head">
+    <div className="page-head page-head--band">
       <div className="grow">
         <h1>{detail.name}</h1>
 
@@ -274,42 +337,63 @@ export function SourceHeader({
             </span>
           ) : null}
         </div>
+
+        {bandStats.length > 0 ? (
+          <dl className="band-stats">
+            {bandStats.map((stat) => (
+              <div
+                key={stat.key}
+                className={stat.tone === "echo" ? "band-stat band-stat--echo" : "band-stat"}
+                data-band-stat={stat.key}
+              >
+                <dt>{stat.label}</dt>
+                <dd className="num">{formatCount(stat.value, locale)}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+
+        {onOpenXRay !== undefined || showRunButton ? (
+          <div className="page-head-actions">
+            {onOpenXRay !== undefined ? (
+              <button
+                ref={xRayButtonRef}
+                type="button"
+                className="btn quiet xray-trigger-btn"
+                onClick={onOpenXRay}
+                aria-haspopup="dialog"
+                data-action="open-xray"
+              >
+                <ActivityIcon />
+                <span>X-Ray</span>
+              </button>
+            ) : null}
+
+            {showRunButton ? (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={onTriggerRun}
+                disabled={isRunning || isRepairBlockingRun}
+                aria-busy={isRunning}
+              >
+                <RefreshIcon className={isRunning ? "spin" : undefined} />
+                <span>
+                  {isRunning
+                    ? tx("Kontrol ediliyor…", "Checking…")
+                    : tx("Şimdi kontrol et", "Check now")}
+                </span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
-      {onOpenXRay !== undefined || showRunButton ? (
-        <div className="page-head-actions">
-          {onOpenXRay !== undefined ? (
-            <button
-              ref={xRayButtonRef}
-              type="button"
-              className="btn quiet xray-trigger-btn"
-              onClick={onOpenXRay}
-              aria-haspopup="dialog"
-              data-action="open-xray"
-            >
-              <ActivityIcon />
-              <span>X-Ray</span>
-            </button>
-          ) : null}
-
-          {showRunButton ? (
-            <button
-              type="button"
-              className="btn primary"
-              onClick={onTriggerRun}
-              disabled={isRunning || isRepairBlockingRun}
-              aria-busy={isRunning}
-            >
-              <RefreshIcon className={isRunning ? "spin" : undefined} />
-              <span>
-                {isRunning
-                  ? tx("Kontrol ediliyor…", "Checking…")
-                  : tx("Şimdi kontrol et", "Check now")}
-              </span>
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <RadarScope
+        className="page-head-scope"
+        blips={scopeMarks.blips}
+        echoes={scopeMarks.echoes}
+      />
     </div>
   );
 }

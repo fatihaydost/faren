@@ -1097,7 +1097,7 @@ describe("AppShell", () => {
     expect(container.querySelectorAll("[style]")).toHaveLength(0);
   });
 
-  it("renders topbar and mobile Uyarılar button with unread badge, aria-current='page', and calm Turkish aria-label", () => {
+  it("renders sidebar inbox and mobile Uyarılar button with unread badge, aria-current='page', and calm Turkish aria-label", () => {
     const onOpenAlerts = vi.fn();
 
     const { container, rerender } = render(
@@ -1116,7 +1116,10 @@ describe("AppShell", () => {
 
     const topbar = container.querySelector<HTMLElement>("header.topbar");
     expect(topbar).not.toBeNull();
-    const desktopAlertsBtn = within(topbar!).getByRole("button", {
+    // M8: Alerts/Actions live in the sidebar inbox nav; the top bar keeps only the breadcrumb and status.
+    const inboxNav = container.querySelector<HTMLElement>("aside.sidebar nav.nav--primary");
+    expect(inboxNav).not.toBeNull();
+    const desktopAlertsBtn = within(inboxNav!).getByRole("button", {
       name: "Uyarılar, 4 okunmamış",
     });
     expect(desktopAlertsBtn).not.toHaveAttribute("aria-current");
@@ -1149,7 +1152,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const activeDesktopBtn = within(topbar!).getByRole("button", {
+    const activeDesktopBtn = within(inboxNav!).getByRole("button", {
       name: "Uyarılar",
     });
     expect(activeDesktopBtn).toHaveAttribute("aria-current", "page");

@@ -728,6 +728,57 @@ export function AppShell({
             </picture>
           </div>
 
+          {onOpenAlerts !== undefined || onOpenActions !== undefined ? (
+            <nav
+              className="nav nav--primary"
+              aria-label={tx("Gelen kutusu", "Inbox")}
+            >
+              {onOpenAlerts !== undefined ? (
+                <button
+                  type="button"
+                  className={
+                    resolvedView === "alerts"
+                      ? "nav-item nav-item--primary is-active"
+                      : "nav-item nav-item--primary"
+                  }
+                  aria-current={resolvedView === "alerts" ? "page" : undefined}
+                  aria-label={alertsAriaLabel}
+                  onClick={onOpenAlerts}
+                >
+                  <BellIcon />
+                  <span>{tx("Uyarılar", "Alerts")}</span>
+                  {safeUnreadAlerts > 0 ? (
+                    <span className="topbar-alerts-badge num" aria-hidden="true">
+                      {formatCount(safeUnreadAlerts, locale)}
+                    </span>
+                  ) : null}
+                </button>
+              ) : null}
+              {onOpenActions !== undefined ? (
+                <button
+                  type="button"
+                  className={
+                    resolvedView === "actions"
+                      ? "nav-item nav-item--primary is-active"
+                      : "nav-item nav-item--primary"
+                  }
+                  aria-current={resolvedView === "actions" ? "page" : undefined}
+                  aria-label={actionsAriaLabel}
+                  data-action="open-actions"
+                  onClick={onOpenActions}
+                >
+                  <PlayIcon />
+                  <span>{tx("Eylemler", "Actions")}</span>
+                  {safePendingActions > 0 ? (
+                    <span className="topbar-alerts-badge num" aria-hidden="true">
+                      {formatCount(safePendingActions, locale)}
+                    </span>
+                  ) : null}
+                </button>
+              ) : null}
+            </nav>
+          ) : null}
+
           {showRadarsSection ? (
             <div className="sidebar-section sidebar-section--radars">
               <p className="nav-label">{tx("Radarlar", "Radars")}</p>
@@ -876,6 +927,58 @@ export function AppShell({
               })
             )}
           </nav>
+
+          <div className="sidebar-foot">
+            {onOpenSettings !== undefined ? (
+              <button
+                type="button"
+                className={
+                  resolvedView === "settings"
+                    ? "nav-item nav-item--foot is-active"
+                    : "nav-item nav-item--foot"
+                }
+                aria-current={resolvedView === "settings" ? "page" : undefined}
+                data-action="open-settings"
+                onClick={onOpenSettings}
+              >
+                <SlidersIcon />
+                <span>{tx("Ayarlar", "Settings")}</span>
+              </button>
+            ) : null}
+
+            <div
+              className="lang-switch"
+              role="group"
+              aria-label={tx("Dil seçimi", "Language")}
+            >
+              <button
+                type="button"
+                className={
+                  locale === "tr"
+                    ? "lang-switch-btn is-active"
+                    : "lang-switch-btn"
+                }
+                aria-pressed={locale === "tr"}
+                data-locale-btn="tr"
+                onClick={() => handleSelectLocale("tr")}
+              >
+                TR
+              </button>
+              <button
+                type="button"
+                className={
+                  locale === "en"
+                    ? "lang-switch-btn is-active"
+                    : "lang-switch-btn"
+                }
+                aria-pressed={locale === "en"}
+                data-locale-btn="en"
+                onClick={() => handleSelectLocale("en")}
+              >
+                EN
+              </button>
+            </div>
+          </div>
         </aside>
 
         <div className="main">
@@ -1255,101 +1358,6 @@ export function AppShell({
             </div>
 
             <span className="spacer" aria-hidden="true" />
-
-            <div
-              className="lang-switch"
-              role="group"
-              aria-label={tx("Dil seçimi", "Language")}
-            >
-              <button
-                type="button"
-                className={
-                  locale === "tr"
-                    ? "lang-switch-btn is-active"
-                    : "lang-switch-btn"
-                }
-                aria-pressed={locale === "tr"}
-                data-locale-btn="tr"
-                onClick={() => handleSelectLocale("tr")}
-              >
-                TR
-              </button>
-              <button
-                type="button"
-                className={
-                  locale === "en"
-                    ? "lang-switch-btn is-active"
-                    : "lang-switch-btn"
-                }
-                aria-pressed={locale === "en"}
-                data-locale-btn="en"
-                onClick={() => handleSelectLocale("en")}
-              >
-                EN
-              </button>
-            </div>
-
-            {onOpenSettings !== undefined ? (
-              <button
-                type="button"
-                className={
-                  resolvedView === "settings"
-                    ? "topbar-alerts topbar-settings is-active"
-                    : "topbar-alerts topbar-settings"
-                }
-                aria-current={resolvedView === "settings" ? "page" : undefined}
-                data-action="open-settings"
-                onClick={onOpenSettings}
-              >
-                <SlidersIcon />
-                <span>{tx("Ayarlar", "Settings")}</span>
-              </button>
-            ) : null}
-
-            {onOpenActions !== undefined ? (
-              <button
-                type="button"
-                className={
-                  resolvedView === "actions"
-                    ? "topbar-alerts topbar-actions is-active"
-                    : "topbar-alerts topbar-actions"
-                }
-                aria-current={resolvedView === "actions" ? "page" : undefined}
-                aria-label={actionsAriaLabel}
-                data-action="open-actions"
-                onClick={onOpenActions}
-              >
-                <PlayIcon />
-                <span>{tx("Eylemler", "Actions")}</span>
-                {safePendingActions > 0 ? (
-                  <span className="topbar-alerts-badge num" aria-hidden="true">
-                    {formatCount(safePendingActions, locale)}
-                  </span>
-                ) : null}
-              </button>
-            ) : null}
-
-            {onOpenAlerts !== undefined ? (
-              <button
-                type="button"
-                className={
-                  resolvedView === "alerts"
-                    ? "topbar-alerts is-active"
-                    : "topbar-alerts"
-                }
-                aria-current={resolvedView === "alerts" ? "page" : undefined}
-                aria-label={alertsAriaLabel}
-                onClick={onOpenAlerts}
-              >
-                <BellIcon />
-                <span>{tx("Uyarılar", "Alerts")}</span>
-                {safeUnreadAlerts > 0 ? (
-                  <span className="topbar-alerts-badge num" aria-hidden="true">
-                    {formatCount(safeUnreadAlerts, locale)}
-                  </span>
-                ) : null}
-              </button>
-            ) : null}
 
             <span
               className={connectionClassName}

@@ -551,8 +551,10 @@ describe("M3 views in English", () => {
     );
 
     expect(screen.getByText("Active")).toBeInTheDocument();
-    expect(screen.getByText("2 sources")).toBeInTheDocument();
-    expect(screen.getByText("3 unread alerts")).toBeInTheDocument();
+    expect(document.querySelector('[data-band-stat="sources"] dt')).toHaveTextContent("sources");
+    expect(document.querySelector('[data-band-stat="sources"] dd')).toHaveTextContent("2");
+    expect(document.querySelector('[data-band-stat="unread"] dt')).toHaveTextContent("unread alerts");
+    expect(document.querySelector('[data-band-stat="unread"] dd')).toHaveTextContent("3");
     expect(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
@@ -618,7 +620,8 @@ describe("M3 views in English", () => {
     );
 
     expect(screen.getByText("Paused")).toBeInTheDocument();
-    expect(screen.getByText("0 sources")).toBeInTheDocument();
+    expect(document.querySelector('[data-band-stat="sources"] dt')).toHaveTextContent("sources");
+    expect(document.querySelector('[data-band-stat="sources"] dd')).toHaveTextContent("0");
     expect(screen.getByRole("button", { name: "Checking…" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
     expect(
