@@ -12,7 +12,7 @@
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-1D4B43.svg)
 ![Yerelde çalışır](https://img.shields.io/badge/yerelde-%C3%A7al%C4%B1%C5%9F%C4%B1r-1D4B43.svg)
 
-[English](README.md) · **Türkçe**
+[English](README.md) · **Türkçe** · [Web sitesi](https://fatihaydost.github.io/farenai/tr/)
 
 </div>
 
