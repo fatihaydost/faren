@@ -21,10 +21,12 @@ cockpit"; the owner picked the hybrid.
    a stat strip with large numbers, the main actions, and a halftone radar scope drawn in the
    brand's own dot language. Changed records (source) or sources with unread alerts (radar)
    appear as vermilion echoes on the scope. Decorative only (`aria-hidden`).
-2. **Calm desk (from A).** Sidebar becomes a tree: primary "New watch" action, Signals and
-   Approvals entries with counts, radars with their sources nested, unassigned sources below,
-   and a footer holding Settings, the TR/EN switch and the live status. The top bar keeps only
-   the breadcrumb. Schedule controls collapse into one compact toolbar row of chips.
+2. **Calm desk (from A).** Calm sidebar: Alerts and Actions entries with counts at the top,
+   then the Radars and Sources lists, and a sticky footer holding Settings and the TR/EN
+   switch. The top bar keeps only the breadcrumb and the live status. Schedule controls
+   collapse into one compact toolbar row of chips. (Nesting sources under their radar was
+   deferred: it would split the single "Watched sources" navigation that keyboard handling and
+   tests rely on.)
 3. **Signal inbox (from B).** The alerts view reads as an inbox: a clean list of signal rows
    with severity, source, time and read state, styled like an agent event stream.
 4. **One system.** One radius scale, one card style, one button pair, consistent badges and
