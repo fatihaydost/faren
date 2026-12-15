@@ -2017,7 +2017,10 @@ describe("App M1b integration", () => {
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: /Değişiklikler/ }));
-    expect(screen.getByText("Dönem listesi yenilendi")).toBeInTheDocument();
+    // The feed renders after the tab switch; wait for it instead of racing the render.
+    expect(
+      await screen.findByText("Dönem listesi yenilendi"),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Kayıtları gör" }));
     const bulkRecordsTab = screen.getByRole("tab", { name: /Kayıtlar/ });
     expect(bulkRecordsTab).toHaveAttribute("aria-selected", "true");

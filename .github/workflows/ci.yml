@@ -64,6 +64,9 @@ jobs:
 
       - name: Run Vitest suite
         run: npm test
+        env:
+          # Print the whole DOM when a Testing Library query fails, so a flaky failure can be read.
+          DEBUG_PRINT_LIMIT: "100000"
 
       - name: Build production bundle
         run: npm run build
