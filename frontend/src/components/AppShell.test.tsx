@@ -217,7 +217,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     const brandDiv = sidebar.querySelector(".brand");
     expect(brandDiv).not.toBeNull();
     const sidebarPicture = brandDiv?.querySelector("picture");
@@ -267,7 +267,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     expect(within(sidebar).getByText("Kaynaklar")).toBeInTheDocument();
 
     const nav = within(sidebar).getByRole("navigation", { name: "İzlenen kaynaklar" });
@@ -360,7 +360,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     expect(within(sidebar).getByText("Henüz kaynak yok")).toBeInTheDocument();
 
     const mobileBar = container.querySelector(".mbar");
@@ -687,7 +687,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     const addBtn = sidebar.querySelector<HTMLButtonElement>("button.nav-add");
     expect(addBtn).not.toBeNull();
     expect(addBtn).toHaveTextContent("Kaynak ekle");
@@ -1029,7 +1029,7 @@ describe("AppShell", () => {
       </AppShell>,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     const labels = Array.from(sidebar.querySelectorAll("p.nav-label"));
     expect(labels.map((el) => el.textContent)).toEqual(["Radarlar", "Kaynaklar"]);
 

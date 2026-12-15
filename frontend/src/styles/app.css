@@ -269,12 +269,15 @@
 }
 
 .sidebar-foot {
+  position: sticky;
+  bottom: -12px;
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: auto;
-  padding-top: 12px;
+  padding: 12px 0;
   border-top: 1px solid var(--hair);
+  background-color: var(--sidebar);
 }
 
 .sidebar-foot .nav-item--foot {
@@ -854,23 +857,28 @@
 }
 
 /* M8 Radar Band: deep-green page head with stat strip and halftone scope */
-.content > * {
+/* Constrain the reading column, but never the full-bleed band or the X-Ray overlay root. */
+.content > :not(.page-head--band):not(.xray-backdrop):not(.radar-workspace[data-radar-mode="detail"]) {
   max-width: 1180px;
 }
 
-.content > .page-head--band {
-  max-width: none;
-}
-
 .page-head--band {
+  /* The band's own focus ring must stay visible on the deep-green ground. */
+  --focus: var(--band-text);
   position: relative;
   align-items: center;
   gap: 32px;
-  margin: -32px -40px 28px;
+  margin: 0 -40px 28px;
   padding: 34px 40px 32px;
   overflow: hidden;
   background-color: var(--band-bg);
   color: var(--band-text);
+}
+
+/* Bleed into the content padding only when nothing (e.g. a connection banner) sits above the band. */
+.content > [data-live-region] + .page-head--band,
+.content > [data-live-region] + .radar-workspace > .page-head--band:first-child {
+  margin-top: -32px;
 }
 
 .page-head--band > .grow {
@@ -980,8 +988,7 @@
 
 .page-head--band .page-head-actions {
   margin-top: 22px;
-  flex-direction: row-reverse;
-  justify-content: flex-end;
+  flex-wrap: wrap;
 }
 
 .page-head--band .btn.primary {
@@ -1007,6 +1014,24 @@
   width: 250px;
   height: 250px;
   margin: -12px 0;
+  pointer-events: none;
+}
+
+/* Narrow desktops and tablets: the scope becomes a quiet backdrop so the text column keeps its width. */
+@media (max-width: 1100px) {
+  .page-head-scope {
+    position: absolute;
+    top: -30px;
+    right: -40px;
+    width: 220px;
+    height: 220px;
+    margin: 0;
+    opacity: 0.4;
+  }
+
+  .page-head--band > .grow {
+    position: relative;
+  }
 }
 
 .radar-scope {
@@ -2856,10 +2881,10 @@
   height: 20px;
   min-width: 34px;
   margin: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--faint);
   border-radius: var(--radius-pill);
-  background-color: var(--surface-alt);
-  background-image: radial-gradient(circle at center, var(--surface) 0 6.5px, transparent 7px);
+  background-color: var(--surface);
+  background-image: radial-gradient(circle at center, var(--faint) 0 5.5px, transparent 6px);
   background-repeat: no-repeat;
   background-size: 18px 18px;
   background-position: 0 50%;
@@ -3945,10 +3970,6 @@
   flex-direction: column;
   gap: 24px;
   min-width: 0;
-}
-
-.content > .radar-workspace[data-radar-mode="detail"] {
-  max-width: none;
 }
 
 .radar-workspace[data-radar-mode="detail"] > :not(.page-head--band) {
@@ -5490,6 +5511,16 @@
 
 /* Forced-Colors (Windows High Contrast) fallback (M1b m9) */
 @media (forced-colors: active) {
+  /* The drawn switch relies on background images, which forced colors drop: fall back to the native box. */
+  .schedule-check input[type="checkbox"],
+  .schedule-check input[type="checkbox"]:checked {
+    appearance: auto;
+    width: 18px;
+    height: 18px;
+    min-width: 18px;
+    background: none;
+  }
+
   .search,
   .btn,
   .tab,
@@ -5579,8 +5610,13 @@
   }
 
   .page-head--band {
-    margin: -20px -16px 20px;
+    margin: 0 -16px 20px;
     padding: 24px 16px 22px;
+  }
+
+  .content > [data-live-region] + .page-head--band,
+  .content > [data-live-region] + .radar-workspace > .page-head--band:first-child {
+    margin-top: -20px;
   }
 
   .page-head--band h1 {
@@ -5609,7 +5645,7 @@
   }
 
   .page-head--band .page-head-actions {
-    flex-direction: column-reverse;
+    flex-direction: column;
     align-items: stretch;
   }
 

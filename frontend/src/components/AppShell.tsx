@@ -712,7 +712,7 @@ export function AppShell({
       </a>
 
       <div className="shell">
-        <aside className="sidebar" aria-label={tx("Kaynaklar", "Sources")}>
+        <aside className="sidebar" aria-label={tx("Gezinme", "Navigation")}>
           <div className="brand">
             <picture>
               <source

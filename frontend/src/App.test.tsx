@@ -1167,7 +1167,7 @@ describe("App M1b integration", () => {
     expect(within(topbar).getByRole("status")).toHaveTextContent("Canlı");
 
     // Sidebar lists both sources with active aria-current
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     const bursNav = within(sidebar).getByRole("button", {
       name: /Burs duyuruları/,
     });
@@ -1416,7 +1416,7 @@ describe("App M1b integration", () => {
     fireEvent.change(screen.getByRole("searchbox"), {
       target: { value: "Robotik" },
     });
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     fireEvent.click(
       within(sidebar).getByRole("button", { name: /Proje çağrıları/ }),
     );
@@ -2403,7 +2403,7 @@ describe("App M2c Explore & Graduation integration", () => {
     });
 
     // Step 1: Click + Kaynak ekle in desktop sidebar
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     fireEvent.click(within(sidebar).getByRole("button", { name: "Kaynak ekle" }));
 
     expect(
@@ -2810,7 +2810,7 @@ describe("App M2c Explore & Graduation integration", () => {
     expect(screen.queryByRole("tablist")).toBeNull();
 
     // Switch to Canary failure return source
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     fireEvent.click(
       within(sidebar).getByRole("button", { name: /Canary dönüş kaynağı/ }),
     );
@@ -3127,7 +3127,7 @@ describe("App M2c Explore & Graduation integration", () => {
     });
 
     // Open create panel and trigger 409 sync error -> ONLY 1 alert (inline form alert, no duplicate fallback banner)
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     fireEvent.click(within(sidebar).getByRole("button", { name: "Kaynak ekle" }));
     fireEvent.change(screen.getByLabelText("Kaynak adı"), {
       target: { value: "Çakışan kaynak" },
@@ -3434,7 +3434,7 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
     ).toBeNull();
 
     // Step 1: Open + Radar ekle in sidebar -> create Radar assigning src_burs
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     fireEvent.click(within(sidebar).getByRole("button", { name: "Radar ekle" }));
 
     expect(
@@ -3726,7 +3726,7 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
       <App invalidationDebounceMs={0} now={FIXED_NOW} />,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     await waitFor(() => {
       expect(
         within(sidebar).getByRole("button", { name: /Silinecek Radar/ }),
@@ -3835,16 +3835,16 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
       <App invalidationDebounceMs={0} now={FIXED_NOW} />,
     );
 
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     // M8: the alerts entry lives in the sidebar inbox nav.
-    const topbar = container.querySelector<HTMLElement>("aside.sidebar nav.nav--primary")!;
+    const inboxNav = container.querySelector<HTMLElement>("aside.sidebar nav.nav--primary")!;
 
     await waitFor(() => {
       expect(
         screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
       ).toBeInTheDocument();
       expect(
-        within(topbar).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
+        within(inboxNav).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
       ).toBeInTheDocument();
       expect(
         container.querySelector('[data-brief-id="brf_01"]'),
@@ -3893,7 +3893,7 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
 
     // 3. Open Uyarılar -> filter to Sessiz Radar (0 unread) -> close Uyarılar -> global badge restores 2 okunmamış
     fireEvent.click(
-      within(topbar).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
+      within(inboxNav).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
     );
     await waitFor(() => {
       expect(
@@ -3906,7 +3906,7 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
     });
     await waitFor(() => {
       expect(
-        within(topbar).getByRole("button", { name: "Uyarılar" }),
+        within(inboxNav).getByRole("button", { name: "Uyarılar" }),
       ).toBeInTheDocument();
     });
 
@@ -3916,7 +3916,7 @@ describe("App M3 Radars, Analyst Briefs, Web Alerts, Schedule & Feedback integra
         screen.getByRole("heading", { level: 1, name: "Burs duyuruları" }),
       ).toBeInTheDocument();
       expect(
-        within(topbar).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
+        within(inboxNav).getByRole("button", { name: "Uyarılar, 2 okunmamış" }),
       ).toBeInTheDocument();
       expect(
         container.querySelector('[data-brief-id="brf_01"]'),
@@ -4115,7 +4115,7 @@ describe("App M4a Slice 1 manual rebaseline integration (C9, m8)", () => {
     );
 
     // Switch to src_other_drift -> confirmation MUST reset synchronously (no leak)
-    const sidebar = screen.getByRole("complementary", { name: "Kaynaklar" });
+    const sidebar = screen.getByRole("complementary", { name: "Gezinme" });
     fireEvent.click(within(sidebar).getByRole("button", { name: /İkinci kaynak/ }));
     await waitFor(() => {
       expect(

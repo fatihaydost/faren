@@ -25,7 +25,7 @@ import {
 import { type Locale, tx, useLocale } from "../i18n";
 import { formatCount, sanitizeSingleLine as sanitizeSingleLineShared } from "../lib/format";
 import { BriefCard } from "./BriefCard";
-import { RadarScope } from "./RadarScope";
+import { MAX_SCOPE_MARKS, RadarScope } from "./RadarScope";
 import {
   AlertOctagonIcon,
   AlertTriangleIcon,
@@ -700,7 +700,7 @@ function RadarDetailView({
               <dd className="num">{formatCount(radar.unread_alert_count, locale)}</dd>
             </div>
             <div className="band-stat" data-band-stat="healthy">
-              <dt>{t("sağlıklı kaynak", "healthy")}</dt>
+              <dt>{t("sağlıklı kaynak", healthySourceCount === 1 ? "healthy source" : "healthy sources")}</dt>
               <dd className="num">{formatCount(healthySourceCount, locale)}</dd>
             </div>
           </dl>
@@ -758,9 +758,12 @@ function RadarDetailView({
         <RadarScope
           className="page-head-scope"
           blips={radar.sources.map((item) => ({ key: item.source_id }))}
-          echoes={Array.from({ length: radar.unread_alert_count }, (_, i) => ({
-            key: `${radar.radar_id}:alert:${i}`,
-          }))}
+          echoes={Array.from(
+            { length: Math.min(MAX_SCOPE_MARKS, radar.unread_alert_count) },
+            (_, i) => ({
+              key: `${radar.radar_id}:alert:${i}`,
+            }),
+          )}
         />
       </header>
 

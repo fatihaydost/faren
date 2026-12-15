@@ -14,7 +14,7 @@ Faren is a local-first, self-healing web radar that turns web pages, PDF bulleti
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-live-table-en-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-live-table-en-light.png" />
-    <img alt="Faren live records table with inline diffs, Auto ($0) badge, and TR/EN language switcher" src="docs/screenshots/hero-live-table-en-light.png" width="100%" />
+    <img alt="Faren source page: deep-green radar band with halftone scope, record stats and actions, compact schedule bar, change summary and TR/EN switcher in the sidebar" src="docs/screenshots/hero-live-table-en-light.png" width="100%" />
   </picture>
 </p>
 
@@ -36,7 +36,7 @@ Faren is a local-first, self-healing web radar that turns web pages, PDF bulleti
 ### Multi-Source Radars & Consolidated Briefings
 Group related sources under one Radar, run scheduled or manual checks, and read prioritized change summaries with verified record links.
 
-![Academic Funding Radar with linked sources and consolidated AI summary](docs/screenshots/radar-briefs-en-light.png)
+![Academic Funding Radar band with source, unread-alert and health stats above linked sources and the consolidated summary](docs/screenshots/radar-briefs-en-light.png)
 
 ### Self-Healing Verification & Native Bilingual UI (`TR | EN`)
 Switch between **Turkish (`TR`)** and **English (`EN`)** live from the topbar (desktop) or header bar (mobile), via `?lang=tr|en`, or automatically from browser language. Below: a source automatically repaired to `v2` while awaiting post-repair verification (`Doğrulama 1/2`), keeping its last healthy records visible as stale until the first live check completes.
@@ -183,6 +183,7 @@ cd frontend && npm run typecheck && npm test && npm run build
 | **M6a** | MCP Server Registry, zero-dependency pinned-IP Streamable HTTP client, default-deny tool discovery & `read_only` test runner, `Settings → MCP` bilingual UI | Complete | CI + Brave/Firefox audit + loopback E2E |
 | **M6b** | Non-blocking HITL action approval queue (`PendingAction` + `action.pending` SSE), user-defined Markdown+YAML Skills CRUD/import/export & Analyst integration | Complete | CI + Brave/Firefox audit + loopback E2E |
 | **M7** | Hardened Telegram URL/link safety, `$0` preference learning loop (`mute`/`boost` + feedback distillation), Telegram push & inline callbacks, starter template gallery, 10-minute demo script, L5 v1.0 eval | Complete | [M7-live.md](docs/evals/M7-live.md) |
+| **M8** | Hybrid UI redesign: calm sidebar (Alerts/Actions inbox, Settings and `TR \| EN` in the footer), deep-green radar band with halftone scope and stat strip on source/radar pages, chip schedule bar, calmer briefs, pill filters | In review | CI + Chrome/Firefox audit |
 
 See [`STATUS.md`](STATUS.md) for detailed milestone status and test counts, [`docs/DEMO.md`](docs/DEMO.md) for the reproducible 10-minute live demo script, [`docs/spec/architecture.md`](docs/spec/architecture.md) for the full technical specification (`v2.2`), and [`docs/adr/`](docs/adr/) for architecture decision records.
 

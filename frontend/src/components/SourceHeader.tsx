@@ -26,7 +26,7 @@ import {
   RefreshIcon,
   ShieldCheckIcon,
 } from "./Icons";
-import { RadarScope, type RadarScopeMark } from "./RadarScope";
+import { MAX_SCOPE_MARKS, RadarScope, type RadarScopeMark } from "./RadarScope";
 
 export interface SourceHeaderProps {
   readonly detail: SourceDetailDTO;
@@ -206,12 +206,15 @@ function buildScopeMarks(detail: SourceDetailDTO): {
 } {
   const summary = detail.latest_run_summary ?? null;
   const echoCount = summary === null ? 0 : summary.new_count + summary.changed_count;
-  const blipCount = Math.max(0, detail.active_record_count - echoCount);
+  const blipCount = Math.min(
+    MAX_SCOPE_MARKS,
+    Math.max(0, detail.active_record_count - echoCount),
+  );
   return {
     blips: Array.from({ length: blipCount }, (_, i) => ({
       key: `${detail.source_id}:record:${i}`,
     })),
-    echoes: Array.from({ length: echoCount }, (_, i) => ({
+    echoes: Array.from({ length: Math.min(MAX_SCOPE_MARKS, echoCount) }, (_, i) => ({
       key: `${detail.source_id}:echo:${i}`,
     })),
   };
@@ -355,20 +358,6 @@ export function SourceHeader({
 
         {onOpenXRay !== undefined || showRunButton ? (
           <div className="page-head-actions">
-            {onOpenXRay !== undefined ? (
-              <button
-                ref={xRayButtonRef}
-                type="button"
-                className="btn quiet xray-trigger-btn"
-                onClick={onOpenXRay}
-                aria-haspopup="dialog"
-                data-action="open-xray"
-              >
-                <ActivityIcon />
-                <span>X-Ray</span>
-              </button>
-            ) : null}
-
             {showRunButton ? (
               <button
                 type="button"
@@ -383,6 +372,20 @@ export function SourceHeader({
                     ? tx("Kontrol ediliyor…", "Checking…")
                     : tx("Şimdi kontrol et", "Check now")}
                 </span>
+              </button>
+            ) : null}
+
+            {onOpenXRay !== undefined ? (
+              <button
+                ref={xRayButtonRef}
+                type="button"
+                className="btn quiet xray-trigger-btn"
+                onClick={onOpenXRay}
+                aria-haspopup="dialog"
+                data-action="open-xray"
+              >
+                <ActivityIcon />
+                <span>X-Ray</span>
               </button>
             ) : null}
           </div>

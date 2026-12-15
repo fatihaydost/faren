@@ -11,7 +11,8 @@ const RING_COUNT = 5;
 const RING_STEP = 18;
 const SWEEP_ANGLE = (-40 * Math.PI) / 180;
 const FADE_SPAN = Math.PI * 1.4;
-const MAX_MARKS = 12;
+export const MAX_SCOPE_MARKS = 12;
+const MAX_MARKS = MAX_SCOPE_MARKS;
 
 export interface RadarScopeMark {
   readonly key: string;
