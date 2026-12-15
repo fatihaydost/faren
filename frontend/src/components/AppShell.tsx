@@ -63,7 +63,6 @@ export interface AppShellProps {
   readonly pendingActionCount?: number;
   readonly onOpenActions?: () => void;
   readonly onOpenSettings?: () => void;
-  readonly onLocaleChange?: (next: Locale) => void;
   readonly liveAnnouncement?: string | null;
   readonly children: ReactNode;
 }
@@ -353,18 +352,10 @@ export function AppShell({
   pendingActionCount = 0,
   onOpenActions,
   onOpenSettings,
-  onLocaleChange,
   liveAnnouncement = null,
   children,
 }: AppShellProps) {
-  const { locale, setLocale, tx } = useLocale();
-  const handleSelectLocale = useCallback(
-    (next: Locale): void => {
-      setLocale(next);
-      onLocaleChange?.(next);
-    },
-    [setLocale, onLocaleChange],
-  );
+  const { locale, tx } = useLocale();
   const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
   const listboxId = useId();
   const radarsListboxId = useId();
@@ -945,39 +936,6 @@ export function AppShell({
                 <span>{tx("Ayarlar", "Settings")}</span>
               </button>
             ) : null}
-
-            <div
-              className="lang-switch"
-              role="group"
-              aria-label={tx("Dil seçimi", "Language")}
-            >
-              <button
-                type="button"
-                className={
-                  locale === "tr"
-                    ? "lang-switch-btn is-active"
-                    : "lang-switch-btn"
-                }
-                aria-pressed={locale === "tr"}
-                data-locale-btn="tr"
-                onClick={() => handleSelectLocale("tr")}
-              >
-                TR
-              </button>
-              <button
-                type="button"
-                className={
-                  locale === "en"
-                    ? "lang-switch-btn is-active"
-                    : "lang-switch-btn"
-                }
-                aria-pressed={locale === "en"}
-                data-locale-btn="en"
-                onClick={() => handleSelectLocale("en")}
-              >
-                EN
-              </button>
-            </div>
           </div>
         </aside>
 
@@ -1248,19 +1206,6 @@ export function AppShell({
                 </div>
               ) : null}
             </div>
-
-            <button
-              type="button"
-              className="mbar-lang"
-              data-locale-toggle="mobile"
-              aria-label={tx(
-                "Dili İngilizce yap",
-                "Switch language to Turkish",
-              )}
-              onClick={() => handleSelectLocale(locale === "tr" ? "en" : "tr")}
-            >
-              {locale.toUpperCase()}
-            </button>
 
             {onOpenActions !== undefined ? (
               <button

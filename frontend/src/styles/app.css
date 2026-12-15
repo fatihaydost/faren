@@ -379,78 +379,35 @@
   line-height: 1;
 }
 
-.lang-switch {
-  display: inline-flex;
+/* M8: the interface language lives in Settings (LanguageSetting). */
+.language-setting {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
+  justify-content: space-between;
+  gap: 12px 24px;
+  margin-bottom: 28px;
+  padding: 16px 20px;
   border: 1px solid var(--hair);
-  border-radius: var(--radius-pill);
-  background-color: var(--surface-alt);
-  flex-shrink: 0;
-}
-
-.lang-switch-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 44px;
-  min-height: 36px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background-color: transparent;
-  color: var(--muted);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.lang-switch-btn:hover {
-  color: var(--text);
-}
-
-.lang-switch-btn.is-active {
+  border-radius: var(--radius-lg);
   background-color: var(--surface);
-  color: var(--primary);
-  box-shadow: inset 0 0 0 1px var(--hair);
 }
 
-.lang-switch-btn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.mbar-lang {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  background-color: transparent;
-  color: var(--text);
-  font-family: var(--font-sans);
-  font-size: 12.5px;
+.language-setting-title {
+  margin: 0 0 2px;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.03em;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  color: var(--text);
 }
 
-.mbar-lang:hover {
-  background-color: var(--surface-alt);
+.language-setting-hint {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
 }
 
-.mbar-lang:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+.language-setting-options .seg-btn {
+  min-width: 96px;
 }
 
 .mbar-alerts {
@@ -854,7 +811,9 @@
 
 /* M8 Radar Band: deep-green page head with stat strip and halftone scope */
 /* Constrain the reading column, but never the full-bleed band or the X-Ray overlay root. */
-.content > :not(.page-head--band):not(.xray-backdrop):not(.radar-workspace[data-radar-mode="detail"]) {
+/* :where() keeps this at the specificity of a single class, so components that set a narrower
+   max-width (the create form, empty states) still win. */
+.content > :where(:not(.page-head--band, .xray-backdrop, .radar-workspace[data-radar-mode="detail"])) {
   max-width: 1180px;
 }
 
@@ -1939,7 +1898,6 @@
   display: flex;
   flex-direction: column;
   gap: 28px;
-  max-width: 880px;
 }
 
 .feed-empty {
@@ -2209,12 +2167,10 @@
 
 /* M2c Explore Create Panel & Preview / Canary Verification Workspace */
 .explore-panel,
+/* M8: the create form is the page itself, not a card around cards. */
 .explore-create-panel {
-  max-width: 680px;
-  padding: 28px;
-  border: 1px solid var(--hair);
-  border-radius: var(--radius-lg);
-  background-color: var(--surface);
+  max-width: 720px;
+  padding: 8px 0 0;
 }
 
 .explore-panel-title {
@@ -3364,13 +3320,15 @@
   gap: 4px;
 }
 
-.brief-item-feedback .btn.quiet.feedback-btn {
+.brief-item-feedback .btn.quiet.feedback-btn,
+.feed-item-feedback .btn.quiet.feedback-btn {
   width: 44px;
   padding: 0;
   border-color: var(--hair);
 }
 
-.brief-item-feedback .feedback-btn > span {
+.brief-item-feedback .feedback-btn > span,
+.feed-item-feedback .feedback-btn > span {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -3519,9 +3477,9 @@
 }
 
 .alerts-unread-pill--active {
-  border-color: var(--accent);
-  background-color: var(--accent);
-  color: var(--on-accent);
+  border-color: var(--banner-danger-border);
+  background-color: var(--surface);
+  color: var(--accent-text);
 }
 
 .alerts-head-actions {
@@ -3605,7 +3563,6 @@
 
 .alert-card--unread {
   border-color: var(--border);
-  box-shadow: inset 2px 0 0 var(--mark);
 }
 
 .alert-card--read {
@@ -3646,19 +3603,22 @@
   flex-shrink: 0;
 }
 
+/* M8: radar and source read as a quiet meta line, not chips. */
 .alert-scope-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
-  border: 1px solid var(--hair);
-  border-radius: var(--radius-pill);
-  background-color: var(--surface-alt);
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
   max-width: 100%;
   overflow-wrap: anywhere;
+}
+
+.alert-scope-chip + .alert-scope-chip::before {
+  content: "·";
+  margin-right: 3px;
+  color: var(--faint);
 }
 
 .alert-scope-chip .i {
@@ -3685,9 +3645,10 @@
 
 .alert-body {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.55;
-  color: var(--muted);
+  max-width: 72ch;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
 
@@ -3695,18 +3656,18 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 2px 20px;
 }
 
+/* M8: record links are plain underlined links, not boxed chips. */
 .alert-link-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 44px;
-  padding: 6px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background-color: var(--bg);
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
   color: var(--link);
   font-size: 13.5px;
   font-weight: 600;
@@ -3720,8 +3681,7 @@
 }
 
 .alert-link-chip:hover {
-  background-color: var(--surface-alt);
-  border-color: var(--primary);
+  text-decoration-thickness: 2px;
 }
 
 .alert-link-chip:focus-visible {
@@ -3955,7 +3915,7 @@
   min-width: 0;
 }
 
-.radar-workspace[data-radar-mode="detail"] > :not(.page-head--band) {
+:where(.radar-workspace[data-radar-mode="detail"]) > :where(:not(.page-head--band)) {
   max-width: 1180px;
 }
 
@@ -4401,38 +4361,40 @@
   font-size: 13.5px;
 }
 
+/* M8: the graduation stepper reads as one line of stages joined by a rule, not three boxes. */
 .xray-stepper {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 
 .xray-step {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg);
   color: var(--muted);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
 }
 
+.xray-step + .xray-step::before {
+  content: "";
+  width: 24px;
+  height: 1px;
+  margin-right: 6px;
+  background-color: var(--border);
+}
+
 .xray-step.is-current {
-  border-color: var(--primary);
   color: var(--text);
-  background: var(--surface-alt);
 }
 
 .xray-step.is-done {
-  border-color: var(--success);
   color: var(--success);
-  background: var(--status-ok-bg);
 }
 
 .xray-budget-grid {
@@ -4541,14 +4503,20 @@
   gap: 10px;
 }
 
+.xray-timeline-list {
+  gap: 0;
+}
+
 .xray-timeline-item {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--hair);
-  background: var(--bg);
+  padding: 10px 0;
+  border-bottom: 1px solid var(--hair);
+}
+
+.xray-timeline-item:last-child {
+  border-bottom: 0;
 }
 
 .xray-timeline-icon {
@@ -5289,11 +5257,9 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  margin-bottom: 20px;
-  padding: 16px;
-  border: 1px solid var(--hair);
-  border-radius: var(--radius-md);
-  background-color: var(--surface);
+  margin-bottom: 28px;
+  padding-bottom: 28px;
+  border-bottom: 1px solid var(--hair);
 }
 
 .templates-gallery-head {
@@ -5329,10 +5295,10 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 10px;
-  padding: 12px;
+  padding: 14px;
   border: 1px solid var(--hair);
-  border-radius: var(--radius-md);
-  background-color: var(--bg);
+  border-radius: var(--radius-lg);
+  background-color: var(--surface);
 }
 
 .template-card--selected {
@@ -5375,8 +5341,21 @@
   gap: 8px;
 }
 
-.template-install-btn {
+/* M8: one install action per card, set as a quiet text action so four cards do not read as four buttons. */
+.btn.quiet.template-install-btn {
   min-height: 44px;
+  padding: 0;
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+
+.btn.quiet.template-install-btn:hover:not(:disabled) {
+  background-color: transparent;
+  text-decoration-thickness: 2px;
 }
 
 .template-installed-chip {
@@ -5879,6 +5858,10 @@
   }
 
   .seg-btn {
+    min-height: 44px;
+  }
+
+  .alert-link-chip {
     min-height: 44px;
   }
 

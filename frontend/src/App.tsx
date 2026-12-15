@@ -863,7 +863,11 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
       return (
         <>
           {renderFallbackBanners({ includeApiError: false })}
-          <SettingsView radars={radars} now={now} />
+          <SettingsView
+            radars={radars}
+            now={now}
+            onLocaleChange={handleExplicitLocaleChange}
+          />
         </>
       );
     }
@@ -1416,7 +1420,6 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
       pendingActionCount={pendingActionCount}
       onOpenActions={handleOpenActions}
       onOpenSettings={handleOpenSettings}
-      onLocaleChange={handleExplicitLocaleChange}
       liveAnnouncement={liveAnnouncement}
     >
       {renderWorkspaceContent()}

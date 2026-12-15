@@ -22,8 +22,9 @@ cockpit"; the owner picked the hybrid.
    brand's own dot language. Changed records (source) or sources with unread alerts (radar)
    appear as vermilion echoes on the scope. Decorative only (`aria-hidden`).
 2. **Calm desk (from A).** Calm sidebar: Alerts and Actions entries with counts at the top,
-   then the Radars and Sources lists, and a sticky footer holding Settings and the TR/EN
-   switch. The top bar keeps only the breadcrumb and the live status. Schedule controls
+   then the Radars and Sources lists, and a sticky footer holding Settings. The interface
+   language moved into Settings ("Interface language", each option named in its own language),
+   so neither the sidebar nor the mobile bar carries a language switch. The top bar keeps only the breadcrumb and the live status. Schedule controls
    collapse into one compact toolbar row of chips. (Nesting sources under their radar was
    deferred: it would split the single "Watched sources" navigation that keyboard handling and
    tests rely on.)
@@ -62,6 +63,15 @@ cockpit"; the owner picked the hybrid.
 - `ScheduleBar` keeps every control (tests drive them) but is styled as a chip toolbar with a
   switch-style checkbox.
 - Dark mode: band uses the deep primary-950 ground with mint dots; vermilion echo stays.
+
+## Anti-slop pass (taste-skill audit)
+
+`copy-lint` and `consistency` from taste-skill were run against the live app; marketing-page rules
+(hero, nav, per-section visuals) do not apply to an app and were ignored. Applied: stat strips
+replaced by one status sentence, sentence-case labels, no static card shadows or accent stripes,
+priority/provenance/scope as text instead of chips, icon-only repeated feedback buttons (words kept
+for assistive tech), plain record links, flattened create form and X-Ray timeline, one 12px card
+radius, button hover/press layer, 7:1 band body text, correct heading order.
 
 ## Verification
 

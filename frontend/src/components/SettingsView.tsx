@@ -41,6 +41,7 @@ import {
   ShieldCheckIcon,
   SlidersIcon,
 } from "./Icons";
+import { LanguageSetting } from "./LanguageSetting";
 import { McpServersTab } from "./McpServersTab";
 import { PreferencesTab } from "./PreferencesTab";
 import { SkillsTab } from "./SkillsTab";
@@ -60,6 +61,7 @@ const SETTINGS_TAB_ORDER: readonly SettingsTab[] = [
 export interface SettingsViewProps {
   readonly radars?: readonly RadarSummaryDTO[];
   readonly now?: Date;
+  readonly onLocaleChange?: (next: Locale) => void;
 }
 
 const ROLE_ORDER: readonly RoleName[] = [
@@ -100,7 +102,7 @@ function parseDomainsInput(raw: string): string[] {
     .filter((item) => item.length > 0);
 }
 
-export function SettingsView({ radars = [], now }: SettingsViewProps) {
+export function SettingsView({ radars = [], now, onLocaleChange }: SettingsViewProps) {
   const { locale, tx } = useLocale();
   const localeRef = useRef<Locale>(locale);
   localeRef.current = locale;
@@ -492,6 +494,8 @@ export function SettingsView({ radars = [], now }: SettingsViewProps) {
           </p>
         </div>
       </header>
+
+      <LanguageSetting onLocaleChange={onLocaleChange} />
 
       <div
         className="tabs tabs--settings"

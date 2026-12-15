@@ -134,7 +134,7 @@ npm install
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173` (append `?lang=en` or `?lang=tr`, or toggle `TR | EN` in the topbar). For a step-by-step 10-minute walkthrough covering starter templates, probation, preference learning, HITL MCP, Telegram, self-healing, and X-Ray, see [`docs/DEMO.md`](docs/DEMO.md).
+Open `http://127.0.0.1:5173` (append `?lang=en` or `?lang=tr`, or pick it under Settings → Interface language). For a step-by-step 10-minute walkthrough covering starter templates, probation, preference learning, HITL MCP, Telegram, self-healing, and X-Ray, see [`docs/DEMO.md`](docs/DEMO.md).
 
 ### 3. Enable LLM features & optional Telegram alerts
 
@@ -183,7 +183,7 @@ cd frontend && npm run typecheck && npm test && npm run build
 | **M6a** | MCP Server Registry, zero-dependency pinned-IP Streamable HTTP client, default-deny tool discovery & `read_only` test runner, `Settings → MCP` bilingual UI | Complete | CI + Brave/Firefox audit + loopback E2E |
 | **M6b** | Non-blocking HITL action approval queue (`PendingAction` + `action.pending` SSE), user-defined Markdown+YAML Skills CRUD/import/export & Analyst integration | Complete | CI + Brave/Firefox audit + loopback E2E |
 | **M7** | Hardened Telegram URL/link safety, `$0` preference learning loop (`mute`/`boost` + feedback distillation), Telegram push & inline callbacks, starter template gallery, 10-minute demo script, L5 v1.0 eval | Complete | [M7-live.md](docs/evals/M7-live.md) |
-| **M8** | Hybrid UI redesign: calm sidebar (Alerts/Actions inbox, Settings and `TR \| EN` in the footer), deep-green radar band with halftone scope and a plain-sentence status line on source/radar pages, chip schedule bar, calmer briefs, pill filters, taste-skill anti-slop pass | In review | CI + Chrome/Firefox audit |
+| **M8** | Hybrid UI redesign: calm sidebar (Alerts/Actions inbox, Settings in the footer), interface language in Settings, deep-green radar band with halftone scope and a plain-sentence status line on source/radar pages, chip schedule bar, calmer briefs, pill filters, taste-skill anti-slop pass | In review | CI + Chrome/Firefox audit |
 
 See [`STATUS.md`](STATUS.md) for detailed milestone status and test counts, [`docs/DEMO.md`](docs/DEMO.md) for the reproducible 10-minute live demo script, [`docs/spec/architecture.md`](docs/spec/architecture.md) for the full technical specification (`v2.2`), and [`docs/adr/`](docs/adr/) for architecture decision records.
 

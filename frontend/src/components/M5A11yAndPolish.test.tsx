@@ -146,9 +146,8 @@ describe("M5 A11y & Polish Gates", () => {
     expect(headings[0]).toHaveClass("feed-group-head");
   });
 
-  it("shows Browser unavailable in sidebar for browser sources, places mobile Settings in switcher sheet, renders sr-only SSE live region, and fires onLocaleChange on click (W2/I4/I5/m4)", () => {
+  it("shows Browser unavailable in sidebar for browser sources, places mobile Settings in switcher sheet, renders sr-only SSE live region, and keeps language out of the shell (W2/I5/m4; M8: language lives in Settings)", () => {
     const onOpenSettings = vi.fn();
-    const onLocaleChange = vi.fn();
 
     const { container } = render(
       <LocaleProvider initialLocale="en">
@@ -158,7 +157,6 @@ describe("M5 A11y & Polish Gates", () => {
           onSelectSource={vi.fn()}
           sseStatus="connected"
           onOpenSettings={onOpenSettings}
-          onLocaleChange={onLocaleChange}
           liveAnnouncement="Source check finished."
         >
           <div>content</div>
@@ -191,9 +189,9 @@ describe("M5 A11y & Polish Gates", () => {
     fireEvent.click(mobileSettingsBtn as HTMLElement);
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
 
-    // Explicit click on TR switcher invokes onLocaleChange("tr")
-    fireEvent.click(container.querySelector('[data-locale-btn="tr"]') as HTMLElement);
-    expect(onLocaleChange).toHaveBeenCalledWith("tr");
+    // M8: no language controls in the sidebar or the mobile bar
+    expect(container.querySelector("[data-locale-btn]")).toBeNull();
+    expect(container.querySelector("[data-locale-toggle]")).toBeNull();
   });
 
   it("disambiguates duplicate alert link titles with source name (M3 m5)", () => {
