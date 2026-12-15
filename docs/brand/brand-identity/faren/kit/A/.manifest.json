@@ -1,6 +1,6 @@
 {
  "schema": "brand-identity/kit-manifest@1",
- "inputs_sha256": "93d519721aaf06a72d64940b0eaa86cdfb793c4ab76ac1f4b37d207cca5d3f99",
+ "inputs_sha256": "9eda52e0e27009b8225c4b8a26d2d71224f4c13ef1a27becfa3b26541ccc6f60",
  "full": true,
  "files": [
   "faren-guidelines.pdf",
@@ -18,8 +18,10 @@
   "logo/full-color.png",
   "logo/full-color.svg",
   "logo/manifest.json",
+  "logo/master-app-icon.svg",
   "logo/master-lockup-horizontal.svg",
   "logo/master-primary.svg",
+  "logo/master-symbol-small.svg",
   "logo/master-symbol.svg",
   "logo/master-wordmark.svg",
   "logo/on-dark-background.png",
@@ -124,7 +126,7 @@
  },
  "targets": {
   "pages": {
-   "inputs_sha256": "93d519721aaf06a72d64940b0eaa86cdfb793c4ab76ac1f4b37d207cca5d3f99",
+   "inputs_sha256": "9eda52e0e27009b8225c4b8a26d2d71224f4c13ef1a27becfa3b26541ccc6f60",
    "files": [
     "faren-guidelines.pdf",
     "pages/01-cover.png",
@@ -187,7 +189,7 @@
    "i18n_missing": []
   },
   "fonts": {
-   "inputs_sha256": "93d519721aaf06a72d64940b0eaa86cdfb793c4ab76ac1f4b37d207cca5d3f99",
+   "inputs_sha256": "9eda52e0e27009b8225c4b8a26d2d71224f4c13ef1a27becfa3b26541ccc6f60",
    "files": [
     "fonts.md"
    ],
@@ -198,7 +200,7 @@
    "i18n_missing": []
   },
   "tokens": {
-   "inputs_sha256": "93d519721aaf06a72d64940b0eaa86cdfb793c4ab76ac1f4b37d207cca5d3f99",
+   "inputs_sha256": "9eda52e0e27009b8225c4b8a26d2d71224f4c13ef1a27becfa3b26541ccc6f60",
    "files": [
     "tokens/fonts.css",
     "tokens/palette.gpl",
@@ -223,7 +225,7 @@
    "i18n_missing": []
   },
   "logo": {
-   "inputs_sha256": "93d519721aaf06a72d64940b0eaa86cdfb793c4ab76ac1f4b37d207cca5d3f99",
+   "inputs_sha256": "9eda52e0e27009b8225c4b8a26d2d71224f4c13ef1a27becfa3b26541ccc6f60",
    "files": [
     "logo/app-icon-512.png",
     "logo/app-icon-512.svg",
@@ -238,8 +240,10 @@
     "logo/full-color.png",
     "logo/full-color.svg",
     "logo/manifest.json",
+    "logo/master-app-icon.svg",
     "logo/master-lockup-horizontal.svg",
     "logo/master-primary.svg",
+    "logo/master-symbol-small.svg",
     "logo/master-symbol.svg",
     "logo/master-wordmark.svg",
     "logo/on-dark-background.png",

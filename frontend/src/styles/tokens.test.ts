@@ -245,6 +245,18 @@ describe("Self-hosted fonts and brand assets", () => {
     expect(logoDark).toContain("#f1f4f3");
     expect(symbolLight).toContain("#1d4b43");
     expect(symbolDark).toContain("#6da499");
+
+    // Halftone Sweep mark: the single vermilion echo is kept in every UI variant.
+    for (const content of [logoLight, logoDark, symbolLight, symbolDark]) {
+      expect(content).toContain("#e0304e");
+    }
+
+    // The favicon keeps the echo and lightens its dots for dark browser chrome.
+    const favicon = fs.readFileSync(path.resolve(publicBrandDir, "favicon.svg"), "utf8");
+    expect(favicon).toContain("#1d4b43");
+    expect(favicon).toContain("#e0304e");
+    expect(favicon).toMatch(/@media\s*\(prefers-color-scheme:\s*dark\)/);
+    expect(favicon).toContain("#6da499");
   });
 });
 

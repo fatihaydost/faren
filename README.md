@@ -1,8 +1,8 @@
 <p align="left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/brand-identity/faren/kit/A/logo/full-color-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/brand/brand-identity/faren/kit/A/logo/full-color.svg" />
-    <img alt="Faren" src="docs/brand/brand-identity/faren/kit/A/logo/full-color.svg" height="44" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/brand/logo-light.svg" />
+    <img alt="Faren" src="docs/brand/logo-light.svg" height="56" />
   </picture>
 </p>
 

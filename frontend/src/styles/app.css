@@ -102,7 +102,7 @@
 .brand picture,
 .brand img {
   display: block;
-  height: 22px;
+  height: 26px;
   width: auto;
 }
 
@@ -544,7 +544,8 @@
 .sym {
   display: block;
   width: 33px;
-  height: 21px;
+  height: 24px;
+  object-fit: contain;
 }
 
 .mbar-switcher {
