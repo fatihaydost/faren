@@ -12,7 +12,7 @@
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-1D4B43.svg)
 ![Runs locally](https://img.shields.io/badge/runs-locally-1D4B43.svg)
 
-**English** · [Türkçe](README.tr.md)
+**English** · [Türkçe](README.tr.md) · [Website](https://fatihaydost.github.io/farenai/)
 
 </div>
 
