@@ -295,6 +295,7 @@ ${
 
 <main id="main">
   <section class="hero" id="top">
+    <div class="field" aria-hidden="true"><i class="g1"></i><i class="g2"></i><i class="g3"></i></div>
     <div class="hero-bg" aria-hidden="true"><div class="hero-scope"></div></div>
     <div class="wrap hero-in">
       <ul class="chips">${t.hero.chips.map((chip) => `<li>${esc(chip)}</li>`).join("")}</ul>
@@ -317,7 +318,7 @@ ${
     </div>
   </section>
 
-  <section class="sec sec-alt" id="cases" aria-labelledby="cases-h">
+  <section class="sec" id="cases" aria-labelledby="cases-h">
     <div class="wrap">
       <h2 id="cases-h">${esc(t.cases.title)}</h2>
       <p class="sec-lead">${esc(t.cases.lead)}</p>
@@ -329,6 +330,7 @@ ${
   </section>
 
   <section class="sec band" id="heal" aria-labelledby="heal-h">
+    <div class="field field-heal" aria-hidden="true"><i class="g1"></i><i class="g2"></i></div>
     <div class="wrap">
       <p class="eyebrow">${esc(t.heal.eyebrow)}</p>
       <h2 id="heal-h">${esc(t.heal.title)}</h2>
@@ -357,7 +359,7 @@ ${
     </div>
   </section>
 
-  <section class="sec sec-alt" id="install" aria-labelledby="install-h">
+  <section class="sec" id="install" aria-labelledby="install-h">
     <div class="wrap install">
       <div class="install-copy">
         <h2 id="install-h">${esc(t.install.title)}</h2>
@@ -373,6 +375,7 @@ ${
   </section>
 
   <section class="sec close" id="start" aria-labelledby="close-h">
+    <div class="field field-close" aria-hidden="true"><i class="g1"></i></div>
     <div class="wrap close-in">
       ${symbol(base, "close-symbol")}
       <h2 id="close-h">${esc(t.close.title)}</h2>

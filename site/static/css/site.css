@@ -47,13 +47,16 @@
   --accent-tint: #ffe9e9;
   --focus: #1d4b43;
   --dot: #1d4b43;
-  --band: #1d4b43;
-  --band-deep: #133731;
-  --band-text: #f1f4f3;
-  --band-muted: #c3d6d1;
-  --band-eyebrow: #9cd4c8;
   --code-bg: #0f1a18;
   --code-text: #dfe6e3;
+  --line: rgba(23, 45, 41, 0.11);
+  --line-strong: rgba(23, 45, 41, 0.32);
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.09 0 0 0 0 0.16 0 0 0 0 0.15 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --grain-opacity: 0.055;
+  --glow-1: #8fd3c3;
+  --glow-2: #fbc9cd;
+  --glow-3: #b7d6f6;
+  --glow-opacity: 0.5;
   --shadow-app: 0 40px 90px -40px rgba(23, 45, 41, 0.45), 0 2px 8px rgba(23, 29, 28, 0.06);
   --shadow-card: 0 24px 60px -32px rgba(23, 45, 41, 0.4), 0 1px 3px rgba(23, 29, 28, 0.06);
 
@@ -93,9 +96,15 @@
     --accent-tint: rgba(248, 96, 111, 0.14);
     --focus: #80b7ac;
     --dot: #6da499;
-    --band: #12302b;
-    --band-deep: #0c221e;
     --code-bg: #08100f;
+    --line: rgba(255, 255, 255, 0.09);
+    --line-strong: rgba(255, 255, 255, 0.24);
+    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    --grain-opacity: 0.12;
+    --glow-1: #1f5c50;
+    --glow-2: #4f2731;
+    --glow-3: #1d3c52;
+    --glow-opacity: 0.62;
     --shadow-app: 0 40px 90px -40px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.02);
     --shadow-card: 0 24px 60px -32px rgba(0, 0, 0, 0.8);
   }
@@ -112,6 +121,9 @@ html {
   scroll-padding-top: 80px;
 }
 body {
+  position: relative;
+  isolation: isolate;
+  overflow-x: clip;
   margin: 0;
   background: var(--bg);
   color: var(--text);
@@ -126,6 +138,168 @@ img,
 svg {
   display: block;
   max-width: 100%;
+}
+
+/* Page ground: a frame of hairlines around the content and a fine grain over everything. */
+:root {
+  --frame: min(100% - 2 * var(--pad) + 64px, var(--wrap) + 64px);
+}
+body::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: var(--frame);
+  translate: -50% 0;
+  border-inline: 1px solid var(--line);
+  pointer-events: none;
+}
+body::after {
+  content: "";
+  position: fixed;
+  z-index: 90;
+  inset: 0;
+  background-image: var(--grain);
+  background-size: 220px 220px;
+  opacity: var(--grain-opacity);
+  pointer-events: none;
+}
+/* A section rule spans the frame, with a "+" where it meets each frame line. */
+.hero + .sec::before,
+.sec + .sec::before,
+.foot::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: -7px;
+  left: 50%;
+  width: calc(var(--frame) + 13px);
+  height: 13px;
+  translate: -50% 0;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--line), var(--line)) 0 6px / 100% 1px no-repeat,
+    linear-gradient(var(--line-strong), var(--line-strong)) 6px 0 / 1px 100% no-repeat,
+    linear-gradient(var(--line-strong), var(--line-strong)) 0 6px / 13px 1px no-repeat,
+    linear-gradient(var(--line-strong), var(--line-strong)) right 6px top 0 / 1px 100% no-repeat,
+    linear-gradient(var(--line-strong), var(--line-strong)) right 0 top 6px / 13px 1px no-repeat;
+}
+
+/* Soft light: blurred colour fields that drift slowly, in brand colours. */
+.field {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.field i {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  filter: blur(110px);
+  opacity: var(--glow-opacity);
+}
+.field .g1 {
+  background: var(--glow-1);
+  width: 58vw;
+  height: 58vw;
+  top: -22vw;
+  left: -12vw;
+}
+.field .g2 {
+  background: var(--glow-2);
+  width: 46vw;
+  height: 46vw;
+  top: -10vw;
+  right: -14vw;
+}
+.field .g3 {
+  background: var(--glow-3);
+  width: 42vw;
+  height: 42vw;
+  top: 22vw;
+  left: 30vw;
+  opacity: calc(var(--glow-opacity) * 0.7);
+}
+.field-heal .g1 {
+  width: 44vw;
+  height: 44vw;
+  top: 8%;
+  left: -16vw;
+  opacity: calc(var(--glow-opacity) * 0.75);
+}
+.field-heal .g2 {
+  width: 34vw;
+  height: 34vw;
+  top: 30%;
+  right: -12vw;
+  opacity: calc(var(--glow-opacity) * 0.55);
+}
+.field-close .g1 {
+  width: 52vw;
+  height: 30vw;
+  top: 22%;
+  left: 24vw;
+  opacity: calc(var(--glow-opacity) * 0.8);
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .field i {
+    animation: drift 24s ease-in-out infinite alternate;
+  }
+  .field .g2 {
+    animation-duration: 30s;
+    animation-delay: -9s;
+  }
+  .field .g3 {
+    animation-duration: 36s;
+    animation-delay: -18s;
+  }
+}
+@keyframes drift {
+  to {
+    transform: translate(5vw, 3vw) scale(1.08);
+  }
+}
+.paused .field i {
+  animation-play-state: paused;
+}
+@media (hover: none) {
+  .field i {
+    filter: blur(70px);
+  }
+}
+@media (max-width: 640px) {
+  .field .g1 {
+    width: 460px;
+    height: 460px;
+    top: -170px;
+    left: -200px;
+  }
+  .field .g2 {
+    width: 380px;
+    height: 380px;
+    top: -40px;
+    right: -220px;
+  }
+  .field .g3 {
+    width: 360px;
+    height: 360px;
+    top: 420px;
+    left: 20px;
+  }
+  .field-heal .g1,
+  .field-heal .g2,
+  .field-close .g1 {
+    width: 380px;
+    height: 380px;
+  }
+  .field-close .g1 {
+    left: calc(50% - 190px);
+    top: 10%;
+  }
 }
 a {
   color: inherit;
@@ -1036,11 +1210,9 @@ h1 span + span {
 
 /* Sections */
 .sec {
+  position: relative;
+  isolation: isolate;
   padding: 128px 0;
-}
-.sec-alt {
-  background: var(--surface);
-  border-block: 1px solid var(--hair);
 }
 .eyebrow {
   margin-bottom: 14px;
@@ -1360,19 +1532,7 @@ h3 {
   height: 16px;
 }
 
-/* Self-healing band */
-.band {
-  background: var(--band);
-  color: var(--band-text);
-  position: relative;
-  overflow: hidden;
-}
-.band .eyebrow {
-  color: var(--band-eyebrow);
-}
-.band .sec-lead {
-  color: var(--band-muted);
-}
+/* Self-healing */
 .heal {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1382,7 +1542,8 @@ h3 {
 .pane {
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: var(--r-lg);
-  background: var(--band-deep);
+  background: var(--code-bg);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 .pane-h {
@@ -1394,7 +1555,7 @@ h3 {
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   font-family: var(--mono);
   font-size: 12.5px;
-  color: var(--band-muted);
+  color: #b7c7c2;
 }
 .pane-h2 {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
@@ -1403,7 +1564,7 @@ h3 {
   padding: 2px 9px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
-  color: var(--band-text);
+  color: #f1f4f3;
 }
 .pane-old {
   color: #ffb4bb;
@@ -1430,7 +1591,7 @@ h3 {
 .stage {
   position: relative;
   padding-top: 16px;
-  border-top: 2px solid rgba(255, 255, 255, 0.16);
+  border-top: 2px solid var(--border);
   font-size: 15px;
 }
 .stage::before {
@@ -1441,10 +1602,10 @@ h3 {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--band-eyebrow);
+  background: var(--primary);
 }
 .stage:last-child::before {
-  background: #9cf0d2;
+  background: var(--success);
 }
 .stage:first-child::before {
   background: var(--echo);
@@ -1457,15 +1618,15 @@ h3 {
 .stage span:last-child {
   display: block;
   margin-top: 2px;
-  color: var(--band-muted);
+  color: var(--muted);
   font-family: var(--mono);
   font-size: 13px;
 }
 .heal-note {
   margin-top: 36px;
   padding-top: 22px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  color: var(--band-muted);
+  border-top: 1px solid var(--hair);
+  color: var(--muted);
   font-size: 15.5px;
 }
 
@@ -1661,8 +1822,7 @@ h3 {
 
 /* Footer */
 .foot {
-  border-top: 1px solid var(--hair);
-  background: var(--surface);
+  position: relative;
   font-size: 15px;
 }
 .foot-in {
@@ -1732,6 +1892,17 @@ h3 {
   .cases,
   .install {
     gap: 40px;
+  }
+}
+@media (max-width: 1100px) {
+  body::before {
+    display: none;
+  }
+  .hero + .sec::before,
+  .sec + .sec::before,
+  .foot::before {
+    width: 100%;
+    background: linear-gradient(var(--line), var(--line)) 0 6px / 100% 1px no-repeat;
   }
 }
 @media (max-width: 900px) {
