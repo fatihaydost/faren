@@ -6037,3 +6037,38 @@
     display: flex;
   }
 }
+
+/* Delete a monitored source: quiet entry point, two-step in-page confirmation */
+.source-danger {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 40px;
+  padding-top: 20px;
+  border-top: 1px solid var(--hair);
+}
+
+.source-danger-text,
+.source-danger-error {
+  margin: 0;
+  max-width: 62ch;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.source-danger-error {
+  color: var(--danger);
+}
+
+.source-danger-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.btn.primary.source-danger-confirm {
+  background-color: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-accent);
+}

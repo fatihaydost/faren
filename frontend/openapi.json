@@ -11130,6 +11130,7 @@
     },
     "/api/sources/{source_id}": {
       "delete": {
+        "description": "Delete a draft source; an approved one needs ``?confirm=true`` and loses its history.",
         "operationId": "delete_unapproved_source_api_sources__source_id__delete",
         "parameters": [
           {
@@ -11139,6 +11140,16 @@
             "schema": {
               "title": "Source Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "confirm",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Confirm",
+              "type": "boolean"
             }
           }
         ],
@@ -11150,7 +11161,7 @@
             "description": "Source not found."
           },
           "409": {
-            "description": "Source is already approved, not exploring, or currently busy."
+            "description": "Source is approved and confirm=true was not given, or it is busy, being repaired or being explored."
           },
           "422": {
             "content": {

@@ -25,6 +25,7 @@ import { AlertsPanel } from "./components/AlertsPanel";
 import { AppShell, type AppShellView } from "./components/AppShell";
 import { BriefCard } from "./components/BriefCard";
 import { ChangeFeed } from "./components/ChangeFeed";
+import { DeleteSourceControl } from "./components/DeleteSourceControl";
 import { ExploreCreatePanel } from "./components/ExploreCreatePanel";
 import { ExploreWorkspace } from "./components/ExploreWorkspace";
 import {
@@ -686,6 +687,17 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
     (sourceId: string, payload: ReExploreRequest) =>
       reExplore(sourceId, payload),
     [reExplore],
+  );
+
+  const handleDeleteApprovedSource = useCallback(
+    async (sourceId: string): Promise<boolean> => {
+      const deleted = await deleteSource(sourceId, { confirm: true });
+      if (deleted) {
+        void refreshRadars();
+      }
+      return deleted;
+    },
+    [deleteSource, refreshRadars],
   );
 
   const handleDeleteSource = useCallback(
@@ -1390,6 +1402,15 @@ function AppContent({ now, ...monitorOptions }: AppProps) {
                 ) : null}
               </div>
             </>
+          ) : null}
+
+          {!isExploring ? (
+            <DeleteSourceControl
+              sourceId={detail.source_id}
+              sourceName={detail.name}
+              busy={isRunning || isMutatingExplore}
+              onDelete={handleDeleteApprovedSource}
+            />
           ) : null}
         </>
       );

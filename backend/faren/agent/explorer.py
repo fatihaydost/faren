@@ -404,6 +404,9 @@ def _build_system_prompt(
     )
 
 
+_UI_LANGUAGE_NAMES: dict[str, str] = {"tr": "Turkish", "en": "English"}
+
+
 def _build_initial_user_message(
     *,
     seed_url: str,
@@ -416,6 +419,7 @@ def _build_initial_user_message(
     locked_schema: RecordSchema | None,
     locked_record_key: Sequence[str] | None,
     secrets: Sequence[str],
+    ui_locale: str | None = None,
 ) -> str:
     safe_seed_url = escape_untrusted_delimiters(seed_url)
     sections: list[str] = [
@@ -423,6 +427,12 @@ def _build_initial_user_message(
         f"Acquisition tier: {fetch_tier}",
         f"Snapshot documents: {len(bundle.documents)}",
     ]
+    language = _UI_LANGUAGE_NAMES.get(ui_locale or "")
+    if language is not None:
+        sections.append(
+            f"Interface language: {language}. Write every field `label` and the `summary` in "
+            f"{language}; keep field `name` values ASCII identifiers."
+        )
     if goal is not None:
         sections.append(f"User monitoring goal: {goal}")
     if feedback_note is not None:
@@ -1343,6 +1353,7 @@ class ExplorerAgent:
         locked_record_key: Sequence[str] | None = None,
         next_spec_version: int = 1,
         on_progress: Callable[[int, int], Awaitable[None]] | None = None,
+        ui_locale: str | None = None,
     ) -> ExplorerOutcome:
         """Run a bounded exploration session and return ``awaiting_approval`` or ``failed``."""
         _require_non_blank(source_id, "source_id")
@@ -1450,6 +1461,7 @@ class ExplorerAgent:
                         locked_schema=locked_schema,
                         locked_record_key=locked_key_list,
                         secrets=self._secrets,
+                        ui_locale=ui_locale,
                     ),
                 },
             ]

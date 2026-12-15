@@ -51,6 +51,7 @@ from faren.sandbox.base import SandboxRunner, SnapshotReader
 from faren.sources.models import FetchTier, SnapshotBundle, SourceSpec
 from faren.storage.db import Database
 from faren.storage.repositories import (
+    AppSettingsRepository,
     ExploreSessionRepository,
     ExploreSessionRow,
     FeedbackRepository,
@@ -871,6 +872,11 @@ class ExploreService:
                 if isinstance(self._snapshot_store, _EphemeralSnapshotStore)
                 else None
             )
+            ui_locale: str | None
+            try:
+                ui_locale = await self._db.run(AppSettingsRepository.get_ui_locale)
+            except Exception:
+                ui_locale = None
             agent = ExplorerAgent(
                 llm=self._llm,
                 sandbox_runner=self._sandbox_runner,
@@ -897,6 +903,7 @@ class ExploreService:
                 locked_record_key=locked_record_key,
                 next_spec_version=next_spec_version,
                 on_progress=_on_progress,
+                ui_locale=ui_locale,
             )
 
             duration_ms = max(0.0, (self._clock() - started_mono) * 1000.0)
@@ -1659,6 +1666,15 @@ class ExploreService:
 
     async def delete_unapproved_source(self, source_id: str) -> None:
         """Delete an unapproved exploring source and remove its snapshot files on disk."""
+        await self.delete_source(source_id, allow_approved=False)
+
+    async def delete_source(self, source_id: str, *, allow_approved: bool) -> None:
+        """Delete a source with all of its history and remove its snapshot files on disk.
+
+        Approved sources (records, specs, runs, briefs, feedback) are deleted only with
+        ``allow_approved=True``, the API's explicit ``confirm=true``. A source that is busy, being
+        repaired or being explored is never deleted.
+        """
         source_lock = self._orchestrator.get_source_lock(source_id)
         if source_lock.locked():
             raise ExploreConflictError(f"Source {source_id!r} is currently busy")
@@ -1674,7 +1690,10 @@ class ExploreService:
                         f"Source {source.source_id!r} cannot be re-explored while automatic "
                         f"repair is active ({source.health_state!r})"
                     )
-                if source.graduation_state != "exploring" or source.active_spec_version is not None:
+                is_draft = (
+                    source.graduation_state == "exploring" and source.active_spec_version is None
+                )
+                if not is_draft and not allow_approved:
                     raise ExploreConflictError(
                         f"Source {source_id!r} has already been approved or is not exploring "
                         "and cannot be deleted as an unapproved draft"

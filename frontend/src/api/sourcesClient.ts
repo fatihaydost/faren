@@ -2490,10 +2490,12 @@ export async function fetchSourceProbation(
 export async function deleteUnapprovedSource(
   sourceId: string,
   signal?: AbortSignal,
+  options?: { readonly confirm?: boolean },
 ): Promise<void> {
   const encodedId = encodeSourceId(sourceId);
+  const query = options?.confirm === true ? "?confirm=true" : "";
   const response = await fetch(
-    `/api/sources/${encodedId}`,
+    `/api/sources/${encodedId}${query}`,
     buildJsonMutationInit("DELETE", "{}", signal),
   );
   if (!response.ok) {

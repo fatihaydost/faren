@@ -2023,3 +2023,27 @@ async def test_explorer_session_dom_cache_reuses_parse_and_clears_at_session_end
     assert len(created) == 1
     assert cleared == [1]
     assert len(created[0]) == 0
+
+
+def test_initial_user_message_names_the_interface_language() -> None:
+    """Labels and the summary follow the UI language so Turkish users see Turkish columns."""
+    from faren.agent.dom_inspector import clean_html_for_agent
+    from faren.agent.explorer import _build_initial_user_message
+
+    cleaned = clean_html_for_agent("<main><p>x</p></main>", base_url="https://example.org/")
+    bundle, _reader = _make_bundle_and_reader()
+    common: dict[str, Any] = {
+        "seed_url": "https://example.org/",
+        "fetch_tier": "static_http",
+        "bundle": bundle,
+        "cleaned_dom": cleaned,
+        "xhr_summary": None,
+        "goal": None,
+        "feedback_note": None,
+        "locked_schema": None,
+        "locked_record_key": None,
+        "secrets": (),
+    }
+    turkish = _build_initial_user_message(**common, ui_locale="tr")
+    assert "Interface language: Turkish" in turkish
+    assert "Interface language" not in _build_initial_user_message(**common)

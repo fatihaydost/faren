@@ -659,7 +659,10 @@ export interface paths {
         get: operations["get_source_api_sources__source_id__get"];
         put?: never;
         post?: never;
-        /** Delete Unapproved Source */
+        /**
+         * Delete Unapproved Source
+         * @description Delete a draft source; an approved one needs ``?confirm=true`` and loses its history.
+         */
         delete: operations["delete_unapproved_source_api_sources__source_id__delete"];
         options?: never;
         head?: never;
@@ -6555,7 +6558,9 @@ export interface operations {
     };
     delete_unapproved_source_api_sources__source_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                confirm?: boolean;
+            };
             header?: never;
             path: {
                 source_id: string;
@@ -6578,7 +6583,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Source is already approved, not exploring, or currently busy. */
+            /** @description Source is approved and confirm=true was not given, or it is busy, being repaired or being explored. */
             409: {
                 headers: {
                     [name: string]: unknown;
